@@ -151,3 +151,102 @@ it("routes supervised worker question answers strictly to the owning worker and 
     },
   });
 });
+
+it("seeds initialAnswer drafts and does not jump card #2 mid-click", async () => {
+  setup();
+  state.approvalsAtom = Atom.make<ReadonlyArray<ChildThreadApproval>>([]);
+
+  const leadRef = {
+    environmentId: EnvironmentId.make("lead-env"),
+    threadId: ThreadId.make("lead-thread"),
+  };
+  const workerEnv = EnvironmentId.make("worker-env");
+  const workerThread = ThreadId.make("worker-thread");
+  const approvalReqId = RuntimeRequestId.make("a-req-1");
+  const questionReqId = RuntimeRequestId.make("q-req-seeded");
+
+  const approvalCard: ScopedLeadPendingCard = {
+    kind: "approval",
+    key: scopedPendingCardKey(workerEnv, workerThread, "approval", approvalReqId),
+    target: {
+      environmentId: workerEnv,
+      projectId: ProjectId.make("proj-worker"),
+      threadId: workerThread,
+      kind: "approval",
+      requestId: approvalReqId,
+      revision: "2026-11-01T00:00:00.000Z",
+    },
+    thread: {
+      environmentId: workerEnv,
+      id: workerThread,
+      title: "Approval Worker",
+    } as EnvironmentThreadShell,
+    title: "Approval Worker",
+    approval: {
+      requestId: approvalReqId,
+      requestKind: "command",
+      detail: "npm test",
+      createdAt: "2026-11-01T00:00:00.000Z",
+      responseCapability: "live",
+    },
+    createdAt: "2026-11-01T00:00:00.000Z",
+  };
+
+  const seededQuestionCard: ScopedLeadPendingCard = {
+    kind: "question",
+    key: scopedPendingCardKey(workerEnv, workerThread, "question", questionReqId),
+    target: {
+      environmentId: workerEnv,
+      projectId: ProjectId.make("proj-worker"),
+      threadId: workerThread,
+      kind: "question",
+      requestId: questionReqId,
+      revision: "2026-11-01T00:01:00.000Z",
+    },
+    thread: {
+      environmentId: workerEnv,
+      id: workerThread,
+      title: "Seeded Question Worker",
+    } as EnvironmentThreadShell,
+    title: "Seeded Question Worker",
+    question: {
+      requestId: questionReqId,
+      createdAt: "2026-11-01T00:01:00.000Z",
+      questions: [
+        {
+          id: "q-seed",
+          header: "Branch",
+          question: "Target branch?",
+          options: [],
+          multiSelect: false,
+          initialAnswer: "release/v2",
+        },
+      ],
+      responseCapability: "live",
+      dismissible: false,
+    },
+    createdAt: "2026-11-01T00:01:00.000Z",
+  };
+
+  state.leadCardsAtom = Atom.make<ReadonlyArray<ScopedLeadPendingCard>>([
+    approvalCard,
+    seededQuestionCard,
+  ]);
+
+  await using screen = await render(
+    <ChildThreadApprovals threadRef={leadRef} onOpenThread={() => {}} />,
+  );
+
+  // Initial answer is pre-filled and submittable immediately without jumping card #2 on pointerDown.
+  await expect.element(screen.getByRole("textbox")).toHaveValue("release/v2");
+  await screen.getByRole("button", { name: "Submit answer", exact: true }).click();
+
+  expect(state.respondUserInput).toHaveBeenCalledWith({
+    environmentId: workerEnv,
+    input: {
+      threadId: workerThread,
+      requestId: questionReqId,
+      answers: { "q-seed": "release/v2" },
+    },
+  });
+});

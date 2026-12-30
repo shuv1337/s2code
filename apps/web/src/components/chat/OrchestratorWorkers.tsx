@@ -7,10 +7,12 @@ import {
   type LeadWorkersProjection,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, GitForkIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
+import { useLinkedThreadOpener } from "~/state/linkedThreadView";
 import { textDirection } from "~/textDirection";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -32,8 +34,29 @@ function healthDotClass(health: LeadWorkerHealth): string {
   }
 }
 
+function LinkedWorkerOpenButton(props: {
+  readonly parentThreadRef: ScopedThreadRef;
+  readonly remoteChild: NonNullable<LeadWorkerRow["remoteChild"]>;
+  readonly title: string;
+}) {
+  const gt = useGT();
+  const opener = useLinkedThreadOpener(props.parentThreadRef, props.remoteChild, props.title);
+  if (opener === null) return null;
+  return (
+    <Button
+      size="icon-xs"
+      variant="ghost"
+      aria-label={gt`Open ${{ title: props.title }}`}
+      onClick={() => opener.open("primary")}
+    >
+      <ArrowUpRightIcon aria-hidden className="size-3.5" />
+    </Button>
+  );
+}
+
 function WorkerRowItem(props: {
   readonly row: LeadWorkerRow;
+  readonly parentThreadRef?: ScopedThreadRef | undefined;
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly projectNames: ReadonlyMap<string, string>;
   readonly showHostPill: boolean;
@@ -100,7 +123,13 @@ function WorkerRowItem(props: {
             </div>
           ) : null}
         </div>
-        {row.ref !== null && props.onOpenThread !== undefined ? (
+        {row.remoteChild !== null && props.parentThreadRef !== undefined ? (
+          <LinkedWorkerOpenButton
+            parentThreadRef={props.parentThreadRef}
+            remoteChild={row.remoteChild}
+            title={row.title}
+          />
+        ) : row.ref !== null && props.onOpenThread !== undefined ? (
           <Button
             size="icon-xs"
             variant="ghost"
@@ -117,6 +146,7 @@ function WorkerRowItem(props: {
 
 function WorkerGroupSection(props: {
   readonly bucket: LeadWorkerGroupBucket;
+  readonly parentThreadRef?: ScopedThreadRef | undefined;
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly projectNames: ReadonlyMap<string, string>;
   readonly showHostPill: boolean;
@@ -137,6 +167,7 @@ function WorkerGroupSection(props: {
           <WorkerRowItem
             key={row.key}
             row={row}
+            parentThreadRef={props.parentThreadRef}
             environmentLabels={props.environmentLabels}
             projectNames={props.projectNames}
             showHostPill={props.showHostPill}
@@ -150,6 +181,7 @@ function WorkerGroupSection(props: {
 
 export function OrchestratorWorkers(props: {
   readonly projection: LeadWorkersProjection;
+  readonly parentThreadRef?: ScopedThreadRef | undefined;
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly projects: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -179,6 +211,7 @@ export function OrchestratorWorkers(props: {
         <WorkerGroupSection
           key={bucket.health}
           bucket={bucket}
+          parentThreadRef={props.parentThreadRef}
           environmentLabels={props.environmentLabels}
           projectNames={projectNames}
           showHostPill={showHostPill}

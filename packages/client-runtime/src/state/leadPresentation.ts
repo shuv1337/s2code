@@ -15,9 +15,15 @@ import {
   type SupervisionEdge,
   type SupervisionOwnership,
 } from "@t3tools/contracts/leadSupervision";
-import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import type {
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import { formatModelSlugName } from "@t3tools/shared/model";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
@@ -27,6 +33,7 @@ import { parseThreadKey, threadKey } from "./entities.ts";
 import {
   findActiveBindingByLeadRef,
   findActiveLeadBindingForThread,
+  latestBindingsByLeadKey,
   type LeadSupervisionFreshness,
 } from "./leadSupervision.ts";
 import type { EnvironmentThreadShell, ThreadStructureVisibleTurnItem } from "./models.ts";
@@ -108,6 +115,7 @@ export interface LeadWorkerRow {
   readonly pendingCount: number;
   readonly shell: EnvironmentThreadShell | null;
   readonly nativeRow: ThreadSubagentOverviewRow | null;
+  readonly remoteChild: NonNullable<OrchestrationV2Subagent["remoteChild"]> | null;
   readonly modelLabel: string | null;
   readonly sortTimeMs: number;
 }
@@ -130,13 +138,17 @@ export interface LeadWorkersProjection {
   readonly hasSupervisedEdges: boolean;
 }
 
+function isActionableRuntimeRequestKind(kind: string | undefined): boolean {
+  return kind !== undefined && kind !== "auth_refresh" && kind !== "dynamic_tool_call";
+}
+
 function shellHasPendingAttention(shell: EnvironmentThreadShell | null | undefined): boolean {
   if (shell == null) return false;
   return (
     shell.hasPendingApprovals ||
     shell.hasPendingUserInput ||
     shell.pendingSubagentRequest != null ||
-    shell.source.pendingRuntimeRequest != null
+    isActionableRuntimeRequestKind(shell.source.pendingRuntimeRequest?.kind)
   );
 }
 
@@ -185,6 +197,9 @@ export function classifyLeadWorkerHealth(input: {
     input.shell?.remoteWorking === true
   ) {
     return "working";
+  }
+  if (input.shell !== null && backgroundWorkHoldsCompletion(input.shell.pendingBackgroundTasks)) {
+    return "waiting";
   }
   return "done";
 }
@@ -290,6 +305,18 @@ function resolveFreshnessForEnvironment(
   return "unavailable";
 }
 
+function resolvePendingCount(
+  scopedKey: string | null,
+  shell: EnvironmentThreadShell | null,
+  pendingCountByThreadKey: ReadonlyMap<string, number> | undefined,
+): number {
+  if (scopedKey === null) return 0;
+  if (pendingCountByThreadKey?.has(scopedKey)) {
+    return pendingCountByThreadKey.get(scopedKey)!;
+  }
+  return shellHasPendingAttention(shell) ? 1 : 0;
+}
+
 export interface DeriveLeadWorkersProjectionInput {
   readonly currentRef: ScopedThreadRef;
   readonly snapshot: LeadSupervisionSnapshot;
@@ -297,6 +324,7 @@ export interface DeriveLeadWorkersProjectionInput {
   readonly nativeRows?: ReadonlyArray<ThreadSubagentOverviewRow> | undefined;
   readonly freshnessByEnvironment?: ReadonlyMap<EnvironmentId, LeadWorkerFreshness> | undefined;
   readonly pendingCountByThreadKey?: ReadonlyMap<string, number> | undefined;
+  readonly hiddenThreadKeys?: ReadonlySet<string> | undefined;
   readonly resolve?: M | undefined;
 }
 
@@ -311,11 +339,8 @@ export function deriveLeadWorkersProjection(
   const leadBinding = findActiveLeadBindingForThread(input.snapshot, input.currentRef);
 
   const activeBindingByLeadKey = new Map<string, LeadBinding>();
-  for (const binding of input.snapshot.bindings) {
-    if (binding.state !== "active") continue;
-    const key = leadRefKey(binding.lead);
-    const existing = activeBindingByLeadKey.get(key);
-    if (existing === undefined || binding.generation > existing.generation) {
+  for (const [key, binding] of latestBindingsByLeadKey(input.snapshot)) {
+    if (binding.state === "active") {
       activeBindingByLeadKey.set(key, binding);
     }
   }
@@ -342,6 +367,7 @@ export function deriveLeadWorkersProjection(
   }
 
   const consumedThreadKeys = new Set<string>([threadKey(input.currentRef)]);
+  const supervisedNodeByThreadKey = new Map<string, MutableWorkerTreeNode>();
   const visitedLeadKeys = new Set<string>();
   let hasSupervisedEdges = false;
 
@@ -353,7 +379,6 @@ export function deriveLeadWorkersProjection(
     const edges = edgesByParentLeadKey.get(parentKey) ?? [];
     const nodes: MutableWorkerTreeNode[] = [];
     for (const edge of edges) {
-      hasSupervisedEdges = true;
       if (edge.child.kind === "lead") {
         const childLead = edge.child.lead;
         const childLeadKey = leadRefKey(childLead);
@@ -367,6 +392,10 @@ export function deriveLeadWorkersProjection(
                 threadId: childBinding.target.threadId,
               };
         const scopedKey = ref === null ? null : threadKey(ref);
+        if (scopedKey !== null && input.hiddenThreadKeys?.has(scopedKey) === true) {
+          continue;
+        }
+        hasSupervisedEdges = true;
         if (scopedKey !== null) {
           if (consumedThreadKeys.has(scopedKey)) continue;
           consumedThreadKeys.add(scopedKey);
@@ -378,13 +407,7 @@ export function deriveLeadWorkersProjection(
           input.freshnessByEnvironment,
           shell,
         );
-        const pendingCount =
-          scopedKey === null
-            ? 0
-            : Math.max(
-                input.pendingCountByThreadKey?.get(scopedKey) ?? 0,
-                shellHasPendingAttention(shell) ? 1 : 0,
-              );
+        const pendingCount = resolvePendingCount(scopedKey, shell, input.pendingCountByThreadKey);
         const health = classifyLeadWorkerHealth({ shell, nativeRow, pendingCount, freshness });
         const children = buildSupervisedChildren(childLead, depth + 1);
         const sortTimeMs = Math.max(
@@ -392,7 +415,7 @@ export function deriveLeadWorkersProjection(
           parseTimestampMs(edge.changedAt),
           nativeRow?.sortTimeMs ?? 0,
         );
-        nodes.push({
+        const node: MutableWorkerTreeNode = {
           row: {
             key: `lead:${childLeadKey}`,
             ref,
@@ -408,11 +431,16 @@ export function deriveLeadWorkersProjection(
             pendingCount,
             shell,
             nativeRow,
+            remoteChild: nativeRow?.subagent?.remoteChild ?? null,
             modelLabel: rowModelLabel(shell, nativeRow),
             sortTimeMs,
           },
           children,
-        });
+        };
+        if (scopedKey !== null) {
+          supervisedNodeByThreadKey.set(scopedKey, node);
+        }
+        nodes.push(node);
         continue;
       }
 
@@ -421,6 +449,8 @@ export function deriveLeadWorkersProjection(
         threadId: edge.child.threadId,
       };
       const scopedKey = threadKey(ref);
+      if (input.hiddenThreadKeys?.has(scopedKey) === true) continue;
+      hasSupervisedEdges = true;
       if (consumedThreadKeys.has(scopedKey)) continue;
       consumedThreadKeys.add(scopedKey);
 
@@ -431,17 +461,14 @@ export function deriveLeadWorkersProjection(
         input.freshnessByEnvironment,
         shell,
       );
-      const pendingCount = Math.max(
-        input.pendingCountByThreadKey?.get(scopedKey) ?? 0,
-        shellHasPendingAttention(shell) ? 1 : 0,
-      );
+      const pendingCount = resolvePendingCount(scopedKey, shell, input.pendingCountByThreadKey);
       const health = classifyLeadWorkerHealth({ shell, nativeRow, pendingCount, freshness });
       const sortTimeMs = Math.max(
         parseTimestampMs(shell?.updatedAt),
         parseTimestampMs(edge.changedAt),
         nativeRow?.sortTimeMs ?? 0,
       );
-      nodes.push({
+      const node: MutableWorkerTreeNode = {
         row: {
           key: `worker:${scopedKey}`,
           ref,
@@ -457,11 +484,14 @@ export function deriveLeadWorkersProjection(
           pendingCount,
           shell,
           nativeRow,
+          remoteChild: nativeRow?.subagent?.remoteChild ?? null,
           modelLabel: rowModelLabel(shell, nativeRow),
           sortTimeMs,
         },
         children: [],
-      });
+      };
+      supervisedNodeByThreadKey.set(scopedKey, node);
+      nodes.push(node);
     }
     return nodes;
   };
@@ -470,27 +500,39 @@ export function deriveLeadWorkersProjection(
     leadBinding === null ? [] : buildSupervisedChildren(leadBinding.lead, 0);
 
   // Add remaining native subagent rows not already deduplicated into supervised edges.
-  const nativeStack: MutableWorkerTreeNode[] = [];
+  // Track each stack entry's original native depth so skipped supervised nodes still act as
+  // parents for their native descendants instead of grafting descendants onto a prior sibling.
+  const nativeStack: Array<{ readonly nativeDepth: number; readonly node: MutableWorkerTreeNode }> =
+    [];
   for (const nativeRow of nativeRows) {
+    while (
+      nativeStack.length > 0 &&
+      nativeStack[nativeStack.length - 1]!.nativeDepth >= nativeRow.depth
+    ) {
+      nativeStack.pop();
+    }
+
     const ref = nativeRowScopedRef(nativeRow, input.currentRef.environmentId);
     const scopedKey = ref === null ? null : threadKey(ref);
+    if (scopedKey !== null && input.hiddenThreadKeys?.has(scopedKey) === true) {
+      continue;
+    }
     if (scopedKey !== null && consumedThreadKeys.has(scopedKey)) {
+      const existingSupervised = supervisedNodeByThreadKey.get(scopedKey);
+      if (existingSupervised !== undefined) {
+        nativeStack.push({ nativeDepth: nativeRow.depth, node: existingSupervised });
+      }
       continue;
     }
     if (scopedKey !== null) consumedThreadKeys.add(scopedKey);
+
     const shell = scopedKey === null ? null : (input.shellsByKey.get(scopedKey) ?? null);
     const freshness = resolveFreshnessForEnvironment(
       ref?.environmentId ?? input.currentRef.environmentId,
       input.freshnessByEnvironment,
       shell,
     );
-    const pendingCount =
-      scopedKey === null
-        ? 0
-        : Math.max(
-            input.pendingCountByThreadKey?.get(scopedKey) ?? 0,
-            shellHasPendingAttention(shell) ? 1 : 0,
-          );
+    const pendingCount = resolvePendingCount(scopedKey, shell, input.pendingCountByThreadKey);
     const health = classifyLeadWorkerHealth({ shell, nativeRow, pendingCount, freshness });
     const title =
       shell?.title ??
@@ -499,13 +541,7 @@ export function deriveLeadWorkersProjection(
       nativeRow.childThreadId ??
       nativeRow.key;
 
-    while (
-      nativeStack.length > 0 &&
-      nativeStack[nativeStack.length - 1]!.row.depth >= nativeRow.depth
-    ) {
-      nativeStack.pop();
-    }
-    const parent = nativeStack[nativeStack.length - 1];
+    const parent = nativeStack[nativeStack.length - 1]?.node;
     const effectiveDepth = parent === undefined ? 0 : parent.row.depth + 1;
     const node: MutableWorkerTreeNode = {
       row: {
@@ -523,6 +559,7 @@ export function deriveLeadWorkersProjection(
         pendingCount,
         shell,
         nativeRow,
+        remoteChild: nativeRow.subagent?.remoteChild ?? null,
         modelLabel: rowModelLabel(shell, nativeRow),
         sortTimeMs: nativeRow.sortTimeMs,
       },
@@ -533,7 +570,7 @@ export function deriveLeadWorkersProjection(
     } else {
       parent.children.push(node);
     }
-    nativeStack.push(node);
+    nativeStack.push({ nativeDepth: nativeRow.depth, node });
   }
 
   for (const node of topLevelNodes) {
@@ -686,7 +723,15 @@ function shouldKeepPostBoundLeadItem(
       return lastAssistantIndexByRun.get(item.runId) === index && item.phase !== "commentary";
     }
     case "dynamic_tool":
-      return sentMessageFromToolItem(item) !== null;
+      return sentMessageFromToolItem(item) !== undefined;
+    case "notification":
+      return (
+        item.outcome === "failed" ||
+        item.outcome === "cancelled" ||
+        item.status === "failed" ||
+        item.status === "cancelled" ||
+        item.status === "interrupted"
+      );
     case "error":
     case "run_interrupt_request":
     case "run_interrupt_result":
@@ -701,7 +746,10 @@ function shouldKeepPostBoundLeadItem(
       return true;
     case "system_notice":
       return (
-        item.mcpSignIn?.requested === true || item.level === "error" || item.level === "warning"
+        item.mcpSignIn !== undefined ||
+        item.level === "error" ||
+        item.level === "warning" ||
+        item.level === undefined
       );
     default:
       return false;
@@ -909,6 +957,18 @@ const CARD_KIND_PRIORITY: Readonly<Record<ScopedPendingCardKind, number>> = {
   "sign-in": 3,
 };
 
+function comparePendingCards(
+  left: Pick<ScopedLeadPendingCard, "key" | "kind" | "createdAt">,
+  right: Pick<ScopedLeadPendingCard, "key" | "kind" | "createdAt">,
+): number {
+  const priorityDelta = CARD_KIND_PRIORITY[left.kind] - CARD_KIND_PRIORITY[right.kind];
+  if (priorityDelta !== 0) return priorityDelta;
+  if (left.createdAt !== right.createdAt) {
+    return left.createdAt < right.createdAt ? -1 : 1;
+  }
+  return left.key < right.key ? -1 : left.key > right.key ? 1 : 0;
+}
+
 /**
  * Orders scoped pending cards deterministically while keeping the card the user is currently
  * interacting with (`stickyFrontKey`) pinned at index 0 so new arrivals never swap out an active form.
@@ -917,20 +977,60 @@ export function orderStickyPendingCards<
   Card extends Pick<ScopedLeadPendingCard, "key" | "kind" | "createdAt">,
 >(cards: ReadonlyArray<Card>, stickyFrontKey: string | null): ReadonlyArray<Card> {
   if (cards.length <= 1) return cards;
-  const sorted = [...cards].sort((left, right) => {
-    const priorityDelta = CARD_KIND_PRIORITY[left.kind] - CARD_KIND_PRIORITY[right.kind];
-    if (priorityDelta !== 0) return priorityDelta;
-    if (left.createdAt !== right.createdAt) {
-      return left.createdAt < right.createdAt ? -1 : 1;
-    }
-    return left.key < right.key ? -1 : left.key > right.key ? 1 : 0;
-  });
+  const sorted = [...cards].sort(comparePendingCards);
   if (stickyFrontKey === null) return sorted;
   const stickyIndex = sorted.findIndex((card) => card.key === stickyFrontKey);
   if (stickyIndex <= 0) return sorted;
   const [sticky] = sorted.splice(stickyIndex, 1);
   sorted.unshift(sticky!);
   return sorted;
+}
+
+/**
+ * Non-jumping sticky order for interactive card stacks: interacting with a card never jumps it
+ * mid-gesture before its click/press resolves, while preventing any newly arriving card from
+ * inserting ahead of the active card until it settles.
+ */
+export function reconcileStickyPendingCards<
+  Card extends Pick<ScopedLeadPendingCard, "key" | "kind" | "createdAt">,
+>(
+  cards: ReadonlyArray<Card>,
+  previousOrderKeys: ReadonlyArray<string>,
+  interactedKey: string | null,
+): ReadonlyArray<Card> {
+  if (cards.length <= 1) return cards;
+  const defaultOrdered = [...cards].sort(comparePendingCards);
+  if (interactedKey === null || !cards.some((card) => card.key === interactedKey)) {
+    return defaultOrdered;
+  }
+
+  const byKey = new Map(cards.map((card) => [card.key, card]));
+  const interactedPrevIndex = previousOrderKeys.indexOf(interactedKey);
+  if (interactedPrevIndex === -1) {
+    return defaultOrdered;
+  }
+
+  // Keep every existing card up through `interactedKey` in its prior visual order so neither
+  // the interacted card nor anything above it shifts mid-gesture; place new arrivals after it.
+  const pinned: Card[] = [];
+  const pinnedKeys = new Set<string>();
+  for (let index = 0; index <= interactedPrevIndex; index += 1) {
+    const key = previousOrderKeys[index]!;
+    const card = byKey.get(key);
+    if (card !== undefined) {
+      pinned.push(card);
+      pinnedKeys.add(key);
+    }
+  }
+  const tail = defaultOrdered.filter((card) => !pinnedKeys.has(card.key));
+  return [...pinned, ...tail];
+}
+
+export interface McpSignInNoticeLookup {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly server: string;
+  readonly noticeAt: number;
 }
 
 /**
@@ -941,6 +1041,7 @@ export function extractThreadPendingCards(input: {
   readonly thread: EnvironmentThreadShell;
   readonly pendingRequests: PendingThreadRequests | null;
   readonly visibleTurnItems?: ReadonlyArray<ThreadStructureVisibleTurnItem> | undefined;
+  readonly isMcpSignInSettled?: ((notice: McpSignInNoticeLookup) => boolean) | undefined;
 }): ReadonlyArray<ScopedLeadPendingCard> {
   const { thread, pendingRequests, visibleTurnItems } = input;
   const cards: ScopedLeadPendingCard[] = [];
@@ -998,6 +1099,7 @@ export function extractThreadPendingCards(input: {
   for (const row of visibleTurnItems ?? []) {
     const { item } = row;
     if (item.type === "secret_request") {
+      if (row.visibility !== "local" || row.sourceThreadId !== thread.id) continue;
       const display = secretRequestDisplay(item, row.visibility);
       if (display.kind !== "pending") continue;
       const createdAt = DateTime.formatIso(item.startedAt ?? item.updatedAt);
@@ -1024,11 +1126,29 @@ export function extractThreadPendingCards(input: {
 
     if (
       item.type === "system_notice" &&
-      item.mcpSignIn?.requested === true &&
+      item.mcpSignIn !== undefined &&
       item.providerThreadId !== null
     ) {
-      const createdAt = DateTime.formatIso(item.startedAt ?? item.updatedAt);
+      // Exclude inherited/forked notices; only the thread that owns the notice owns the sign-in.
+      if (
+        row.visibility !== "local" ||
+        row.sourceThreadId !== thread.id ||
+        item.threadId !== thread.id
+      ) {
+        continue;
+      }
       const noticeAt = DateTime.toEpochMillis(item.updatedAt);
+      if (
+        input.isMcpSignInSettled?.({
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+          server: item.mcpSignIn.server,
+          noticeAt,
+        }) === true
+      ) {
+        continue;
+      }
+      const createdAt = DateTime.formatIso(item.startedAt ?? item.updatedAt);
       const key = scopedPendingCardKey(thread.environmentId, thread.id, "sign-in", item.id);
       cards.push({
         kind: "sign-in",
@@ -1081,19 +1201,36 @@ function samePendingCard(left: ScopedLeadPendingCard, right: ScopedLeadPendingCa
   }
 }
 
-function threadNeedsDetailForPendingCards(shell: EnvironmentThreadShell): boolean {
-  return (
-    shell.hasPendingApprovals ||
-    shell.hasPendingUserInput ||
-    shell.pendingSubagentRequest != null ||
-    shell.source.pendingRuntimeRequest != null ||
-    shell.pendingBackgroundTasks.length > 0
-  );
+function threadNeedsRuntimeRequests(shell: EnvironmentThreadShell): boolean {
+  return shellHasPendingAttention(shell);
 }
 
 /**
+ * Bounded to an active lead's supervised descendants: inspects turn items while a supervised
+ * worker is active, waiting, or holds background work so standalone MCP sign-in notices and
+ * pending secret requests surface even without a `pendingRuntimeRequest`.
+ */
+function supervisedWorkerMayHaveTurnCards(shell: EnvironmentThreadShell): boolean {
+  if (shellHasPendingAttention(shell)) return true;
+  if (backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks)) return true;
+  const status = shell.source.activityRunStatus ?? shell.runtime?.status ?? shell.source.status;
+  return (
+    status === "running" ||
+    status === "waiting" ||
+    status === "starting" ||
+    status === "preparing" ||
+    status === "queued" ||
+    shell.blockedOnThreadWait === true ||
+    shell.remoteWorking === true
+  );
+}
+
+const EMPTY_HIDDEN_KEYS: ReadonlySet<string> = new Set();
+
+/**
  * Shared reactive atoms for scoped pending cards and supervised worker summaries across all clients.
- * Subscribes to thread detail only for descendant workers that currently signal pending input.
+ * Non-leads short-circuit to direct child approvals without subscribing to child transcripts;
+ * active leads subscribe only to their supervised descendants that may carry pending requests.
  */
 export function createLeadPendingRequestAtoms(input: {
   readonly mergedSnapshotAtom: Atom.Atom<LeadSupervisionSnapshot>;
@@ -1109,6 +1246,16 @@ export function createLeadPendingRequestAtoms(input: {
     ReadonlyMap<EnvironmentId, LeadSupervisionFreshness>
   >;
   readonly quietThreadShellsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+  readonly hiddenThreadKeysAtom?: Atom.Atom<ReadonlySet<string>> | undefined;
+  readonly mcpSignedInAtom?:
+    | ((
+        environmentId: EnvironmentId,
+        notice: { readonly threadId: ThreadId; readonly server: string; readonly noticeAt: number },
+      ) => Atom.Atom<boolean>)
+    | undefined;
+  readonly settingsValueAtom?:
+    | ((environmentId: EnvironmentId) => Atom.Atom<ServerSettings | null>)
+    | undefined;
 }) {
   const emptyCardsAtom = Atom.make<ReadonlyArray<ScopedLeadPendingCard>>([]);
 
@@ -1119,50 +1266,100 @@ export function createLeadPendingRequestAtoms(input: {
     return Atom.make((get): ReadonlyArray<ScopedLeadPendingCard> => {
       const snapshot = get(input.mergedSnapshotAtom);
       const activeBinding = findActiveLeadBindingForThread(snapshot, parentRef);
+      const hiddenKeys =
+        input.hiddenThreadKeysAtom === undefined
+          ? EMPTY_HIDDEN_KEYS
+          : get(input.hiddenThreadKeysAtom);
+
+      // Early return for non-leads: preserve existing child-approval-only subscriptions without
+      // opening live transcript streams on ordinary parent threads.
+      if (activeBinding === null) {
+        const next: ScopedLeadPendingCard[] = [];
+        for (const child of get(input.childThreadInputsAtom(parentRef))) {
+          if (!child.hasPendingApprovals) continue;
+          const childKey = threadKey({ environmentId: child.environmentId, threadId: child.id });
+          if (hiddenKeys.has(childKey)) continue;
+          const ref: ScopedThreadRef = { environmentId: child.environmentId, threadId: child.id };
+          const pendingRequests = get(input.pendingRequestsAtom(ref));
+          const cards = extractThreadPendingCards({
+            thread: child,
+            pendingRequests:
+              pendingRequests === null
+                ? null
+                : { approvals: pendingRequests.approvals, userInputs: [] },
+          });
+          for (const card of cards) next.push(card);
+        }
+        const ordered = orderStickyPendingCards(next, null);
+        if (
+          ordered.length === previous.length &&
+          ordered.every((card, index) => samePendingCard(previous[index]!, card))
+        ) {
+          return previous;
+        }
+        previous = ordered;
+        return ordered;
+      }
 
       const candidateShells = new Map<string, EnvironmentThreadShell>();
+      const supervisedKeys = new Set<string>();
 
       for (const child of get(input.childThreadInputsAtom(parentRef))) {
-        candidateShells.set(
-          threadKey({ environmentId: child.environmentId, threadId: child.id }),
-          child,
-        );
+        const childKey = threadKey({ environmentId: child.environmentId, threadId: child.id });
+        if (hiddenKeys.has(childKey)) continue;
+        candidateShells.set(childKey, child);
       }
 
-      if (activeBinding !== null) {
-        const supervisedRefs = collectSupervisedDescendantThreadRefs(snapshot, activeBinding.lead);
-        for (const ref of supervisedRefs) {
-          const refKey = threadKey(ref);
-          if (candidateShells.has(refKey)) continue;
-          const shell = get(input.quietThreadShellAtom(ref));
-          if (shell !== null) candidateShells.set(refKey, shell);
-        }
+      for (const ref of collectSupervisedDescendantThreadRefs(snapshot, activeBinding.lead)) {
+        const refKey = threadKey(ref);
+        if (hiddenKeys.has(refKey)) continue;
+        supervisedKeys.add(refKey);
+        if (candidateShells.has(refKey)) continue;
+        const shell = get(input.quietThreadShellAtom(ref));
+        if (shell !== null) candidateShells.set(refKey, shell);
       }
+
+      const isMcpSignInSettled = (notice: McpSignInNoticeLookup): boolean => {
+        if (
+          input.mcpSignedInAtom !== undefined &&
+          get(
+            input.mcpSignedInAtom(notice.environmentId, {
+              threadId: notice.threadId,
+              server: notice.server,
+              noticeAt: notice.noticeAt,
+            }),
+          )
+        ) {
+          return true;
+        }
+        if (input.settingsValueAtom !== undefined) {
+          const settings = get(input.settingsValueAtom(notice.environmentId));
+          if (settings !== null) {
+            if (settings.dismissedMcpSignIns?.includes(notice.server) === true) return true;
+            if (isAgentMcpServerOff(settings, notice.server)) return true;
+          }
+        }
+        return false;
+      };
 
       const next: ScopedLeadPendingCard[] = [];
-      for (const shell of candidateShells.values()) {
-        if (!threadNeedsDetailForPendingCards(shell)) continue;
+      for (const [candidateKey, shell] of candidateShells) {
+        const isSupervised = supervisedKeys.has(candidateKey);
+        const readRuntime = threadNeedsRuntimeRequests(shell);
+        const readTurnItems = isSupervised && supervisedWorkerMayHaveTurnCards(shell);
+        if (!readRuntime && !readTurnItems) continue;
         const ref: ScopedThreadRef = { environmentId: shell.environmentId, threadId: shell.id };
-        const pendingRequests = get(input.pendingRequestsAtom(ref));
-        // Only read visible turn items when a non-runtime request (secret/sign-in) may be present
-        // or the thread is actively waiting on user input.
-        const visibleTurnItems =
-          shell.hasPendingUserInput ||
-          shell.pendingSubagentRequest === "user_input" ||
-          shell.pendingBackgroundTasks.length > 0
-            ? get(input.quietVisibleTurnItemsAtom(ref))
-            : undefined;
+        const pendingRequests = readRuntime ? get(input.pendingRequestsAtom(ref)) : null;
+        const visibleTurnItems = readTurnItems
+          ? get(input.quietVisibleTurnItemsAtom(ref))
+          : undefined;
         const cards = extractThreadPendingCards({
           thread: shell,
           pendingRequests,
           visibleTurnItems,
+          isMcpSignInSettled,
         });
-        for (const card of cards) {
-          // Non-supervised child threads only bubble approvals (preserving existing ChildThreadApprovals
-          // semantics for ordinary non-lead parents); active leads bubble all 4 card kinds.
-          if (activeBinding === null && card.kind !== "approval") continue;
-          next.push(card);
-        }
+        for (const card of cards) next.push(card);
       }
 
       const ordered = orderStickyPendingCards(next, null);
@@ -1182,11 +1379,27 @@ export function createLeadPendingRequestAtoms(input: {
     return Atom.make((get): LeadWorkersProjection => {
       const snapshot = get(input.mergedSnapshotAtom);
       const shells = get(input.quietThreadShellsAtom);
+      const hiddenThreadKeys =
+        input.hiddenThreadKeysAtom === undefined
+          ? EMPTY_HIDDEN_KEYS
+          : get(input.hiddenThreadKeysAtom);
       const shellsByKey = new Map<string, EnvironmentThreadShell>();
       for (const shell of shells) {
         shellsByKey.set(
           threadKey({ environmentId: shell.environmentId, threadId: shell.id }),
           shell,
+        );
+      }
+      const pendingCards = get(pendingCardsFamily(key));
+      const pendingCountByThreadKey = new Map<string, number>();
+      for (const card of pendingCards) {
+        const cardThreadKey = threadKey({
+          environmentId: card.target.environmentId,
+          threadId: card.target.threadId,
+        });
+        pendingCountByThreadKey.set(
+          cardThreadKey,
+          (pendingCountByThreadKey.get(cardThreadKey) ?? 0) + 1,
         );
       }
       const freshnessByEnvironment = get(input.freshnessByEnvironmentAtom);
@@ -1195,6 +1408,8 @@ export function createLeadPendingRequestAtoms(input: {
         snapshot,
         shellsByKey,
         freshnessByEnvironment,
+        pendingCountByThreadKey,
+        hiddenThreadKeys,
       });
     }).pipe(Atom.withLabel(`lead-presentation:workers:${key}`));
   });

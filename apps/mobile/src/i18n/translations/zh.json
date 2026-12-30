@@ -2287,6 +2287,7 @@
   "15b37107008f72ca": ["Secret requested by ", ["title"]],
   "5f25a60dc0c00d30": ["Sign-in needed by ", ["title"]],
   "fbf75b30787de3eb": ["Sign in to ", ["server"], " to let the worker continue."],
+  "63287120581ecd66": [["server"], " needs a sign-in in S2Code"],
   "fe3bfcfb45f5b2b3": "选择此消息的发送方式",
   "58340a699c9ec941": "侧聊",
   "84f4cf2931251360": "发送反馈以拒绝这个请求",

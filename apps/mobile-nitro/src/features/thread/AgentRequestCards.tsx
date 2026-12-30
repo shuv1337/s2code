@@ -88,11 +88,16 @@ export const isAgentRequestActivityGroup = (entry: ActivityGroup) =>
 export function AgentRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly onInteract?: (() => void) | undefined;
 }) {
   const { projectedItem } = props;
   const content =
     projectedItem.item.type === "secret_request" ? (
-      <SecretRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
+      <SecretRequestCard
+        environmentId={props.environmentId}
+        projectedItem={projectedItem}
+        onInteract={props.onInteract}
+      />
     ) : projectedItem.item.type === "feedback_request" ? (
       <FeedbackRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
     ) : projectedItem.item.type === "handoff_request" ? (
@@ -170,13 +175,20 @@ export function fillPendingSecretRequest(
 function SecretRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly onInteract?: (() => void) | undefined;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
   if (item.type !== "secret_request") return null;
   const display = secretRequestDisplay(item, visibility, m);
   if (display.kind === "pending") {
-    return <PendingSecretRequest environmentId={props.environmentId} item={item} />;
+    return (
+      <PendingSecretRequest
+        environmentId={props.environmentId}
+        item={item}
+        onInteract={props.onInteract}
+      />
+    );
   }
   return (
     <RequestOutcome
@@ -200,6 +212,7 @@ function SecretRequestCard(props: {
 function PendingSecretRequest(props: {
   readonly environmentId: EnvironmentId;
   readonly item: SecretRequestItem;
+  readonly onInteract?: (() => void) | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -363,6 +376,7 @@ function PendingSecretRequest(props: {
             selected={source === null}
             disabled={submitting}
             onPress={() => {
+              props.onInteract?.();
               setSourceId(null);
               setError(null);
             }}
@@ -374,6 +388,7 @@ function PendingSecretRequest(props: {
               selected={candidate.id === source?.id}
               disabled={submitting}
               onPress={() => {
+                props.onInteract?.();
                 setSourceId(candidate.id);
                 setError(null);
               }}
@@ -387,6 +402,7 @@ function PendingSecretRequest(props: {
           placeholder={source.referencePlaceholder}
           editable={!submitting}
           onChange={(text) => {
+            props.onInteract?.();
             setReference(text);
             setError(null);
           }}
@@ -400,7 +416,10 @@ function PendingSecretRequest(props: {
           tone="primary"
           fullWidth
           disabled={submitting}
-          onPress={() => void enterValues()}
+          onPress={() => {
+            props.onInteract?.();
+            void enterValues();
+          }}
         />
       ) : (
         <Button

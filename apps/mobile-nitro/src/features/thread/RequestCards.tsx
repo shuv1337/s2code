@@ -222,6 +222,7 @@ export function PendingApprovalCard(props: {
   readonly threadRef: ScopedThreadRef;
   readonly approval: ThreadPendingApproval;
   readonly canOperate: boolean;
+  readonly onInteract?: (() => void) | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -323,9 +324,10 @@ export function PendingApprovalCard(props: {
                     : "secondary"
               }
               disabled={!canRespond || responding || !props.canOperate}
-              onPress={() =>
-                void respondToApproval(props.threadRef, approval.requestId, option.decision)
-              }
+              onPress={() => {
+                props.onInteract?.();
+                void respondToApproval(props.threadRef, approval.requestId, option.decision);
+              }}
               fullWidth
             />
           ))}
@@ -378,6 +380,7 @@ export function PendingUserInputCard(props: {
   readonly canOperate: boolean;
   readonly onStop: (() => void) | null;
   readonly composerShowsStop: boolean;
+  readonly onInteract?: (() => void) | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -532,9 +535,10 @@ export function PendingUserInputCard(props: {
                               items={[]}
                               onSelect={NOOP_SELECT}
                               accessibilityTitle={hint ? [selection, hint].join(". ") : selection}
-                              onPress={() =>
-                                selectUserInputOption(props.threadRef, request, question, value)
-                              }
+                              onPress={() => {
+                                props.onInteract?.();
+                                selectUserInputOption(props.threadRef, request, question, value);
+                              }}
                             />
                           )}
                         </View>
@@ -556,9 +560,10 @@ export function PendingUserInputCard(props: {
                         ? m(msg("Type your answer"))
                         : m(msg("Or type a custom answer"))
                     }
-                    onTextChanged={(change) =>
-                      setUserInputCustomAnswer(props.threadRef, request, question, change.text)
-                    }
+                    onTextChanged={(change) => {
+                      props.onInteract?.();
+                      setUserInputCustomAnswer(props.threadRef, request, question, change.text);
+                    }}
                     layout={{
                       minHeight: 48,
                       maxHeight: 140,

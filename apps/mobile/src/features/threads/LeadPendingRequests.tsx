@@ -1,5 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
-  orderStickyPendingCards,
+  reconcileStickyPendingCards,
   type ScopedLeadPendingCard,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import {
@@ -13,6 +14,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { seedUserInputDraftAnswers } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { T, useGT, Var } from "gt-react-native";
@@ -95,10 +97,13 @@ function ScopedQuestionCard(props: {
   const canRespond = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToUserInput, { reportFailure: false });
   const dismiss = useAtomCommand(threadEnvironment.dismissUserInput, { reportFailure: false });
-  const [drafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
+  const [rawDrafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>(() =>
+    seedUserInputDraftAnswers(question.questions, {}),
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const drafts = seedUserInputDraftAnswers(question.questions, rawDrafts);
   const canAnswer = canRespond && question.responseCapability !== "not_resumable";
   const answers = buildPendingUserInputAnswers(question.questions, drafts);
 
@@ -270,6 +275,9 @@ function ScopedSignInCard(props: {
 }) {
   const { card, onInteract } = props;
   const gt = useGT();
+  const canSignIn = useAtomValue(
+    threadEnvironment.mcpSignInStart.permissionAtom(card.target.environmentId),
+  );
   const [sheetOpen, setSheetOpen] = useState(false);
 
   return (
@@ -283,21 +291,25 @@ function ScopedSignInCard(props: {
         </T>
       </AppText>
       <AppText className="text-xs text-foreground-muted">
-        {gt`Sign in to ${{ server: card.server }} to let the worker continue.`}
+        {canSignIn
+          ? gt`Sign in to ${{ server: card.server }} to let the worker continue.`
+          : gt`${{ server: card.server }} needs a sign-in in S2Code`}
       </AppText>
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => {
-          onInteract();
-          setSheetOpen(true);
-        }}
-        className="self-start rounded-lg bg-primary px-3 py-1.5"
-      >
-        <AppText className="font-t3-medium text-xs text-primary-foreground">
-          <T>Sign in</T>
-        </AppText>
-      </Pressable>
-      {sheetOpen ? (
+      {canSignIn ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            onInteract();
+            setSheetOpen(true);
+          }}
+          className="self-start rounded-lg bg-primary px-3 py-1.5"
+        >
+          <AppText className="font-t3-medium text-xs text-primary-foreground">
+            <T>Sign in</T>
+          </AppText>
+        </Pressable>
+      ) : null}
+      {canSignIn && sheetOpen ? (
         <McpSignInSheet
           environmentId={card.target.environmentId}
           target={{
@@ -316,18 +328,33 @@ export function LeadPendingRequests(props: {
   readonly cards: ReadonlyArray<ScopedLeadPendingCard>;
   readonly iconColor?: ColorValue | undefined;
 }) {
-  const [stickyKey, setStickyKey] = useState<string | null>(null);
+  const [stickyOrder, setStickyOrder] = useState<{
+    readonly interactedKey: string | null;
+    readonly keys: ReadonlyArray<string>;
+  }>({ interactedKey: null, keys: [] });
   if (props.cards.length === 0) return null;
 
-  const activeStickyKey =
-    stickyKey !== null && props.cards.some((card) => card.key === stickyKey) ? stickyKey : null;
-  const ordered = orderStickyPendingCards(props.cards, activeStickyKey);
+  const activeInteractedKey =
+    stickyOrder.interactedKey !== null &&
+    props.cards.some((card) => card.key === stickyOrder.interactedKey)
+      ? stickyOrder.interactedKey
+      : null;
+  const ordered = reconcileStickyPendingCards(props.cards, stickyOrder.keys, activeInteractedKey);
   const iconColor = props.iconColor ?? "#8e8e93";
 
   return (
     <>
       {ordered.map((card) => {
-        const interact = () => setStickyKey(card.key);
+        const interact = () => {
+          const currentKeys = ordered.map((item) => item.key);
+          setStickyOrder((current) =>
+            current.interactedKey === card.key &&
+            current.keys.length === currentKeys.length &&
+            current.keys.every((key, index) => key === currentKeys[index])
+              ? current
+              : { interactedKey: card.key, keys: currentKeys },
+          );
+        };
         switch (card.kind) {
           case "approval":
             return <ScopedApprovalCard key={card.key} card={card} onInteract={interact} />;

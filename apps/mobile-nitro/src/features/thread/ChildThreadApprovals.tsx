@@ -53,9 +53,7 @@ export function ChildThreadApprovals(props: { readonly threadRef: ScopedThreadRe
     });
   }
 
-  if (cards.length === 1) {
-    return <LeadPendingRequests cards={cards} />;
-  }
+  // Keep one stable ScrollView hierarchy across 1 -> N cards so arriving cards never remount an active form.
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="never"

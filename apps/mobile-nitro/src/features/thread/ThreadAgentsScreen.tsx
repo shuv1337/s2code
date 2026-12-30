@@ -54,7 +54,9 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  leadPendingCardsAtom,
   leadSupervision,
+  leadWorkersAtom,
   threadFamilies,
 } from "../../state/threads.ts";
 import { GlassSurface } from "../../ui/GlassSurface.tsx";
@@ -138,16 +140,27 @@ export function useThreadHasSubagents(threadRef: ScopedThreadRef | null): boolea
       : environmentThreadShells.quietThreadShellAtom(threadRef),
     selectHasRunningSubagents,
   );
+  const leadWorkers = useAtomValue(leadWorkersAtom(threadRef));
   return useMemo(() => {
     if (threadRef === null) return false;
-    if (hasRunningSubagent) return true;
+    if (hasRunningSubagent || leadWorkers.hasSupervisedEdges || leadWorkers.totalCount > 0) {
+      return true;
+    }
     return hasAnyThreadSubagents({
       currentThreadId: threadRef.threadId,
       projection: subagentsSource,
       shells: descendantShells,
       childShellsComplete: familySettled,
     });
-  }, [descendantShells, familySettled, hasRunningSubagent, subagentsSource, threadRef]);
+  }, [
+    descendantShells,
+    familySettled,
+    hasRunningSubagent,
+    leadWorkers.hasSupervisedEdges,
+    leadWorkers.totalCount,
+    subagentsSource,
+    threadRef,
+  ]);
 }
 
 /** This turn's agents, without the archived children the agents screen leaves out. */
@@ -488,6 +501,8 @@ function nitroWorkerHealthColor(
 }
 
 function NitroLeadWorkersSections(props: {
+  readonly environmentId: EnvironmentId;
+  readonly reach: ReturnType<typeof useLinkedThreadReach>;
   readonly groups: ReadonlyArray<LeadWorkerGroupBucket>;
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly projectsByKey: ReadonlyMap<string, string>;
@@ -542,9 +557,21 @@ function NitroLeadWorkersSections(props: {
                 >
                   <Pressable
                     onPress={() => {
+                      if (row.remoteChild !== null) {
+                        const resolved = subagentThreadTarget(
+                          { childThreadId: null, remoteChild: row.remoteChild },
+                          props.environmentId,
+                          props.reach.ownConnection,
+                          props.reach.isLinked,
+                        );
+                        if (resolved !== null) {
+                          props.onOpen(resolved, row.title);
+                          return;
+                        }
+                      }
                       if (row.ref !== null) props.onOpen(row.ref, row.title);
                     }}
-                    disabled={row.ref === null}
+                    disabled={row.ref === null && row.remoteChild === null}
                     accessibilityTitle={row.title}
                     style={{
                       background: theme.groupedCard,
@@ -627,6 +654,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const leadSnapshot = useAtomValue(leadSupervision.mergedSnapshotAtom);
   const freshnessByEnvironment = useAtomValue(leadSupervision.freshnessByEnvironmentAtom);
   const allShells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
+  const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const leadPendingCards = useAtomValue(leadPendingCardsAtom(threadRef));
 
   const providerLookup = useMemo(() => buildSubagentProviderLookup(serverConfig), [serverConfig]);
   const projectsById = useMemo(() => {
@@ -663,15 +692,34 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     for (const shell of allShells) {
       shellsByKey.set(threadKey({ environmentId: shell.environmentId, threadId: shell.id }), shell);
     }
+    const pendingCountByThreadKey = new Map<string, number>();
+    for (const card of leadPendingCards) {
+      const cardKey = threadKey({
+        environmentId: card.target.environmentId,
+        threadId: card.target.threadId,
+      });
+      pendingCountByThreadKey.set(cardKey, (pendingCountByThreadKey.get(cardKey) ?? 0) + 1);
+    }
     return deriveLeadWorkersProjection({
       currentRef: threadRef,
       snapshot: leadSnapshot,
       shellsByKey,
       nativeRows: overview.rows,
       freshnessByEnvironment,
+      pendingCountByThreadKey,
+      hiddenThreadKeys,
       resolve: m,
     });
-  }, [allShells, freshnessByEnvironment, leadSnapshot, m, overview.rows, threadRef]);
+  }, [
+    allShells,
+    freshnessByEnvironment,
+    hiddenThreadKeys,
+    leadPendingCards,
+    leadSnapshot,
+    m,
+    overview.rows,
+    threadRef,
+  ]);
   const environmentLabels = useMemo(() => {
     const labels = new Map<EnvironmentId, string>();
     for (const [envId, entry] of catalog.entries) {
@@ -788,6 +836,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       <ScrollPage lazy paddingHorizontal={20} paddingTop={8} paddingBottom={24}>
         {leadWorkers.hasSupervisedEdges ? (
           <NitroLeadWorkersSections
+            environmentId={threadRef.environmentId}
+            reach={reach}
             groups={leadWorkers.groups}
             environmentLabels={environmentLabels}
             projectsByKey={projectsByKey}

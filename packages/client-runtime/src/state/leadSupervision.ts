@@ -54,29 +54,79 @@ function resolveEnvironmentFreshness(input: {
   return "unavailable";
 }
 
+function isPreferredBindingForLead(candidate: LeadBinding, current: LeadBinding): boolean {
+  if (candidate.generation !== current.generation) {
+    return candidate.generation > current.generation;
+  }
+  if (candidate.state !== current.state) {
+    return candidate.state === "retired";
+  }
+  return (candidate.retiredAt ?? "") > (current.retiredAt ?? "");
+}
+
 /**
- * Merges supervision snapshots across connected environments, keeping the highest
- * generation per `(lead, generation)` binding and highest revision per subject edge.
+ * Validates that every binding and edge emitted by `environmentId` is owned by that environment,
+ * preventing one connected server from injecting supervision records for another environment.
+ */
+export function filterAuthoritativeLeadSnapshot(
+  environmentId: EnvironmentId,
+  snapshot: LeadSupervisionSnapshot,
+): LeadSupervisionSnapshot {
+  const bindings = snapshot.bindings.filter(
+    (binding) =>
+      binding.lead.homeEnvironmentId === environmentId &&
+      binding.target.environmentId === environmentId,
+  );
+  const edges = snapshot.edges.filter((edge) => {
+    if (edge.parent !== null && edge.parent.homeEnvironmentId !== environmentId) return false;
+    if (edge.previousParent != null && edge.previousParent.homeEnvironmentId !== environmentId) {
+      return false;
+    }
+    return edge.child.kind === "lead"
+      ? edge.child.lead.homeEnvironmentId === environmentId
+      : edge.child.environmentId === environmentId;
+  });
+  return bindings.length === snapshot.bindings.length && edges.length === snapshot.edges.length
+    ? snapshot
+    : { bindings, edges };
+}
+
+/**
+ * Resolves the highest-generation binding per logical `LeadRef` across both active and retired
+ * states so a newer retired or rotated binding always supersedes any older active binding.
+ */
+export function latestBindingsByLeadKey(
+  snapshot: LeadSupervisionSnapshot,
+): ReadonlyMap<string, LeadBinding> {
+  const latest = new Map<string, LeadBinding>();
+  for (const binding of snapshot.bindings) {
+    const key = leadRefKey(binding.lead);
+    const existing = latest.get(key);
+    if (existing === undefined || isPreferredBindingForLead(binding, existing)) {
+      latest.set(key, binding);
+    }
+  }
+  return latest;
+}
+
+/**
+ * Merges supervision snapshots across connected environments, superseding older generations per
+ * logical `LeadRef` and keeping the highest revision per subject edge.
  */
 function mergeLeadSupervisionSnapshots(
   snapshots: ReadonlyArray<LeadSupervisionSnapshot>,
 ): LeadSupervisionSnapshot {
   if (snapshots.length === 0) return EMPTY_LEAD_SUPERVISION_SNAPSHOT;
-  if (snapshots.length === 1) return snapshots[0]!;
 
-  const bindingsByKey = new Map<string, LeadBinding>();
+  const latestByLead = new Map<string, LeadBinding>();
   const edgesBySubject = new Map<string, SupervisionEdge>();
 
   for (const snapshot of snapshots) {
     for (const binding of snapshot.bindings) {
-      const key = `${leadRefKey(binding.lead)}\u0000${binding.generation}`;
-      const existing = bindingsByKey.get(key);
-      if (
-        existing === undefined ||
-        (existing.state === "active" && binding.state === "retired") ||
-        (binding.retiredAt ?? "") > (existing.retiredAt ?? "")
-      ) {
-        bindingsByKey.set(key, binding);
+      const key = leadRefKey(binding.lead);
+      const existing = latestByLead.get(key);
+      if (existing === undefined || isPreferredBindingForLead(binding, existing)) {
+        latestByLead.set(key, binding);
       }
     }
     for (const edge of snapshot.edges) {
@@ -89,7 +139,7 @@ function mergeLeadSupervisionSnapshots(
   }
 
   return {
-    bindings: [...bindingsByKey.values()],
+    bindings: [...latestByLead.values()],
     edges: [...edgesBySubject.values()],
   };
 }
@@ -99,7 +149,7 @@ export function findActiveLeadBindingForThread(
   ref: ScopedThreadRef,
 ): LeadBinding | null {
   let active: LeadBinding | null = null;
-  for (const binding of snapshot.bindings) {
+  for (const binding of latestBindingsByLeadKey(snapshot).values()) {
     if (
       binding.state === "active" &&
       binding.target.environmentId === ref.environmentId &&
@@ -117,16 +167,8 @@ export function findActiveBindingByLeadRef(
   snapshot: LeadSupervisionSnapshot,
   lead: LeadRef,
 ): LeadBinding | null {
-  const key = leadRefKey(lead);
-  let active: LeadBinding | null = null;
-  for (const binding of snapshot.bindings) {
-    if (binding.state === "active" && leadRefKey(binding.lead) === key) {
-      if (active === null || binding.generation > active.generation) {
-        active = binding;
-      }
-    }
-  }
-  return active;
+  const latest = latestBindingsByLeadKey(snapshot).get(leadRefKey(lead));
+  return latest !== undefined && latest.state === "active" ? latest : null;
 }
 
 function findSupervisorEdgeForThread(
@@ -173,23 +215,32 @@ export function createLeadSupervisionAtoms(input: {
     let lastSnapshot: LeadSupervisionSnapshot | null = null;
     return Atom.make((get): EnvironmentLeadSupervisionState => {
       const config = get(input.configValueAtom(environmentId));
-      const supported = hasLeadSupervisionCapability(config);
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
-      if (!supported) {
+      // Authoritative capability removal (config loaded without leadSupervision) clears stale data;
+      // transient disconnect (config === null) retains lastSnapshot as stale.
+      if (config !== null && !hasLeadSupervisionCapability(config)) {
+        lastSnapshot = null;
+        return {
+          snapshot: EMPTY_LEAD_SUPERVISION_SNAPSHOT,
+          freshness: "unavailable",
+          supported: false,
+        };
+      }
+      if (config === null) {
         return {
           snapshot: lastSnapshot ?? EMPTY_LEAD_SUPERVISION_SNAPSHOT,
           freshness: resolveEnvironmentFreshness({
-            supported: false,
+            supported: lastSnapshot !== null,
             connectionPhase,
             hasCachedSnapshot: lastSnapshot !== null,
             subscriptionFailed: false,
           }),
-          supported: false,
+          supported: lastSnapshot !== null,
         };
       }
       const result = get(input.subscriptionAtom({ environmentId, input: {} }));
       if (AsyncResult.isSuccess(result)) {
-        lastSnapshot = result.value;
+        lastSnapshot = filterAuthoritativeLeadSnapshot(environmentId, result.value);
       }
       const subscriptionFailed = AsyncResult.isFailure(result) && !result.waiting;
       const freshness = resolveEnvironmentFreshness({
@@ -210,7 +261,10 @@ export function createLeadSupervisionAtoms(input: {
     const snapshots: LeadSupervisionSnapshot[] = [];
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const state = get(environmentStateAtomFamily(environmentId));
-      if (state.snapshot.bindings.length > 0 || state.snapshot.edges.length > 0) {
+      if (
+        state.supported &&
+        (state.snapshot.bindings.length > 0 || state.snapshot.edges.length > 0)
+      ) {
         snapshots.push(state.snapshot);
       }
     }

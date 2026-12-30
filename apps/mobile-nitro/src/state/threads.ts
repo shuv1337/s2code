@@ -305,6 +305,9 @@ const leadPresentation = createLeadPendingRequestAtoms({
   quietVisibleTurnItemsAtom: environmentThreadDetails.quietVisibleTurnItemsAtom,
   freshnessByEnvironmentAtom: leadSupervision.freshnessByEnvironmentAtom,
   quietThreadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
+  hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
+  mcpSignedInAtom: threadEnvironment.mcpSignedInAtom,
+  settingsValueAtom: serverEnvironment.settingsValueAtom,
 });
 
 export const leadPendingCardsAtom = leadPresentation.pendingCardsAtom;

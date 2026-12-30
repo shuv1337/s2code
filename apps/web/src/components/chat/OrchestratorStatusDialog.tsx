@@ -179,6 +179,10 @@ function OrchestratorStatusSections(
         >
           <OrchestratorWorkers
             projection={workers}
+            parentThreadRef={{
+              environmentId,
+              threadId: projectOrchestratorThreadId(environmentId),
+            }}
             environmentLabels={environmentLabels}
             projects={projects.map((project) => ({
               environmentId: project.environmentId,

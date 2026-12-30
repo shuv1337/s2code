@@ -31,7 +31,13 @@ import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { type EnvironmentCatalogState } from "./connections.ts";
 import { threadKey } from "./entities.ts";
-import { createLeadSupervisionAtoms, EMPTY_LEAD_SUPERVISION_SNAPSHOT } from "./leadSupervision.ts";
+import {
+  createLeadSupervisionAtoms,
+  EMPTY_LEAD_SUPERVISION_SNAPSHOT,
+  filterAuthoritativeLeadSnapshot,
+  findActiveBindingByLeadRef,
+  findActiveLeadBindingForThread,
+} from "./leadSupervision.ts";
 import {
   classifyLeadWorkerHealth,
   createLeadPendingRequestAtoms,
@@ -41,6 +47,7 @@ import {
   extractThreadPendingCards,
   LEAD_WORKER_HEALTH_GROUPS,
   orderStickyPendingCards,
+  reconcileStickyPendingCards,
   scopedPendingCardKey,
   selectLeadConversation,
   type ScopedLeadPendingCard,
@@ -176,6 +183,135 @@ describe("leadSupervision capability gating", () => {
     expect(state.freshness).toBe("unavailable");
     expect(state.snapshot).toEqual(EMPTY_LEAD_SUPERVISION_SNAPSHOT);
     expect(subscribed).toBe(0);
+  });
+
+  it("validates snapshot origin ownership, supersedes older generations, and clears snapshot on authoritative capability removal", () => {
+    const validBinding = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-local",
+      role: "lead",
+      targetEnvironmentId: ENV_A,
+      targetProjectId: PROJ_A,
+      targetThreadId: LEAD_THREAD_G1,
+      generation: 1,
+    });
+    const forgedRemoteBinding = makeBinding({
+      homeEnvironmentId: ENV_B,
+      leadId: "lead-forged",
+      role: "lead",
+      targetEnvironmentId: ENV_B,
+      targetProjectId: PROJ_B,
+      targetThreadId: WORKER_1,
+      generation: 1,
+    });
+    const forgedCrossTargetBinding = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-cross",
+      role: "lead",
+      targetEnvironmentId: ENV_B,
+      targetProjectId: PROJ_B,
+      targetThreadId: WORKER_2,
+      generation: 1,
+    });
+    const filtered = filterAuthoritativeLeadSnapshot(ENV_A, {
+      bindings: [validBinding, forgedRemoteBinding, forgedCrossTargetBinding],
+      edges: [
+        {
+          child: { kind: "worker", environmentId: ENV_A, projectId: PROJ_A, threadId: WORKER_1 },
+          parent: validBinding.lead,
+          revision: NonNegativeInt.make(1),
+          ownership: "spawned",
+          changedAt: IsoDateTime.make("2026-12-30T10:00:00.000Z"),
+        },
+        {
+          child: { kind: "worker", environmentId: ENV_B, projectId: PROJ_B, threadId: WORKER_2 },
+          parent: validBinding.lead,
+          revision: NonNegativeInt.make(1),
+          ownership: "adopted",
+          changedAt: IsoDateTime.make("2026-12-30T10:00:00.000Z"),
+        },
+      ],
+    });
+    expect(filtered.bindings).toEqual([validBinding]);
+    expect(filtered.edges).toHaveLength(1);
+    expect(filtered.edges[0]?.child).toMatchObject({ environmentId: ENV_A, threadId: WORKER_1 });
+
+    // Higher-generation retired binding supersedes lower-generation active binding.
+    const supersededSnapshot: LeadSupervisionSnapshot = {
+      bindings: [
+        validBinding,
+        makeBinding({
+          homeEnvironmentId: ENV_A,
+          leadId: "lead-local",
+          role: "lead",
+          targetEnvironmentId: ENV_A,
+          targetProjectId: PROJ_A,
+          targetThreadId: LEAD_THREAD_G1,
+          generation: 2,
+          state: "retired",
+        }),
+      ],
+      edges: [],
+    };
+    expect(
+      findActiveLeadBindingForThread(supersededSnapshot, {
+        environmentId: ENV_A,
+        threadId: LEAD_THREAD_G1,
+      }),
+    ).toBeNull();
+    expect(findActiveBindingByLeadRef(supersededSnapshot, validBinding.lead)).toBeNull();
+
+    // Authoritative capability removal clears cached snapshot while transient null config retains stale data.
+    type ConfigArg = Parameters<typeof createLeadSupervisionAtoms>[0]["configValueAtom"] extends (
+      id: EnvironmentId,
+    ) => Atom.Atom<infer T>
+      ? T
+      : never;
+    const configAtom = Atom.make<ConfigArg>({
+      environment: { capabilities: { leadSupervision: true } },
+    } as unknown as ConfigArg);
+    const phaseAtom = Atom.make<EnvironmentConnectionPhase>("connected");
+    const catalogAtom = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([
+        [
+          ENV_A,
+          {
+            target: {
+              _tag: "PrimaryConnectionTarget",
+              environmentId: ENV_A,
+              label: "Primary",
+              url: "http://127.0.0.1:3773",
+            },
+            enabled: true,
+          },
+        ],
+      ]),
+    } as unknown as EnvironmentCatalogState);
+    const atoms = createLeadSupervisionAtoms({
+      catalogValueAtom: catalogAtom,
+      configValueAtom: () => configAtom,
+      connectionPhaseAtom: () => phaseAtom,
+      subscriptionAtom: () =>
+        Atom.make(AsyncResult.success({ bindings: [validBinding], edges: [] })),
+    });
+    const registry = AtomRegistry.make();
+    expect(registry.get(atoms.environmentStateAtom(ENV_A)).snapshot.bindings).toHaveLength(1);
+
+    // Transient disconnect (config === null) keeps stale snapshot.
+    registry.set(configAtom, null);
+    registry.set(phaseAtom, "reconnecting");
+    const transient = registry.get(atoms.environmentStateAtom(ENV_A));
+    expect(transient.freshness).toBe("stale");
+    expect(transient.snapshot.bindings).toHaveLength(1);
+
+    // Authoritative config without leadSupervision clears cached snapshot.
+    registry.set(configAtom, { environment: { capabilities: {} } } as unknown as ConfigArg);
+    registry.set(phaseAtom, "connected");
+    const removed = registry.get(atoms.environmentStateAtom(ENV_A));
+    expect(removed.supported).toBe(false);
+    expect(removed.freshness).toBe("unavailable");
+    expect(removed.snapshot).toEqual(EMPTY_LEAD_SUPERVISION_SNAPSHOT);
   });
 });
 
@@ -439,6 +575,176 @@ describe("deriveLeadWorkersProjection", () => {
     });
     expect(staleWorkingHealth).toBe("working");
   });
+
+  it("keeps native descendants under a deduplicated supervised node, preserves remoteChild, respects hidden threads, excludes non-actionable requests, and honors backgroundWorkHoldsCompletion", () => {
+    const leadBinding = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-mixed",
+      role: "lead",
+      targetEnvironmentId: ENV_A,
+      targetProjectId: PROJ_A,
+      targetThreadId: LEAD_THREAD_G1,
+    });
+    const snapshot: LeadSupervisionSnapshot = {
+      bindings: [leadBinding],
+      edges: [
+        {
+          child: { kind: "worker", environmentId: ENV_A, projectId: PROJ_A, threadId: WORKER_1 },
+          parent: leadBinding.lead,
+          revision: NonNegativeInt.make(1),
+          ownership: "spawned",
+          changedAt: IsoDateTime.make("2026-12-30T10:02:00.000Z"),
+        },
+        {
+          child: { kind: "worker", environmentId: ENV_A, projectId: PROJ_A, threadId: WORKER_2 },
+          parent: leadBinding.lead,
+          revision: NonNegativeInt.make(1),
+          ownership: "adopted",
+          changedAt: IsoDateTime.make("2026-12-30T10:02:01.000Z"),
+        },
+      ],
+    };
+
+    const worker1Shell = makeShell(ENV_A, WORKER_1, {
+      status: "idle",
+      // Non-actionable auth_refresh must NOT classify as needs-user; backgroundWorkHoldsCompletion
+      // must keep it waiting rather than done.
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("auth-ref-1"),
+        kind: "auth_refresh",
+        createdAt: DateTime.makeUnsafe("2026-12-30T10:02:00.000Z"),
+      },
+      pendingBackgroundTasks: [
+        {
+          id: "bg-1" as never,
+          kind: "command",
+          label: "Build watcher",
+          startedAt: DateTime.makeUnsafe("2026-12-30T10:01:00.000Z"),
+          awaited: true,
+        } as never,
+      ],
+    });
+    const worker3Shell = makeShell(ENV_A, WORKER_3, {
+      status: "running",
+      activityRunStatus: "running",
+    });
+
+    const nativeWorker1Row: ThreadSubagentOverviewRow = {
+      key: `thread:${WORKER_1}`,
+      depth: 0,
+      parentThreadId: LEAD_THREAD_G1,
+      childThreadId: WORKER_1,
+      subagent: null,
+      rawSubagent: null,
+      childShell: worker1Shell.source,
+      workflowGroup: null,
+      stopTarget: null,
+      status: "idle",
+      active: false,
+      subtreeActive: true,
+      childCount: 1,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: null,
+      sortTimeMs: 100,
+    };
+    const nativeGrandchildRow: ThreadSubagentOverviewRow = {
+      key: `thread:${WORKER_3}`,
+      depth: 1,
+      parentThreadId: WORKER_1,
+      childThreadId: WORKER_3,
+      subagent: null,
+      rawSubagent: null,
+      childShell: worker3Shell.source,
+      workflowGroup: null,
+      stopTarget: null,
+      status: "running",
+      active: true,
+      subtreeActive: true,
+      childCount: 0,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: null,
+      sortTimeMs: 110,
+    };
+    const nativeRemoteRow: ThreadSubagentOverviewRow = {
+      key: `remote:${ENV_B}:${WORKER_4}`,
+      depth: 0,
+      parentThreadId: LEAD_THREAD_G1,
+      childThreadId: null,
+      subagent: {
+        id: NodeId.make("node-remote"),
+        threadId: LEAD_THREAD_G1,
+        runId: RunId.make("run-1"),
+        parentNodeId: NodeId.make("root"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: "codex-default",
+        providerThreadId: null,
+        childThreadId: null,
+        remoteChild: {
+          environmentId: ENV_B,
+          threadId: WORKER_4,
+          label: "shuvbot",
+        },
+        nativeTaskRef: null,
+        prompt: "Remote work",
+        title: "Remote Worker",
+        model: "gpt-5.4",
+        status: "running",
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:02:00.000Z"),
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:02:05.000Z"),
+        result: null,
+      } as unknown as OrchestrationV2Subagent,
+      rawSubagent: null,
+      childShell: null,
+      workflowGroup: null,
+      stopTarget: null,
+      status: "running",
+      active: true,
+      subtreeActive: true,
+      childCount: 0,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: null,
+      sortTimeMs: 90,
+    };
+
+    const hiddenKeys = new Set([threadKey({ environmentId: ENV_A, threadId: WORKER_2 })]);
+    const projection = deriveLeadWorkersProjection({
+      currentRef: { environmentId: ENV_A, threadId: LEAD_THREAD_G1 },
+      snapshot,
+      shellsByKey: new Map([
+        [threadKey({ environmentId: ENV_A, threadId: WORKER_1 }), worker1Shell],
+        [threadKey({ environmentId: ENV_A, threadId: WORKER_3 }), worker3Shell],
+      ]),
+      nativeRows: [nativeWorker1Row, nativeGrandchildRow, nativeRemoteRow],
+      freshnessByEnvironment: new Map([
+        [ENV_A, "current"],
+        [ENV_B, "current"],
+      ]),
+      hiddenThreadKeys: hiddenKeys,
+    });
+
+    // WORKER_2 is hidden and must not be recreated from graph IDs.
+    expect(projection.rows.some((r) => r.ref?.threadId === WORKER_2)).toBe(false);
+    // WORKER_1 classifies as waiting (backgroundWorkHoldsCompletion), NOT needs-user or done,
+    // and its native child WORKER_3 attaches directly beneath it at depth 1.
+    const w1Index = projection.rows.findIndex((r) => r.ref?.threadId === WORKER_1);
+    expect(w1Index).toBeGreaterThanOrEqual(0);
+    expect(projection.rows[w1Index]?.health).toBe("waiting");
+    expect(projection.rows[w1Index + 1]?.ref?.threadId).toBe(WORKER_3);
+    expect(projection.rows[w1Index + 1]?.depth).toBe(1);
+    // Native remote child preserves remoteChild metadata for linked-thread navigation.
+    const remoteRow = projection.rows.find((r) => r.ref?.threadId === WORKER_4);
+    expect(remoteRow?.remoteChild).toEqual({
+      environmentId: ENV_B,
+      threadId: WORKER_4,
+      label: "shuvbot",
+    });
+  });
 });
 
 describe("selectLeadConversation", () => {
@@ -528,6 +834,19 @@ describe("selectLeadConversation", () => {
       } as never,
       3,
     );
+    const ordinaryDynamicTool = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("ordinary-mcp-tool"),
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__t3_thread_list",
+        input: {},
+        output: { threads: [] },
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:02:30.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:02:31.000Z"),
+      } as never,
+      4,
+    );
     const sendToUserTool = makeRow(
       {
         ...base,
@@ -535,11 +854,34 @@ describe("selectLeadConversation", () => {
         type: "dynamic_tool",
         toolName: "mcp__t3-code__send_to_user",
         input: { message: "Update for you" },
-        output: { sent: true, message: "Update for you" },
+        output: { sentMessage: "Update for you" },
         startedAt: DateTime.makeUnsafe("2026-12-30T10:03:00.000Z"),
         updatedAt: DateTime.makeUnsafe("2026-12-30T10:03:01.000Z"),
       } as never,
-      4,
+      5,
+    );
+    const failedNotification = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("failed-notif"),
+        type: "notification",
+        outcome: "failed",
+        summary: "Worker failed",
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:03:30.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:03:30.000Z"),
+      } as never,
+      6,
+    );
+    const legacyNotice = makeRow(
+      {
+        ...base,
+        id: TurnItemId.make("legacy-notice"),
+        type: "system_notice",
+        message: "Legacy notice without level",
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:03:45.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:03:45.000Z"),
+      } as never,
+      7,
     );
     const finalAnswer = makeRow(
       {
@@ -551,7 +893,7 @@ describe("selectLeadConversation", () => {
         streaming: false,
         startedAt: DateTime.makeUnsafe("2026-12-30T10:04:00.000Z"),
       } as never,
-      5,
+      8,
     );
     const failureItem = makeRow(
       {
@@ -563,7 +905,7 @@ describe("selectLeadConversation", () => {
         startedAt: DateTime.makeUnsafe("2026-12-30T10:05:00.000Z"),
         updatedAt: DateTime.makeUnsafe("2026-12-30T10:05:00.000Z"),
       } as never,
-      6,
+      9,
     );
 
     const rows = [
@@ -571,18 +913,23 @@ describe("selectLeadConversation", () => {
       humanPrompt,
       automatedWake,
       noisyTool,
+      ordinaryDynamicTool,
       sendToUserTool,
+      failedNotification,
+      legacyNotice,
       finalAnswer,
       failureItem,
     ];
 
     const quietFirst = selectLeadConversation(rows, binding, false);
     expect(quietFirst.active).toBe(true);
-    expect(quietFirst.hiddenCount).toBe(2);
+    expect(quietFirst.hiddenCount).toBe(3);
     expect(quietFirst.items.map((r) => r.item.id)).toEqual([
       "pre-tool",
       "human-msg",
       "send-to-user",
+      "failed-notif",
+      "legacy-notice",
       "final-reply",
       "err-item",
     ]);
@@ -824,5 +1171,148 @@ describe("scoped pending cards and sticky ordering", () => {
     });
     expect(partitioned.visibleThreads).toHaveLength(1);
     expect(partitioned.visibleThreads[0]?.group?.id).toBe("grp-release");
+  });
+
+  it("short-circuits non-leads without reading child transcripts, filters inherited/settled sign-ins, and avoids jumping cards mid-gesture", () => {
+    let transcriptReads = 0;
+    const childShell = makeShell(ENV_A, WORKER_1, {
+      status: "running",
+      activityRunStatus: "running",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("child-q"),
+        kind: "user_input",
+        createdAt: DateTime.makeUnsafe("2026-12-30T10:00:00.000Z"),
+      },
+    });
+    const nonLeadAtoms = createLeadPendingRequestAtoms({
+      mergedSnapshotAtom: Atom.make(EMPTY_LEAD_SUPERVISION_SNAPSHOT),
+      childThreadInputsAtom: () => Atom.make([childShell]),
+      quietThreadShellAtom: () => Atom.make(null),
+      pendingRequestsAtom: () => Atom.make({ approvals: [], userInputs: [] }),
+      quietVisibleTurnItemsAtom: () => {
+        transcriptReads += 1;
+        return Atom.make([]);
+      },
+      freshnessByEnvironmentAtom: Atom.make(
+        new Map<EnvironmentId, "current" | "stale" | "unavailable">([[ENV_A, "current"]]),
+      ),
+      quietThreadShellsAtom: Atom.make([childShell]),
+    });
+    const registry = AtomRegistry.make();
+    expect(
+      registry.get(nonLeadAtoms.pendingCardsAtom({ environmentId: ENV_A, threadId: PM_THREAD })),
+    ).toEqual([]);
+    expect(transcriptReads).toBe(0);
+
+    // Inherited sign-in and settled sign-in are excluded; local active sign-in (even without requested:true) is kept.
+    const workerShell = makeShell(ENV_A, WORKER_1, {
+      status: "running",
+      activityRunStatus: "running",
+    });
+    const inheritedNotice = makeRow(
+      {
+        id: TurnItemId.make("signin-inherited"),
+        type: "system_notice",
+        threadId: WORKER_1,
+        runId: RunId.make("run-1"),
+        nodeId: null,
+        providerThreadId: ProviderThreadId.make("pt-1"),
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: NonNegativeInt.make(1),
+        status: "completed",
+        title: null,
+        message: "Inherited sign-in",
+        mcpSignIn: { server: "github" },
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:01:00.000Z"),
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:01:00.000Z"),
+      } as never,
+      0,
+      "inherited",
+    );
+    const settledNotice = makeRow(
+      {
+        id: TurnItemId.make("signin-settled"),
+        type: "system_notice",
+        threadId: WORKER_1,
+        runId: RunId.make("run-1"),
+        nodeId: null,
+        providerThreadId: ProviderThreadId.make("pt-1"),
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: NonNegativeInt.make(2),
+        status: "completed",
+        title: null,
+        message: "Already signed in",
+        mcpSignIn: { server: "linear", requested: true },
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:02:00.000Z"),
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:02:00.000Z"),
+      } as never,
+      1,
+      "local",
+    );
+    const activeOrdinaryNotice = makeRow(
+      {
+        id: TurnItemId.make("signin-active"),
+        type: "system_notice",
+        threadId: WORKER_1,
+        runId: RunId.make("run-1"),
+        nodeId: null,
+        providerThreadId: ProviderThreadId.make("pt-1"),
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: NonNegativeInt.make(3),
+        status: "completed",
+        title: null,
+        message: "Ordinary sign-in notice",
+        mcpSignIn: { server: "slack" },
+        startedAt: DateTime.makeUnsafe("2026-12-30T10:03:00.000Z"),
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-12-30T10:03:00.000Z"),
+      } as never,
+      2,
+      "local",
+    );
+    const extracted = extractThreadPendingCards({
+      thread: workerShell,
+      pendingRequests: null,
+      visibleTurnItems: [inheritedNotice, settledNotice, activeOrdinaryNotice],
+      isMcpSignInSettled: (notice) => notice.server === "linear",
+    });
+    expect(extracted.map((c) => c.target.requestId)).toEqual([TurnItemId.make("signin-active")]);
+
+    // Non-jumping sticky reconciliation keeps card #2 in place when touched and appends new arrivals after it.
+    const cardA = {
+      key: "k-approval",
+      kind: "approval" as const,
+      createdAt: "2026-12-30T10:00:00Z",
+    };
+    const cardB = {
+      key: "k-question",
+      kind: "question" as const,
+      createdAt: "2026-12-30T10:01:00Z",
+    };
+    const cardC = {
+      key: "k-approval-new",
+      kind: "approval" as const,
+      createdAt: "2026-12-30T10:02:00Z",
+    };
+    const onInteractOrder = reconcileStickyPendingCards(
+      [cardA, cardB],
+      [cardA.key, cardB.key],
+      cardB.key,
+    );
+    expect(onInteractOrder.map((c) => c.key)).toEqual([cardA.key, cardB.key]);
+    const afterNewArrival = reconcileStickyPendingCards(
+      [cardA, cardB, cardC],
+      [cardA.key, cardB.key],
+      cardB.key,
+    );
+    expect(afterNewArrival.map((c) => c.key)).toEqual([cardA.key, cardB.key, cardC.key]);
   });
 });

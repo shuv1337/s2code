@@ -57,7 +57,9 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   environmentThreadDetails,
   environmentThreadShells,
+  leadPendingCardsAtom,
   leadSupervision,
+  leadWorkersAtom,
   threadFamilies,
 } from "../../state/threads";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
@@ -304,8 +306,11 @@ export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
       : environmentThreadShells.quietThreadShellAtom(target),
     (shell) => (shell?.runningSubagentCount ?? 0) > 0,
   );
+  const leadWorkers = useAtomValue(leadWorkersAtom(target));
   if (target === null) return false;
-  if (hasRunningSubagent) return true;
+  if (hasRunningSubagent || leadWorkers.hasSupervisedEdges || leadWorkers.totalCount > 0) {
+    return true;
+  }
   return hasAnyThreadSubagents({
     currentThreadId: target.threadId,
     projection: subagentsSource,
@@ -332,6 +337,8 @@ function mobileWorkerHealthDotClass(health: LeadWorkerHealth): string {
 }
 
 function LeadWorkersGroupsList(props: {
+  readonly environmentId: EnvironmentId;
+  readonly reach: ReturnType<typeof useLinkedThreadReach>;
   readonly groups: ReadonlyArray<LeadWorkerGroupBucket>;
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly projectsByKey: ReadonlyMap<string, string>;
@@ -407,6 +414,18 @@ function LeadWorkersGroupsList(props: {
             <View
               className="flex-row items-center gap-2.5"
               onTouchEnd={() => {
+                if (row.remoteChild !== null) {
+                  const resolved = subagentThreadTarget(
+                    { childThreadId: null, remoteChild: row.remoteChild },
+                    props.environmentId,
+                    props.reach.ownConnection,
+                    props.reach.isLinked,
+                  );
+                  if (resolved !== null) {
+                    props.onOpen(resolved, row.title);
+                    return;
+                  }
+                }
                 if (row.ref !== null) props.onOpen(row.ref, row.title);
               }}
             >
@@ -455,6 +474,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const leadSnapshot = useAtomValue(leadSupervision.mergedSnapshotAtom);
   const freshnessByEnvironment = useAtomValue(leadSupervision.freshnessByEnvironmentAtom);
   const allShells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
+  const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const leadPendingCards = useAtomValue(leadPendingCardsAtom(target));
 
   const providerLookup = buildSubagentProviderLookup(serverConfig);
   const projectsById = new Map<ProjectId, OrchestrationProjectShell>();
@@ -485,12 +506,22 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   for (const project of allProjects) {
     projectsByKey.set(`${project.environmentId}:${project.id}`, project.title);
   }
+  const pendingCountByThreadKey = new Map<string, number>();
+  for (const card of leadPendingCards) {
+    const cardKey = threadKey({
+      environmentId: card.target.environmentId,
+      threadId: card.target.threadId,
+    });
+    pendingCountByThreadKey.set(cardKey, (pendingCountByThreadKey.get(cardKey) ?? 0) + 1);
+  }
   const leadWorkers = deriveLeadWorkersProjection({
     currentRef: target,
     snapshot: leadSnapshot,
     shellsByKey,
     nativeRows: overview.rows,
     freshnessByEnvironment,
+    pendingCountByThreadKey,
+    hiddenThreadKeys,
     resolve: messages,
   });
   const reachSubagents = [
@@ -574,6 +605,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const content = leadWorkers.hasSupervisedEdges ? (
     <LeadWorkersGroupsList
+      environmentId={target.environmentId}
+      reach={reach}
       groups={leadWorkers.groups}
       environmentLabels={environmentLabels}
       projectsByKey={projectsByKey}

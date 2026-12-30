@@ -1,5 +1,5 @@
 import {
-  orderStickyPendingCards,
+  reconcileStickyPendingCards,
   type ScopedLeadPendingCard,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import {
@@ -12,6 +12,7 @@ import {
 import {
   fullAccessOverrideExplanation,
   PUSH_HOOKS_APPROVAL_QUESTION,
+  seedUserInputDraftAnswers,
 } from "@t3tools/client-runtime/state/thread-requests";
 import {
   isAtomCommandInterrupted,
@@ -135,10 +136,13 @@ function ScopedQuestionCard(props: {
   const respond = useAtomCommand(threadEnvironment.respondToUserInput, { reportFailure: false });
   const dismiss = useAtomCommand(threadEnvironment.dismissUserInput, { reportFailure: false });
   const gt = useGT();
-  const [drafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
+  const [rawDrafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>(() =>
+    seedUserInputDraftAnswers(question.questions, {}),
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const drafts = seedUserInputDraftAnswers(question.questions, rawDrafts);
   const canAnswer = canRespond && question.responseCapability !== "not_resumable";
   const answers = buildPendingUserInputAnswers(question.questions, drafts);
 
@@ -356,12 +360,18 @@ export function LeadPendingRequestsCard(props: {
   readonly cards: ReadonlyArray<ScopedLeadPendingCard>;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
-  const [stickyKey, setStickyKey] = useState<string | null>(null);
+  const [stickyOrder, setStickyOrder] = useState<{
+    readonly interactedKey: string | null;
+    readonly keys: ReadonlyArray<string>;
+  }>({ interactedKey: null, keys: [] });
   if (props.cards.length === 0) return null;
 
-  const activeStickyKey =
-    stickyKey !== null && props.cards.some((card) => card.key === stickyKey) ? stickyKey : null;
-  const ordered = orderStickyPendingCards(props.cards, activeStickyKey);
+  const activeInteractedKey =
+    stickyOrder.interactedKey !== null &&
+    props.cards.some((card) => card.key === stickyOrder.interactedKey)
+      ? stickyOrder.interactedKey
+      : null;
+  const ordered = reconcileStickyPendingCards(props.cards, stickyOrder.keys, activeInteractedKey);
 
   return (
     <div
@@ -369,7 +379,16 @@ export function LeadPendingRequestsCard(props: {
       className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto"
     >
       {ordered.map((card) => {
-        const interact = () => setStickyKey(card.key);
+        const interact = () => {
+          const currentKeys = ordered.map((item) => item.key);
+          setStickyOrder((current) =>
+            current.interactedKey === card.key &&
+            current.keys.length === currentKeys.length &&
+            current.keys.every((key, index) => key === currentKeys[index])
+              ? current
+              : { interactedKey: card.key, keys: currentKeys },
+          );
+        };
         switch (card.kind) {
           case "approval":
             return (
