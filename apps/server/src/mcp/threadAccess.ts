@@ -353,7 +353,7 @@ const provenanceParentRefs = (
   return refs;
 };
 
-const isCallerHeldForProjectWork = Effect.fn("mcp.isCallerHeldForProjectWork")(function* ({
+export const isCallerHeldForProjectWork = Effect.fn("mcp.isCallerHeldForProjectWork")(function* ({
   caller,
   scope,
   threads,

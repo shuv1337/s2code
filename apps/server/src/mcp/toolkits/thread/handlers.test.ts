@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  ProviderSessionId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -275,9 +276,11 @@ it.effect(
     return Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const toolkit = yield* ThreadToolkit;
+      const ordinaryThreadId = ThreadId.make("thread:ordinary-supervised");
       for (const [threadId, runtimeMode] of [
         [clampedAssignmentId, "approval-required"],
         [widenedAssignmentId, "full-access"],
+        [ordinaryThreadId, "approval-required"],
       ] as const) {
         yield* orchestrator.dispatch({
           type: "thread.create",
@@ -325,6 +328,34 @@ it.effect(
         isFailure: true,
         result: { code: "runtime_mode_escalation_denied" },
       });
+
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("run:widened"),
+        threadId: widenedAssignmentId,
+        messageId: MessageId.make("msg:widened"),
+        text: "Work",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const callerScope = {
+        ...(yield* McpInvocationContext.McpInvocationContext),
+        thread: {
+          threadId: widenedAssignmentId,
+          providerInstanceId: instanceId,
+          providerSessionId: ProviderSessionId.make("s"),
+          subagent: false,
+        },
+        client: undefined,
+      };
+      expect(
+        yield* runConfigure(toolkit, {
+          threadId: ordinaryThreadId,
+          modelSelection: { instanceId, model, options: [{ id: "agentMode", value: "yolo" }] },
+        }).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, callerScope)),
+      ).toMatchObject({ isFailure: true, result: { code: "runtime_mode_escalation_denied" } });
     }).pipe(
       Effect.provide(
         McpToolAccess.HandlersLayer.layer(layerHandlers).pipe(

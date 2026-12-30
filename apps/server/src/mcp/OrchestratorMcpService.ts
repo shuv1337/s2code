@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts/environment";
 import {
   selectProjectModel,
+  supportsSharedResearch,
   providerConstraints,
   visibleModels,
   withWorkspaceModels,
@@ -222,6 +223,7 @@ import {
   PROJECT_HOLD_OWNER_WORK_MESSAGE,
   PROJECT_HOLD_REMOTE_DELEGATE_MESSAGE,
   assertTargetWithinLimits,
+  isCallerHeldForProjectWork,
   isLiveCallerShell,
   launchCommandId,
   projectAssignmentLimits,
@@ -3343,6 +3345,19 @@ const make = Effect.gen(function* () {
       managedMaxRuntimeMode: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
       limit,
     });
+  const checkSharedResearch = Effect.fnUntraced(function* (
+    scope: McpInvocationScope,
+    caller: OrchestrationV2ThreadProjection["thread"],
+    id: ModelSelection["instanceId"],
+  ) {
+    if (!(yield* isCallerHeldForProjectWork({ scope, threads: threadManagement, caller }))) return;
+    if (!(yield* loadProviders).some((p) => p.instanceId === id && supportsSharedResearch(p))) {
+      return yield* failure(
+        "model_unavailable",
+        `Provider ${id} cannot enforce a read-only sandbox for shared research.`,
+      );
+    }
+  });
   const service: OrchestratorMcpServiceShape = OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
@@ -4330,10 +4345,21 @@ const make = Effect.gen(function* () {
           "The management run ended before this assignment started.",
         );
       }
+      const clamped = isProjectAssignment(current.thread.id)
+        ? assignmentLimits(
+            scope,
+            current.thread,
+            current.thread.projectId,
+            yield* assignmentSettings,
+            yield* DispatchModeLimit,
+          ).runtimeMode
+        : current.thread.runtimeMode;
+      const mode =
+        bound && isRuntimeModeAbove(clamped, bound.runtimeMode) ? bound.runtimeMode : clamped;
       const parent =
-        bound !== undefined && isRuntimeModeAbove(current.thread.runtimeMode, bound.runtimeMode)
-          ? { ...current, thread: { ...current.thread, runtimeMode: bound.runtimeMode } }
-          : current;
+        mode === current.thread.runtimeMode
+          ? current
+          : { ...current, thread: { ...current.thread, runtimeMode: mode } };
       const route = yield* validateDelegationAliasTarget(input.target);
       if (
         input.target?.projectId !== undefined &&
@@ -4420,6 +4446,9 @@ const make = Effect.gen(function* () {
           parent.thread.interactionMode,
           input.interactionMode,
         );
+        if (interactionMode === "plan" && workspaceStrategy.type !== "worktree") {
+          yield* checkSharedResearch(scope, parent.thread, target.modelSelection.instanceId);
+        }
         const launched = yield* threadLaunch
           .launch({
             commandId,
@@ -4537,6 +4566,13 @@ const make = Effect.gen(function* () {
         parent.thread.interactionMode,
         input.interactionMode,
       );
+      if (
+        interactionMode === "plan" &&
+        input.isolation !== "worktree" &&
+        parent.thread.worktreePath === null
+      ) {
+        yield* checkSharedResearch(scope, parent.thread, target.modelSelection.instanceId);
+      }
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(function* () {
         const repositories = yield* threadLaunch

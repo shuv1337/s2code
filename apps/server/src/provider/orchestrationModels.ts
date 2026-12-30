@@ -77,7 +77,10 @@ export function providerConstraints(
   return constraints;
 }
 
-function supportsSharedResearch({ driver, supportedRuntimeModes }: ServerProvider): boolean {
+export function supportsSharedResearch({
+  driver,
+  supportedRuntimeModes,
+}: Pick<ServerProvider, "driver" | "supportedRuntimeModes">): boolean {
   // Only Codex and Claude enforce `sandboxPolicy: { type: "readOnly" }` across all runtime modes;
   // other drivers ignore it, rely on workspace-write sandboxes, or defer to user prompts.
   // Codex advertises read-only sandbox support as Supervised.

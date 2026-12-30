@@ -315,6 +315,7 @@ export const writesThreads = <P, A, E, R>(
             ),
           );
         }
+        const callerLimits = effectiveLimits;
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads
@@ -322,8 +323,8 @@ export const writesThreads = <P, A, E, R>(
             .pipe(Effect.mapError(unavailable));
           if (target !== null && target.deletedAt === null) {
             const targetLimits = isProjectAssignment(target.id)
-              ? yield* resolveProjectAssignmentLimits(caller.scope, caller.limits, target.projectId)
-              : caller.limits;
+              ? yield* resolveProjectAssignmentLimits(caller.scope, callerLimits, target.projectId)
+              : callerLimits;
             yield* assertTargetWithinLimits(targetLimits, target, caller.scope.client);
             yield* assertSameLink(caller, target);
             if (options?.restrictProjectHoldToDescendants) {

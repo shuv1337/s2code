@@ -6,7 +6,7 @@ import { PROJECT_ASSIGNMENT_THREAD_PREFIX } from "@t3tools/contracts/environment
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -83,6 +83,7 @@ const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
     snapshot: {
       getSnapshot: Effect.succeed({
+        driver: ProviderDriverKind.make(instanceId),
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
       } as ServerProvider),
     },
@@ -322,6 +323,14 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       });
       assert.deepEqual(helper.sandboxPolicy, { type: "readOnly" });
       assert.isUndefined((yield* resolve(thread.id)).sandboxPolicy);
+      const openCodeSelection = { instanceId: ProviderInstanceId.make("opencode"), model: "m" };
+      const openCodeRefused = yield* policy
+        .resolve({
+          thread: { ...thread, id: assignmentId, interactionMode: "plan" },
+          modelSelection: openCodeSelection,
+        })
+        .pipe(Effect.flip);
+      assert.equal(openCodeRefused._tag, "RuntimePolicyResolveError");
     }),
   );
 

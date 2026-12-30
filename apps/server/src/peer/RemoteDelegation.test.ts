@@ -1021,12 +1021,17 @@ const makeLaptop = (
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
     const layerDatabase = Layer.succeedContext(database);
+    const openCode = ProviderInstanceId.make("opencode");
+    const openCodeDriver = ProviderDriverKind.make("opencode");
+    const adapters = supportedRuntimeModes
+      ? [adapter, { ...adapter, instanceId: openCode, driver: openCodeDriver }]
+      : [adapter];
     const layerOrchestrator = Layer.mergeAll(
       layerDatabase,
       ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
       ProviderReplayHarness.layerWithRegistry(
         { name: "remote-delegation-laptop" },
-        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        ProviderAdapterRegistry.layerFromAdapters(adapters),
         {
           databaseLayer: layerDatabase,
           runEffectWorker: false,
@@ -1104,6 +1109,7 @@ const makeLaptop = (
           })),
         ],
       },
+      ...(supportedRuntimeModes ? [{ ...boxPoolMember(openCode, 0), driver: openCodeDriver }] : []),
     ];
     const localProviders = Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(providers),
@@ -1240,7 +1246,7 @@ const makeLaptop = (
       Layer.provide(NodeCrypto.layer),
       Layer.provideMerge(layerThreads),
       Layer.provide(localProviders),
-      Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
+      Layer.provide(ProviderAdapterRegistry.layerFromAdapters(adapters)),
       Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
       Layer.provide(localProjects),
       Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
@@ -5215,6 +5221,30 @@ it.effect(
               managementScope,
             );
             expect(followUp.isError, JSON.stringify(followUp.content)).toBe(false);
+
+            const fail = (args: Parameters<typeof a.service.delegateTask>[1]) =>
+              a.service.delegateTask(assignmentScope, args).pipe(Effect.flip);
+            const target = {
+              providerInstanceId: ProviderInstanceId.make("opencode"),
+              model: modelSelection.model,
+            };
+            expect((yield* fail({ task: "Inspect.", isolation: "shared", target })).code).toBe(
+              "model_unavailable",
+            );
+            if (mode === "full-access") {
+              yield* a.settings.updateSettings({
+                projectSettingsOverrides: {
+                  [dispatchWebProject]: { defaultRuntimeMode: "approval-required" },
+                },
+              });
+              expect(
+                (yield* fail({
+                  task: "Escalate.",
+                  isolation: "shared",
+                  runtimeMode: "full-access",
+                })).code,
+              ).toBe("runtime_mode_escalation_denied");
+            }
           }).pipe(Effect.provide(NodeServices.layer)),
         ),
       { discard: true },

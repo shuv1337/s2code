@@ -36,6 +36,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import { DispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadBodyEviction from "../../../orchestration-v2/ThreadBodyEvictionService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -426,7 +427,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           const caller = yield* readCaller();
           const effectiveLimits = isProjectAssignment(thread.id)
             ? yield* resolveProjectAssignmentLimits(caller.scope, caller.limits, thread.projectId)
-            : caller.limits;
+            : ((yield* DispatchModeLimit) ?? caller.limits);
           yield* refuseAgentModePick({
             callerRuntimeMode: effectiveLimits.runtimeMode,
             picked: modelSelection.options,
