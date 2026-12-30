@@ -57,6 +57,7 @@ import {
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
+import * as LeadSupervision from "../orchestration-v2/LeadSupervision.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -203,6 +204,7 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const leadSupervision = yield* Effect.serviceOption(LeadSupervision.LeadSupervision);
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
@@ -427,6 +429,27 @@ const make = Effect.gen(function* () {
         input.interactionMode === undefined || input.interactionMode === "inherit"
           ? undefined
           : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
+      // Managed cross-host supervision targets require explicit environmentId and projectId; fail closed if supervision state cannot be read.
+      if (target.projectId === undefined && Option.isSome(leadSupervision)) {
+        const managed = yield* leadSupervision.value
+          .isManagedThread({ environmentId: hereId, threadId: parent.thread.id })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "target_required",
+                  message: `Could not verify supervision state (${error.message}); provide explicit target.environmentId and target.projectId.`,
+                }),
+            ),
+          );
+        if (managed) {
+          return yield* new OrchestratorMcpFailure({
+            code: "target_required",
+            message:
+              "Managed cross-host targets require explicit target.environmentId and target.projectId.",
+          });
+        }
+      }
       const projectId = yield* resolveRemoteProject(
         scope,
         target.environmentId,

@@ -248,6 +248,84 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect(
+    "upgrades fork ledger from 0010 to 0011 for lead supervision while preserving upstream ledger",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        const upstreamBefore = yield* history;
+
+        // Simulate a database at fork ledger 0010 before 0011_LeadSupervision ran.
+        yield* sql`DROP TABLE shuv_lead_supervision_receipts`;
+        yield* sql`DROP TABLE shuv_supervision_edges`;
+        yield* sql`DROP TABLE shuv_lead_bindings`;
+        yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 11`;
+
+        yield* runMigrations();
+        // Repeat startup is idempotent and leaves the upstream ledger untouched.
+        assert.deepStrictEqual(yield* runMigrations(), []);
+        assert.deepStrictEqual(yield* history, upstreamBefore);
+
+        const forkRows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+          SELECT migration_id, name FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id = 11
+        `;
+        assert.deepStrictEqual(forkRows, [{ migration_id: 11, name: "LeadSupervision" }]);
+
+        // Active unique partial index enforces one active target per physical thread.
+        yield* sql`
+          INSERT INTO shuv_lead_bindings (
+            home_environment_id, lead_id, generation, role,
+            target_environment_id, target_project_id, target_thread_id,
+            state, bound_at
+          ) VALUES (
+            'env-1', 'lead-a', 1, 'lead',
+            'env-1', 'proj-1', 'thread-1',
+            'active', '2026-12-30T00:00:00.000Z'
+          )
+        `;
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_lead_bindings (
+                home_environment_id, lead_id, generation, role,
+                target_environment_id, target_project_id, target_thread_id,
+                state, bound_at
+              ) VALUES (
+                'env-1', 'lead-b', 1, 'lead',
+                'env-1', 'proj-1', 'thread-1',
+                'active', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+
+        // Active worker partial unique index enforces one active supervisor per physical worker thread.
+        yield* sql`
+          INSERT INTO shuv_supervision_edges (
+            child_key, child_kind, child_environment_id, child_thread_id, child_json,
+            parent_home_environment_id, parent_lead_id, revision, ownership, changed_at
+          ) VALUES (
+            'worker-key-1', 'worker', 'env-1', 'thread-w1', '{}',
+            'env-1', 'lead-a', 1, 'adopted', '2026-12-30T00:00:00.000Z'
+          )
+        `;
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervision_edges (
+                child_key, child_kind, child_environment_id, child_thread_id, child_json,
+                parent_home_environment_id, parent_lead_id, revision, ownership, changed_at
+              ) VALUES (
+                'worker-key-2', 'worker', 'env-1', 'thread-w1', '{}',
+                'env-1', 'lead-b', 1, 'adopted', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("builds the authored and resuming message indexes past a malformed user message", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

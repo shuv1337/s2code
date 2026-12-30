@@ -338,6 +338,7 @@ import * as UsageService from "./usage/UsageService.ts";
 import * as WrappedService from "./wrapped/WrappedService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as OrchestratorWeights from "./orchestration-v2/OrchestratorWeights.ts";
+import * as LeadSupervision from "./orchestration-v2/LeadSupervision.ts";
 import * as ProjectOrchestration from "./orchestration-v2/ProjectOrchestration.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -3567,6 +3568,7 @@ const layerWsRpc = (
         const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
         const triage = yield* TriageService.TriageService;
         const orchestratorWeights = yield* OrchestratorWeights.OrchestratorWeights;
+        const leadSupervision = yield* LeadSupervision.LeadSupervision;
         const projectOrchestration = yield* ProjectOrchestration.ProjectOrchestration;
         const hostResources = yield* HostResources.HostResources;
         const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
@@ -4521,6 +4523,9 @@ const layerWsRpc = (
           [WS_METHODS.serverSubscribeOrchestratorWeights]: (_input) => orchestratorWeights.changes,
           [WS_METHODS.serverClearOrchestratorTrials]: (input) =>
             orchestratorWeights.clearTrials(input),
+          [WS_METHODS.serverGetLeadSupervision]: (_input) => leadSupervision.snapshot(),
+          [WS_METHODS.serverSubscribeLeadSupervision]: (_input) => leadSupervision.changes,
+          [WS_METHODS.serverDispatchLeadSupervision]: (input) => leadSupervision.dispatch(input),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
           [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,

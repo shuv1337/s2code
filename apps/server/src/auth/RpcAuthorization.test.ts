@@ -91,6 +91,18 @@ describe("RPC authorization scopes", () => {
     expect(clientRpcRequiredScopes(WS_METHODS.serverClearOrchestratorTrials, {})).toEqual([
       AuthOrchestrationOperateScope,
     ]);
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverGetLeadSupervision)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverSubscribeLeadSupervision)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverDispatchLeadSupervision)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(clientRpcRequiredScopes(WS_METHODS.serverDispatchLeadSupervision, {})).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
   });
 
   it("keeps triage, which seeds an agent that reads logs and the database, behind operate scope", () => {

@@ -52,6 +52,11 @@ import {
   OrchestratorWeightsSnapshot,
 } from "@t3tools/contracts/orchestratorWeights";
 import {
+  LeadSupervisionSnapshot,
+  SupervisionCommand,
+  SupervisionCommandResult,
+} from "@t3tools/contracts/leadSupervision";
+import {
   ThreadMetadataMcpUpdateInput,
   ThreadMetadataMcpUpdateResult,
 } from "@t3tools/contracts/threadMetadataMcp";
@@ -485,6 +490,24 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
 
+const LeadSupervisionTool = Tool.make("t3_lead_supervision", {
+  description:
+    "External controller tool for reading or mutating logical lead supervision bindings and edges.",
+  parameters: Schema.Struct({
+    command: Schema.optionalKey(SupervisionCommand),
+  }),
+  success: Schema.Struct({
+    snapshot: Schema.optionalKey(LeadSupervisionSnapshot),
+    result: Schema.optionalKey(SupervisionCommandResult),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Manage lead supervision")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   OrchestratorUsageLimitsTool,
@@ -513,4 +536,5 @@ export const OrchestratorToolkit = Toolkit.make(
   EnvironmentLinkTool,
   EnvironmentUnlinkTool,
   ThreadHandoffTool,
+  LeadSupervisionTool,
 );

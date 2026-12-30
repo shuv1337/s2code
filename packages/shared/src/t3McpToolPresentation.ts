@@ -470,6 +470,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Forget", "Forgetting", "Forgot", "a linked environment"],
     "environment-unlink",
   ),
+  t3_lead_supervision: tool(
+    ["Manage", "Managing", "Managed", "lead supervision"],
+    "environment-update",
+  ),
   t3_environment_preferences_update: tool(
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",
