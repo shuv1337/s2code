@@ -352,7 +352,16 @@ export const isCanonicalSupervisorWakeEventKey = (
         return false;
       }
     }
-    return true;
+    return (
+      wake.eventKey ===
+      supervisorWakeEventKey({
+        sourceEnvironmentId: wake.source.environmentId,
+        sourceThreadId: wake.source.threadId,
+        eventKind: wake.kind,
+        subjectId,
+        terminalOccurrence,
+      })
+    );
   } catch {
     return false;
   }

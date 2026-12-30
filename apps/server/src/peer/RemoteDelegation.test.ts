@@ -1277,6 +1277,7 @@ const makeLaptop = (
       Layer.provideMerge(
         SupervisorDelivery.layer.pipe(
           Layer.provideMerge(LeadSupervision.layer),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
           Layer.provide(
             Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
               getEnvironmentId: Effect.succeed(laptop.environmentId),
@@ -5816,15 +5817,16 @@ it.effect(
         expect(wrongPeerRes.isError).toBe(true);
         expect(JSON.stringify(wrongPeerRes.content)).toContain("provenance");
 
+        const paddedKey = wakeEventKey.replace(",", ", ");
         const nonCanonicalRes = yield* a.call(
           "t3_lead_wake_deliver",
           {
             ...deliverArgs(parentThreadId),
-            eventKey: "forged-key-not-canonical",
-            wake: { ...wakePayload, eventKey: "forged-key-not-canonical" },
+            eventKey: paddedKey,
+            wake: { ...wakePayload, eventKey: paddedKey },
             payloadFingerprint: canonicalWakePayloadFingerprint({
               ...wakePayload,
-              eventKey: "forged-key-not-canonical",
+              eventKey: paddedKey,
             }),
           },
           fullLinkedScope,
@@ -6073,6 +6075,25 @@ it.effect(
         };
         expect(reroutedGen2Body.targetThreadId).toBe(secondLinkedTargetId);
         expect(reroutedGen2Body.status).toBe("acknowledged");
+
+        // 9. Provably uncommitted inbound dispatched row (no receipt/message/run) resumes on same-gen replay.
+        const sql = Context.get(database, SqlClient.SqlClient);
+        const crashRow = JSON.stringify(["inbound-wake", "peer-link-other-auto", queuedKey]);
+        yield* sql`INSERT INTO shuv_supervisor_deliveries VALUES (${crashRow},'inbound','peer-link-other-auto',${box.environmentId},'lead:box-remote',${box.environmentId},'thread:box-worker-queued','completion',${queuedFp},${JSON.stringify(queuedWake)},'dispatched',1,${laptop.environmentId},'project:laptop',${otherPeerTargetId},'message:crash-1',1,NULL,NULL,'2026-12-30T00:00:00.000Z','2026-12-30T00:00:00.000Z')`;
+        const resumed = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            ...deliverArgs(otherPeerTargetId, 1),
+            eventKey: queuedKey,
+            payloadFingerprint: queuedFp,
+            wake: queuedWake,
+          },
+          otherPeerScope,
+        );
+        expect(resumed.isError, JSON.stringify(resumed.content)).toBe(false);
+        expect(
+          JSON.parse(resumed.content.map((p) => ("text" in p ? p.text : "")).join("")).replayed,
+        ).toBe(false);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

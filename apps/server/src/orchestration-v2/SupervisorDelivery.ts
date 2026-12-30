@@ -62,7 +62,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
-import { forkParked } from "../serverActivation.ts";
+import { ServerActivation, forkParked } from "../serverActivation.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
@@ -196,8 +196,13 @@ const mapPersistenceError =
 
 const wakeHash = (rowKey: string): string => canonicalJsonDigest(rowKey).slice(0, 32);
 
-const wakeCommandId = (rowKey: string, generation: number): CommandId =>
-  CommandId.make(`server:supervisor-wake:${wakeHash(rowKey)}:g${generation}`);
+const wakeCommandId = (rowKey: string, generation: number, attemptCount = 1): CommandId =>
+  CommandId.make(
+    `server:supervisor-wake:${wakeHash(rowKey)}:g${generation}:a${Math.max(1, attemptCount)}`,
+  );
+
+const isReceiptUncommitted = (r: Option.Option<CommandReceiptStore.CommandReceiptV2>): boolean =>
+  Option.isNone(r) || r.value.status === "rejected";
 
 const wakeMessageId = (rowKey: string, generation: number): MessageId =>
   MessageId.make(`message:supervisor-wake:${wakeHash(rowKey)}:g${generation}`);
@@ -241,6 +246,7 @@ const isAmbiguousRemoteTransport = (error: OrchestratorMcpFailure): boolean =>
 const isTerminalLocalDispatchError = (error: Orchestrator.OrchestratorV2Error): boolean =>
   error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
   error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+  error._tag === "OrchestratorThreadAboveModeLimitError" ||
   error._tag === "OrchestratorThreadMovedError" ||
   (error._tag === "OrchestratorDispatchError" &&
     typeof error.cause === "string" &&
@@ -477,6 +483,7 @@ const make = Effect.gen(function* () {
     generation: number,
     attemptCount: number,
     errorMessage: string,
+    updateClaim?: { readonly target: LeadTarget; readonly generation: PositiveInteger },
   ) {
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
     const bounded = truncateError(errorMessage);
@@ -488,6 +495,10 @@ const make = Effect.gen(function* () {
     yield* sql`
       UPDATE shuv_supervisor_deliveries
       SET attempt_count = ${attemptCount},
+        claimed_generation = ${updateClaim?.generation ?? generation},
+        claimed_target_environment_id = COALESCE(${updateClaim?.target.environmentId ?? null}, claimed_target_environment_id),
+        claimed_target_project_id = COALESCE(${updateClaim?.target.projectId ?? null}, claimed_target_project_id),
+        claimed_target_thread_id = COALESCE(${updateClaim?.target.threadId ?? null}, claimed_target_thread_id),
         next_retry_at = ${nextRetryAt},
         last_error = ${bounded},
         updated_at = ${nowIso}
@@ -510,8 +521,13 @@ const make = Effect.gen(function* () {
     options?: {
       readonly forceCancelIfQueued?: boolean | undefined;
       readonly allowResetToPending?: boolean | undefined;
+      readonly skipMarkCancelled?: boolean | undefined;
+      readonly reportUncommitted?: boolean | undefined;
     },
-  ): Effect.fn.Return<"acknowledged" | "reset_pending" | "cancelled" | "retained", never> {
+  ): Effect.fn.Return<
+    "acknowledged" | "reset_pending" | "cancelled" | "uncommitted" | "retained",
+    never
+  > {
     if (row.state !== "dispatched") return "retained";
     const allowResetToPending =
       options?.allowResetToPending !== false && row.admission_origin === "local";
@@ -677,6 +693,7 @@ const make = Effect.gen(function* () {
             const resetExit = yield* Effect.exit(resetToPending(row.event_key));
             return resetExit._tag === "Success" ? "reset_pending" : "retained";
           }
+          if (options?.skipMarkCancelled === true) return "cancelled";
           const cancelMarkExit = yield* Effect.exit(markCancelled(row.event_key));
           return cancelMarkExit._tag === "Success" ? "cancelled" : "retained";
         }
@@ -687,6 +704,7 @@ const make = Effect.gen(function* () {
           const resetExit = yield* Effect.exit(resetToPending(row.event_key));
           return resetExit._tag === "Success" ? "reset_pending" : "retained";
         }
+        if (options?.skipMarkCancelled === true) return "cancelled";
         const cancelExit = yield* Effect.exit(markCancelled(row.event_key));
         return cancelExit._tag === "Success" ? "cancelled" : "retained";
       }
@@ -708,8 +726,13 @@ const make = Effect.gen(function* () {
       return "retained";
     }
 
-    if (!allowResetToPending || Option.isNone(commandReceipts)) return "retained";
-    const dispatchCmdId = wakeCommandId(row.event_key, row.claimed_generation);
+    if (
+      (!allowResetToPending && options?.reportUncommitted !== true) ||
+      Option.isNone(commandReceipts)
+    ) {
+      return "retained";
+    }
+    const dispatchCmdId = wakeCommandId(row.event_key, row.claimed_generation, row.attempt_count);
     const receiptCheck = yield* commandReceipts.value.getByCommandId(dispatchCmdId).pipe(
       Effect.asSome,
       Effect.catchCause((cause) =>
@@ -721,7 +744,8 @@ const make = Effect.gen(function* () {
       ),
     );
     if (Option.isNone(receiptCheck)) return "retained";
-    if (Option.isNone(receiptCheck.value)) {
+    if (isReceiptUncommitted(receiptCheck.value)) {
+      if (!allowResetToPending) return "uncommitted";
       const resetExit = yield* Effect.exit(resetToPending(row.event_key));
       return resetExit._tag === "Success" ? "reset_pending" : "retained";
     }
@@ -776,9 +800,9 @@ const make = Effect.gen(function* () {
   ) {
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
     const generation = activeBinding.generation;
-    const commandId = wakeCommandId(row.event_key, generation);
-    const messageId = wakeMessageId(row.event_key, generation);
     const nextAttempt = row.attempt_count + 1;
+    const commandId = wakeCommandId(row.event_key, generation, nextAttempt);
+    const messageId = wakeMessageId(row.event_key, generation);
 
     yield* sql`
       UPDATE shuv_supervisor_deliveries
@@ -856,8 +880,12 @@ const make = Effect.gen(function* () {
     target: LeadTarget,
     generation: PositiveInteger,
     attemptCount: number,
-    options?: { readonly retainDispatchedOnPreSendFailure?: boolean | undefined },
+    options?: {
+      readonly retainDispatchedOnPreSendFailure?: boolean | undefined;
+      readonly previousGeneration?: number | undefined;
+    },
   ) {
+    const previousGeneration = options?.previousGeneration ?? generation;
     if (Option.isNone(peerMcp)) {
       yield* leadSupervision.withLock(
         markBlocked(eventKey, "Peer MCP client is unavailable for cross-host wake delivery."),
@@ -911,6 +939,12 @@ const make = Effect.gen(function* () {
 
     if (callExit._tag === "Success") {
       const delivered = callExit.value;
+      if (delivered.status === "dispatched" && attemptCount >= MAX_DELIVERY_ATTEMPTS) {
+        yield* leadSupervision.withLock(
+          markBlocked(eventKey, "Remote delivery exhausted observation probes."),
+        );
+        return;
+      }
       const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
       const nextRetryAt =
         delivered.status === "dispatched" ? yield* nextBackoffIso(attemptCount) : null;
@@ -918,13 +952,18 @@ const make = Effect.gen(function* () {
         sql`
           UPDATE shuv_supervisor_deliveries
           SET state = ${delivered.status},
+            claimed_generation = ${generation},
+            claimed_target_environment_id = ${target.environmentId},
+            claimed_target_project_id = ${target.projectId},
+            claimed_target_thread_id = ${delivered.targetThreadId},
             delivery_receipt_id = ${delivered.deliveryReceiptId},
+            attempt_count = ${attemptCount},
             next_retry_at = ${nextRetryAt},
             last_error = NULL,
             updated_at = ${nowIso}
           WHERE event_key = ${eventKey}
             AND state = 'dispatched'
-            AND claimed_generation = ${generation}
+            AND claimed_generation = ${previousGeneration}
         `.pipe(mapPersistenceError("Failed to record remote supervisor wake delivery.")),
       );
       return;
@@ -941,18 +980,17 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    if (
-      options?.retainDispatchedOnPreSendFailure === true ||
-      (mcpError !== undefined && isAmbiguousRemoteTransport(mcpError))
-    ) {
-      // Request may already have reached the peer: retain `dispatched` on the original target &
-      // schedule bounded idempotent re-probing so it neither duplicates nor strands forever.
+    const ambiguousTransport = mcpError !== undefined && isAmbiguousRemoteTransport(mcpError);
+    if (options?.retainDispatchedOnPreSendFailure === true || ambiguousTransport) {
       yield* leadSupervision.withLock(
         scheduleDispatchedRemoteRetry(
           eventKey,
-          generation,
+          previousGeneration,
           attemptCount,
           mcpError?.message ?? "Remote supervisor wake delivery status unknown.",
+          ambiguousTransport && previousGeneration !== generation
+            ? { target, generation }
+            : undefined,
         ),
       );
       return;
@@ -1123,8 +1161,8 @@ const make = Effect.gen(function* () {
                 return null;
               }
 
-              // Outbound remote dispatched claim: idempotently probe the ORIGINAL claimed target
-              // once retry backoff elapses so pre-send crashes and lost replies converge safely.
+              // Outbound remote dispatched claim: transfer immediately on same-peer rotation, or
+              // idempotently probe the original claimed target once retry backoff elapses.
               if (
                 current.claimed_target_environment_id !== null &&
                 current.claimed_target_environment_id !== hereId
@@ -1136,7 +1174,18 @@ const make = Effect.gen(function* () {
                 ) {
                   return null;
                 }
-                if (current.next_retry_at !== null) {
+                const recipient: LeadRef = {
+                  homeEnvironmentId: EnvironmentId.make(current.recipient_home_environment_id),
+                  leadId: LeadId.make(current.recipient_lead_id),
+                };
+                const active = yield* leadSupervision
+                  .getActiveBinding(recipient)
+                  .pipe(Effect.orElseSucceed(() => null));
+                const rotated =
+                  active !== null &&
+                  active.generation > current.claimed_generation &&
+                  active.target.environmentId === current.claimed_target_environment_id;
+                if (!rotated && current.next_retry_at !== null) {
                   const now = yield* DateTime.now;
                   if (DateTime.isLessThan(now, DateTime.makeUnsafe(current.next_retry_at))) {
                     return null;
@@ -1158,6 +1207,8 @@ const make = Effect.gen(function* () {
                     threadId: ThreadId.make(current.claimed_target_thread_id),
                   } satisfies LeadTarget,
                   generation: PositiveInt.make(current.claimed_generation),
+                  ...(rotated ? { target: active.target, generation: active.generation } : {}),
+                  previousGeneration: current.claimed_generation,
                   attemptCount: current.attempt_count + 1,
                 };
               }
@@ -1190,7 +1241,10 @@ const make = Effect.gen(function* () {
               remoteProbe.target,
               remoteProbe.generation,
               remoteProbe.attemptCount,
-              { retainDispatchedOnPreSendFailure: true },
+              {
+                retainDispatchedOnPreSendFailure: true,
+                previousGeneration: remoteProbe.previousGeneration,
+              },
             );
           }
         }),
@@ -1429,11 +1483,13 @@ const make = Effect.gen(function* () {
                     : ThreadId.make(existing.claimed_target_thread_id),
               } satisfies SupervisorWakeDeliverResult;
             }
-            if (existing.state === "dispatched") {
+            dispatchedCheck: if (existing.state === "dispatched") {
               if (input.expectedGeneration === existingGen && sameTarget) {
                 const observed = yield* reconcileLocalDispatchedRowLocked(existing, null, {
                   allowResetToPending: false,
+                  reportUncommitted: true,
                 });
+                if (observed === "uncommitted") break dispatchedCheck;
                 const status =
                   observed === "acknowledged"
                     ? ("acknowledged" as const)
@@ -1463,6 +1519,8 @@ const make = Effect.gen(function* () {
               const reconciled = yield* reconcileLocalDispatchedRowLocked(existing, null, {
                 forceCancelIfQueued: true,
                 allowResetToPending: false,
+                skipMarkCancelled: true,
+                reportUncommitted: true,
               });
               if (reconciled === "acknowledged") {
                 return {
@@ -1478,7 +1536,7 @@ const make = Effect.gen(function* () {
                       : ThreadId.make(existing.claimed_target_thread_id),
                 } satisfies SupervisorWakeDeliverResult;
               }
-              if (reconciled !== "cancelled") {
+              if (reconciled !== "cancelled" && reconciled !== "uncommitted") {
                 // Existing claim could not be confirmed cancelled; retain original receipt without duplicating.
                 return {
                   eventKey: input.eventKey,
@@ -1528,7 +1586,8 @@ const make = Effect.gen(function* () {
           const payloadJson = yield* encodePayloadJson(input.wake).pipe(
             mapPersistenceError("Failed to encode inbound supervisor wake payload."),
           );
-          const commandId = wakeCommandId(rowKey, input.expectedGeneration);
+          const nextAttempt = existing === null ? 1 : existing.attempt_count + 1;
+          const commandId = wakeCommandId(rowKey, input.expectedGeneration, nextAttempt);
           const messageId = wakeMessageId(rowKey, input.expectedGeneration);
 
           yield* sql`
@@ -1548,7 +1607,7 @@ const make = Effect.gen(function* () {
               ${input.payloadFingerprint}, ${payloadJson}, 'dispatched',
               ${input.expectedGeneration}, ${hereId},
               ${input.target.projectId}, ${input.target.threadId},
-              ${messageId}, 1, NULL, NULL,
+              ${messageId}, ${nextAttempt}, NULL, NULL,
               ${nowIso}, ${nowIso}
             )
             ON CONFLICT (event_key) DO UPDATE SET
@@ -1558,7 +1617,7 @@ const make = Effect.gen(function* () {
               claimed_target_project_id = excluded.claimed_target_project_id,
               claimed_target_thread_id = excluded.claimed_target_thread_id,
               delivery_receipt_id = excluded.delivery_receipt_id,
-              attempt_count = shuv_supervisor_deliveries.attempt_count + 1,
+              attempt_count = ${nextAttempt},
               next_retry_at = NULL,
               last_error = NULL,
               updated_at = excluded.updated_at
@@ -1590,11 +1649,14 @@ const make = Effect.gen(function* () {
             // Remove the provisional inbound row only if we can prove the dispatch command never committed.
             const receiptMissing = Option.isSome(commandReceipts)
               ? yield* commandReceipts.value.getByCommandId(commandId).pipe(
-                  Effect.map(Option.isNone),
+                  Effect.map(isReceiptUncommitted),
                   Effect.orElseSucceed(() => false),
                 )
               : false;
-            if (receiptMissing && existing === null) {
+            const isTerminalErr =
+              err?._tag === "OrchestratorThreadAboveModeLimitError" ||
+              (err !== undefined && isTerminalLocalDispatchError(err));
+            if (receiptMissing && !isTerminalErr) {
               yield* sql`
                 DELETE FROM shuv_supervisor_deliveries
                 WHERE event_key = ${rowKey} AND admission_origin = 'inbound' AND state = 'dispatched'
@@ -1602,12 +1664,11 @@ const make = Effect.gen(function* () {
             }
 
             if (err?._tag === "OrchestratorThreadAboveModeLimitError") {
+              yield* markBlocked(rowKey, err.message).pipe(Effect.ignoreCause({ log: true }));
               return yield* failDelivery("capability_denied", err.message, err);
             }
             if (err !== undefined && isTerminalLocalDispatchError(err)) {
-              if (!receiptMissing) {
-                yield* markBlocked(rowKey, err.message).pipe(Effect.ignoreCause({ log: true }));
-              }
+              yield* markBlocked(rowKey, err.message).pipe(Effect.ignoreCause({ log: true }));
               return yield* failDelivery("target_unavailable", err.message, err);
             }
             // Transient local failure (e.g. worktree preparing, SQLite busy): map to retryable persistence_error.
@@ -1856,6 +1917,19 @@ const make = Effect.gen(function* () {
     run: OrchestrationV2Run,
   ): Effect.fn.Return<boolean, SupervisorDeliveryError> {
     if (run.delegatedTaskId !== undefined) return true;
+    const rootRunId = yield* canonicalRootRunId(thread.id, run);
+    const remoteOwned = yield* sql<{ readonly hit: number }>`
+      SELECT 1 AS hit FROM orchestration_v2_projection_subagents
+      WHERE json_extract(payload_json, '$.origin') = 'app_owned'
+        AND json_extract(payload_json, '$.remoteChild.environmentId') = ${hereId} AND json_extract(payload_json, '$.remoteChild.threadId') = ${thread.id}
+        AND (json_extract(payload_json, '$.remoteChild.runId') IN (${run.id}, ${rootRunId}) OR json_extract(payload_json, '$.remoteChild.resultRunId') IN (${run.id}, ${rootRunId})
+          OR json_extract(payload_json, '$.remoteResultRunId') IN (${run.id}, ${rootRunId}) OR (json_extract(payload_json, '$.remoteChild.runId') IS NULL AND json_extract(payload_json, '$.remoteChild.resultRunId') IS NULL))
+      LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      mapPersistenceError("Failed to check remoteChild ownership."),
+    );
+    if (remoteOwned.length > 0) return true;
     if (thread.lineage.parentThreadId === null || thread.forkedFrom?.type !== "node") return false;
     const parentRec = yield* projections
       .getThreadRecords(thread.lineage.parentThreadId, ["subagents"], {
@@ -2275,12 +2349,13 @@ const make = Effect.gen(function* () {
         ),
       );
       const checkpoint = yield* Ref.make(capturedSequence);
+      const activation = yield* ServerActivation;
+      if (activation === undefined) yield* reconcileStartup();
 
-      yield* reconcileStartup();
-
-      // 1. Resilient event stream consumer: propagate handler errors before advancing checkpoint.
+      // 1. Resilient event stream consumer: defer startup drain until server activation when parked.
       yield* forkParked(
         Effect.gen(function* () {
+          if (activation !== undefined) yield* reconcileStartup();
           let attempt = 0;
           while (true) {
             const afterSequence = yield* Ref.get(checkpoint);

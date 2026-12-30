@@ -1241,6 +1241,29 @@ describe("LeadSupervision", () => {
         );
         expect(boundRemote.binding?.target.environmentId).toBe(REMOTE_ENV);
 
+        remoteLinkOk.expiresAt = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
+        const expBind = {
+          ...bindCmd("cmd:bind-exp", leadRef("lead:r-new"), "lead", ThreadId.make("thread:r-new")),
+          target: {
+            environmentId: REMOTE_ENV,
+            projectId: PROJECT_A,
+            threadId: ThreadId.make("thread:r-new"),
+          },
+        };
+        expect((yield* Effect.flip(supervision.dispatch(expBind))).reason).toBe(
+          "target_unavailable",
+        );
+        const retExp = yield* supervision.dispatch(
+          {
+            type: "lead.retire",
+            commandId: CommandId.make("cmd:ret-exp"),
+            lead: remoteLead,
+            expectedGeneration: PositiveInt.make(1),
+          },
+          { callerMaxRuntimeMode: "full-access", callerNamespace: "client:ctrl" },
+        );
+        expect(retExp.binding?.state).toBe("retired");
+
         // Full affected-thread replay auth: detach/retire replays re-check previousParent / previously detached children.
         const fullLeadThread = ThreadId.make("thread:replay-full-lead");
         const autoWorkerThread = ThreadId.make("thread:replay-auto-worker");

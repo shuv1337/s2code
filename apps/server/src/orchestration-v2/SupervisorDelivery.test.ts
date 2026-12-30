@@ -945,9 +945,12 @@ describe("SupervisorDelivery", () => {
             return {
               eventKey: args.eventKey,
               replayed: args.eventKey.includes("reply-lost"),
-              status: "acknowledged",
+              status:
+                args.eventKey.includes("remote-rotate") && args.expectedGeneration === 1
+                  ? "dispatched"
+                  : "acknowledged",
               deliveryReceiptId: `remote-receipt:${args.eventKey}`,
-              targetThreadId: ThreadId.make("thread:remote-lead"),
+              targetThreadId: ThreadId.make(args.target.threadId),
             } as never;
           }),
       };
@@ -1018,12 +1021,20 @@ describe("SupervisorDelivery", () => {
             subjectId: "github.com/acme/repo#42",
             terminalOccurrence: "merged",
           });
+          const keyRot = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: worker,
+            eventKind: "completion",
+            subjectId: "task:remote-rotate",
+            terminalOccurrence: "settled",
+          });
 
           for (const [key, kind] of [
             [keyDenied, "completion"],
             [keyReplyLost, "completion"],
             [keyTransient, "completion"],
             [keyNeighbor, "pr-terminal"],
+            [keyRot, "completion"],
           ] as const) {
             yield* delivery.enqueueWake({
               eventKey: key,
@@ -1066,6 +1077,29 @@ describe("SupervisorDelivery", () => {
           expect(replyLostCalls.every((c) => c.targetThreadId === "thread:remote-lead")).toBe(true);
           expect(replyLostCalls.every((c) => c.expectedGeneration === 1)).toBe(true);
           expect(calls.filter((c) => c.eventKey === keyDenied)).toHaveLength(1);
+
+          // Remote queued wake follows same-peer lead rotation immediately at gen 2.
+          expect((yield* delivery.getDelivery(keyRot))?.state).toBe("dispatched");
+          const g2 = ThreadId.make("thread:remote-lead-g2");
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:rot-remote-g2"),
+            lead: remoteLead,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: {
+              environmentId: REMOTE_ENV,
+              threadId: ThreadId.make("thread:remote-lead"),
+            },
+            target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: g2 },
+          });
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(keyRot))?.state).toBe("acknowledged");
+          expect(
+            calls.some(
+              (c) => c.eventKey === keyRot && c.expectedGeneration === 2 && c.targetThreadId === g2,
+            ),
+          ).toBe(true);
         }),
       ).pipe(Effect.provide(makeTestLayer({ peerMcp: mockPeerMcp, peerLinks: mockPeerLinks })));
     },
@@ -1305,6 +1339,26 @@ describe("SupervisorDelivery", () => {
           expect(record).not.toBeNull();
           expect(record?.claimedTargetThreadId).toBe(logicalLeadThread);
           expect(["dispatched", "acknowledged"]).toContain(record?.state);
+          // Cross-project remoteChild run.updated does not emit a duplicate worker completion wake.
+          const now = yield* DateTime.now;
+          const wRun = RunId.make("run:pd-worker-1");
+          yield* delivery.handleEvent({
+            id: "ev:pd-run-done" as never,
+            type: "run.updated",
+            threadId: worker,
+            runId: wRun,
+            occurredAt: now,
+            payload: {
+              ...parentRun,
+              id: wRun,
+              threadId: worker,
+              status: "completed",
+              completedAt: now,
+            },
+          });
+          expect(
+            (yield* delivery.listDeliveries()).filter((d) => d.source.threadId === worker),
+          ).toHaveLength(1);
         }),
       ).pipe(Effect.provide(makeTestLayer())),
   );

@@ -247,6 +247,7 @@ import {
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
@@ -2331,6 +2332,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const encodeSupervisorWakeJson = Schema.encodeEffect(
     Schema.fromJsonString(SupervisorWakePayload),
   );
+  const PendingSupervisorAdmissions = Context.Reference<
+    Array<Effect.Effect<void, SqlError.SqlError>> | undefined
+  >("t3/orchestration-v2/Orchestrator/PendingSupervisorAdmissions", {
+    defaultValue: () => undefined,
+  });
+  const admissionBeforeCommit = (writes: ReadonlyArray<Effect.Effect<void, SqlError.SqlError>>) =>
+    writes.length === 0
+      ? {}
+      : { inTransactionBeforeCommit: Effect.forEach(writes, (w) => w, { discard: true }) };
   /**
    * Resolves the logical supervisor for a delegated task child and durably admits the
    * completion wake into `shuv_supervisor_deliveries` synchronously BEFORE physical-parent
@@ -2440,7 +2450,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (Option.isNone(encoded)) return false;
 
     // Persist durable delivery intent before disposing physical delivery; on failure, keep physical path.
-    const admitted = yield* sql`
+    const insertWake = sql`
       INSERT OR IGNORE INTO shuv_supervisor_deliveries (
         event_key, admission_origin, inbound_peer_session_id,
         recipient_home_environment_id, recipient_lead_id,
@@ -2460,7 +2470,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         NULL, 0, NULL, NULL,
         ${nowIso}, ${nowIso}
       )
-    `.pipe(
+    `.pipe(Effect.asVoid);
+    const pendingAdmissions = yield* PendingSupervisorAdmissions;
+    if (pendingAdmissions !== undefined) {
+      pendingAdmissions.push(insertWake);
+      return true;
+    }
+    return yield* insertWake.pipe(
       Effect.as(true),
       Effect.catchCause((cause) =>
         Effect.logWarning(
@@ -2469,7 +2485,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ).pipe(Effect.as(false)),
       ),
     );
-    return admitted;
   });
   const managementId =
     localEnvironmentId === undefined ? undefined : projectOrchestratorThreadId(localEnvironmentId);
@@ -2960,7 +2975,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.fnUntraced(function* (
       events: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>,
       effects: ReadonlyArray<PendingOrchestrationEffectV2> = [],
-      options: { readonly updateDelegatedCompletionOnly?: boolean } = {},
+      options: {
+        readonly updateDelegatedCompletionOnly?: boolean;
+        readonly inTransactionBeforeCommit?: Effect.Effect<void, SqlError.SqlError>;
+      } = {},
     ) {
       const withIds = yield* Effect.forEach(events, (event) => makeSystemEvent(event));
       yield* eventSink.writeWithEffects({ events: withIds, effects, ...options });
@@ -20313,13 +20331,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? { completionDelivery: { state: "disposed" as const, observedByRunId: null } }
           : {}),
       };
+      const finalizeSupervisorAdmissions: Array<Effect.Effect<void, SqlError.SqlError>> = [];
       const completionPlan = yield* planDelegatedCompletionDelivery({
         parentProjection,
         parentRun,
         task,
         updatedTask,
         now,
-      });
+      }).pipe(Effect.provideService(PendingSupervisorAdmissions, finalizeSupervisorAdmissions));
       const resultTransferId = yield* idAllocator.allocate.contextTransfer({
         sourceThreadId: childThreadId,
         targetThreadId: parentThreadId,
@@ -20410,7 +20429,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: resultTransfer,
         },
       ];
-      yield* writeSystemEvents(completionEvents, [], { updateDelegatedCompletionOnly: true });
+      yield* writeSystemEvents(completionEvents, [], {
+        updateDelegatedCompletionOnly: true,
+        ...admissionBeforeCommit(finalizeSupervisorAdmissions),
+      });
       yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id);
 
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
@@ -21888,6 +21910,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    const commandSupervisorAdmissions: Array<Effect.Effect<void, SqlError.SqlError>> = [];
     const plan = yield* Effect.gen(function* () {
       if (command.type === "message.dispatch" && command.admission !== undefined) {
         const admission = command.admission;
@@ -21942,7 +21965,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
       }
-      const planned = yield* dispatchOnce(command, cascadeIds, pendingRestartStop, launcher);
+      const planned = yield* dispatchOnce(command, cascadeIds, pendingRestartStop, launcher).pipe(
+        Effect.provideService(PendingSupervisorAdmissions, commandSupervisorAdmissions),
+      );
       // Check the resolved plan too: completed-turn conversion and selection changes
       // must never turn a strict steer into a new or interrupted turn.
       if (
@@ -22149,6 +22174,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...admissionBeforeCommit(commandSupervisorAdmissions),
       })
       .pipe(
         Effect.mapError(

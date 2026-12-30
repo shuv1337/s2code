@@ -378,7 +378,9 @@ const make = Effect.gen(function* () {
     },
   ): Effect.fn.Return<VerifiedTargetInfo | null, LeadSupervisionError> {
     if (target.environmentId !== hereId) {
+      const allowInactiveLocal = flags?.allowInactiveLocal === true;
       if (Option.isNone(peerLinks) || peerLinks.value.disabled !== undefined) {
+        if (allowInactiveLocal && !hasCallerRestrictions(options)) return null;
         return yield* failSupervision(
           "target_unavailable",
           "Remote lead target requires an enabled linked environment.",
@@ -394,25 +396,30 @@ const make = Effect.gen(function* () {
         .get(target.environmentId)
         .pipe(mapPersistenceError("Failed to load peer link for remote lead target."));
       if (Option.isNone(linkOpt)) {
+        if (allowInactiveLocal && !hasCallerRestrictions(options)) return null;
         return yield* failSupervision(
           "target_unavailable",
           "Remote target environment is not linked.",
         );
       }
       const link = linkOpt.value;
-      if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
+      if (
+        !allowInactiveLocal &&
+        DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)
+      ) {
         return yield* failSupervision(
           "target_unavailable",
           "Link to remote target environment has expired.",
         );
       }
-      if (link.access === "read-only") {
+      if (!allowInactiveLocal && link.access === "read-only") {
         return yield* failSupervision(
           "capability_denied",
           "Cannot bind or supervise a lead targeting a read-only linked environment.",
         );
       }
       if (
+        link.access !== "read-only" &&
         options?.callerMaxRuntimeMode !== undefined &&
         isRuntimeModeAbove(link.access, options.callerMaxRuntimeMode)
       ) {
@@ -430,7 +437,9 @@ const make = Effect.gen(function* () {
           "Caller cannot bind or supervise a remote target above its permitted interaction mode.",
         );
       }
-      return { runtimeMode: link.access, interactionMode: "default" };
+      return link.access === "read-only"
+        ? null
+        : { runtimeMode: link.access, interactionMode: "default" };
     }
     const thread = yield* readLocalThread(target.threadId);
     const allowInactiveLocal = flags?.allowInactiveLocal === true;
@@ -1436,6 +1445,14 @@ const make = Effect.gen(function* () {
                   interactionMode: thread.interactionMode,
                 };
                 const detached: Array<SupervisionEdge> = [];
+                const ignoreUnavailable = <A>(ef: Effect.Effect<A, LeadSupervisionError>) =>
+                  ef.pipe(
+                    Effect.catchIf(
+                      (err) =>
+                        err.reason === "target_unavailable" || err.reason === "capability_denied",
+                      () => Effect.succeed(null),
+                    ),
+                  );
 
                 // Case 1: thread is a supervised worker — detach if promoted above its supervisor.
                 const workerRows = yield* sql<SupervisionEdgeRow>`
@@ -1465,7 +1482,7 @@ const make = Effect.gen(function* () {
                       ? null
                       : yield* resolveLocalTargetAccess(parentActive.target, undefined, {
                           allowInactiveLocal: true,
-                        }).pipe(Effect.orElseSucceed(() => null));
+                        }).pipe(ignoreUnavailable);
                   if (parentModes !== null && isModeAboveParent(threadModes, parentModes)) {
                     detached.push(yield* detachEdgeRow(workerRow, parentRef, nowIso));
                   }
@@ -1493,7 +1510,7 @@ const make = Effect.gen(function* () {
                         ? null
                         : yield* resolveLocalTargetAccess(parentActive.target, undefined, {
                             allowInactiveLocal: true,
-                          }).pipe(Effect.orElseSucceed(() => null));
+                          }).pipe(ignoreUnavailable);
                     if (parentModes !== null && isModeAboveParent(threadModes, parentModes)) {
                       detached.push(yield* detachEdgeRow(ownRow, parentRef, nowIso));
                     }
@@ -1508,7 +1525,7 @@ const make = Effect.gen(function* () {
                     if (childTarget === null) continue;
                     const childModes = yield* resolveLocalTargetAccess(childTarget, undefined, {
                       allowInactiveLocal: true,
-                    }).pipe(Effect.orElseSucceed(() => null));
+                    }).pipe(ignoreUnavailable);
                     if (childModes === null) continue;
                     if (isModeAboveParent(childModes, threadModes)) {
                       detached.push(yield* detachEdgeRow(childRow, activeBinding.lead, nowIso));
