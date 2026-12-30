@@ -1440,6 +1440,8 @@ function nextQueuedRun(
   );
   const answer = queued.find((run) => isQuestionAnswerMessageId(run.userMessageId));
   if (answer !== undefined) return answer;
+  const replacement = queued.find((run) => run.replacesStoppedRun === true);
+  if (replacement !== undefined) return replacement;
   if (
     options?.allowWhileMessageQuestionPending !== true &&
     pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0
@@ -3117,6 +3119,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     cause: unknown,
     queuedRunId?: RunId,
+    allowWhileMessageQuestionPending = false,
   ) {
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
@@ -3129,7 +3132,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const queuedRun =
       queuedRunId === undefined
-        ? nextQueuedRun(projection)
+        ? nextQueuedRun(projection, { allowWhileMessageQuestionPending })
         : projection.runs.find((run) => run.id === queuedRunId && run.status === "queued");
     if (queuedRun === undefined) return;
     // A steer that fell back to the queue keeps its user item, hidden while the
@@ -3462,6 +3465,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.queuedRunId !== undefined &&
         options.userStarted !== true &&
         !isQuestionAnswerMessageId(storedQueuedRun.userMessageId) &&
+        storedQueuedRun.replacesStoppedRun !== true &&
         pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0
       ) {
         return;
@@ -3502,6 +3506,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const runId = storedQueuedRun.id;
         projection = yield* readCommandProjection(threadId, recentRuns);
         storedQueuedRun = projection.runs.find((run) => run.id === runId);
+      }
+      const blockedByMessageQuestion =
+        storedQueuedRun === undefined &&
+        options?.queuedRunId === undefined &&
+        options?.userStarted !== true &&
+        pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0;
+      if (blockedByMessageQuestion) {
+        storedQueuedRun = nextQueuedRun(projection, { allowWhileMessageQuestionPending: true });
       }
       if (storedQueuedRun === undefined) {
         return;
@@ -3607,8 +3619,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               payload: { ...run, queueHeld: true },
             })),
         );
-        return unheld.length > 0;
+        return unheld.length > 0 && !blockedByMessageQuestion;
       }
+      if (blockedByMessageQuestion) return;
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
       // Started runs have prompts; cancelled queued messages do not.
       const newerRunIds = projection.runs
@@ -4479,7 +4492,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
     (effect, threadId, options?) =>
       effect.pipe(
-        Effect.catch((cause) => failQueuedRunStart(threadId, cause, options?.queuedRunId)),
+        Effect.catch((cause) =>
+          failQueuedRunStart(threadId, cause, options?.queuedRunId, options?.userStarted === true),
+        ),
       ),
   );
 
@@ -10833,11 +10848,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeRun !== undefined &&
         queueIsHeld &&
         (options?.preserveQueueHold === true ||
+          isQuestionAnswerMessageId(command.messageId) ||
           (command.createdBy === "agent" && command.creationSource === "provider") ||
           (freshContext &&
             command.scheduledTaskId !== undefined &&
             command.scheduledTaskId === scheduledRunTaskId(activeRun, projection.turnItems))) &&
         !(yield* stopReachedRun(command, command.threadId, activeRun.id));
+      const answerRequeue =
+        !worktreeSetupUnresolved &&
+        activeRun === undefined &&
+        steerFollowUpSource !== undefined &&
+        isQuestionAnswerMessageId(command.messageId) &&
+        !stoppedFollowUp;
       const existingItem =
         projection.turnItems.find(
           (item) => item.type === "user_message" && item.messageId === command.messageId,
@@ -10867,6 +10889,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeAttemptId: attemptId,
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
+        ...(queuedRunStop?.skipsHeldQueue === true ? { replacesStoppedRun: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(worktreeMissingRun !== undefined ||
@@ -10876,6 +10899,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (heldRunsToRelease.length === 0 &&
           queueIsHeld &&
           !skipsInheritedHold &&
+          !answerRequeue &&
           queuedRunStop?.skipsHeldQueue !== true)
           ? { queueHeld: true }
           : {}),

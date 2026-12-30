@@ -118,7 +118,7 @@ import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
@@ -5973,7 +5973,16 @@ describe("OrchestratorMcpService thread stop", () => {
     }),
   );
 
-  const makeQuestionDeliveryAdapter = (cwd: string) => {
+  const makeQuestionDeliveryAdapter = (
+    cwd: string,
+    cfg?: { noRestart?: boolean; fail?: boolean; decline?: boolean },
+  ) => {
+    const caps = cfg?.noRestart
+      ? {
+          ...CodexProviderCapabilities,
+          turns: { ...CodexProviderCapabilities.turns, supportsSteeringByInterruptRestart: false },
+        }
+      : CodexProviderCapabilities;
     const startedTurns: Array<{
       readonly threadId: ThreadId;
       readonly providerThreadId: ProviderThreadId;
@@ -5990,7 +5999,10 @@ describe("OrchestratorMcpService thread stop", () => {
     const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
       instanceId,
       driver,
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+      getCapabilities: () =>
+        cfg?.fail
+          ? Effect.fail(new ProviderAdapter.ProviderAdapterCapabilitiesError({ driver }))
+          : Effect.succeed(caps),
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
       openSession: (input) =>
         Effect.gen(function* () {
@@ -6007,7 +6019,7 @@ describe("OrchestratorMcpService thread stop", () => {
               status: "ready",
               cwd,
               model: modelSelection.model,
-              capabilities: CodexProviderCapabilities,
+              capabilities: caps,
               createdAt: now,
               updatedAt: now,
               lastError: null,
@@ -6060,10 +6072,18 @@ describe("OrchestratorMcpService thread stop", () => {
                   },
                 });
               }),
-            steerTurn: (steer) =>
-              Effect.sync(() => {
-                steeredTexts.push(steer.message.text);
-              }),
+            steerTurn: (s) =>
+              cfg?.decline
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                      driver,
+                      providerThreadId: s.providerThread.id,
+                      providerTurnId: s.providerTurnId,
+                    }),
+                  )
+                : Effect.sync(() => {
+                    steeredTexts.push(s.message.text);
+                  }),
             interruptTurn: () => Effect.void,
             respondToRuntimeRequest: (response) =>
               Effect.sync(() => {
@@ -6081,6 +6101,7 @@ describe("OrchestratorMcpService thread stop", () => {
     const completeTurn = (
       turn: (typeof startedTurns)[number],
       options?: { readonly expectNextTurn?: boolean },
+      endStatus: "completed" | "interrupted" = "completed",
     ) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -6096,7 +6117,7 @@ describe("OrchestratorMcpService thread stop", () => {
               event.type === "run.updated" &&
               event.threadId === turn.threadId &&
               event.payload.ordinal === turn.runOrdinal &&
-              (event.payload.status === "waiting" || event.payload.status === "completed"),
+              (event.payload.status === "waiting" || event.payload.status === endStatus),
           ),
           Stream.take(1),
           Stream.runDrain,
@@ -6108,7 +6129,7 @@ describe("OrchestratorMcpService thread stop", () => {
               event.type === "run.updated" &&
               event.threadId === turn.threadId &&
               event.payload.ordinal === turn.runOrdinal &&
-              event.payload.status === "completed",
+              event.payload.status === endStatus,
           ),
           Stream.take(1),
           Stream.runDrain,
@@ -6147,7 +6168,7 @@ describe("OrchestratorMcpService thread stop", () => {
         yield* Queue.offer(turn.events, {
           type: "provider_turn.updated",
           driver,
-          providerTurn: { ...providerTurn, status: "completed", completedAt },
+          providerTurn: { ...providerTurn, status: endStatus, completedAt },
         });
         yield* Queue.offer(turn.events, {
           type: "turn.terminal",
@@ -6155,7 +6176,7 @@ describe("OrchestratorMcpService thread stop", () => {
           providerThreadId: turn.providerThreadId,
           providerTurnId: turn.providerTurnId,
           runOrdinal: turn.runOrdinal,
-          status: "completed",
+          status: endStatus,
           failure: null,
           threadDisposition: "reusable",
         });
@@ -6614,8 +6635,8 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           assert.equal(queued.delivery, "queued");
           assert.equal(queued.status, "queued");
-          assert.include(queued.next ?? "", "pending user question");
-          assert.notInclude(queued.next ?? "", "promote_to_steer");
+          assert.notInclude(queued.next ?? "", "pending user question");
+          assert.include(queued.next ?? "", "promote_to_steer");
           assert.deepEqual(steeredTexts, []);
           assert.deepEqual(answeredRequests, []);
 
@@ -6630,8 +6651,7 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           assert.equal(replayed.runId, queued.runId);
           assert.equal(replayed.messageId, queued.messageId);
-          assert.include(replayed.next ?? "", "pending user question");
-          assert.notInclude(replayed.next ?? "", "promote_to_steer");
+          assert.equal(replayed.next, queued.next);
 
           // Reusing the same clientRequestId for a different message is rejected.
           const conflict = expectFailure(
@@ -7399,6 +7419,7 @@ describe("OrchestratorMcpService thread stop", () => {
           const queuedRunId = queuedOutcome.result.runId;
           assert.equal(queuedOutcome.result.delivery, "queued");
           assert.include(queuedOutcome.result.next ?? "", "pending user question");
+          assert.include(queuedOutcome.result.next ?? "", "manual resumption");
           assert.notInclude(queuedOutcome.result.next ?? "", "promote_to_steer");
           assert.notInclude(queuedOutcome.result.next ?? "", "mid-turn");
 
@@ -7690,6 +7711,8 @@ describe("OrchestratorMcpService thread stop", () => {
           const failParentTurns = () =>
             startedTurns.filter((turn) => turn.threadId === failParentId);
           yield* failTurn(failParentTurns()[0]!, "Upstream 502");
+          const failedProj = yield* orchestrator.getThreadProjection(failParentId);
+          assert.isTrue(failedProj.runs.find((r) => r.id === unheldRunId)?.queueHeld);
 
           // Dismissing the pending question must preserve the held child update AND apply the
           // run-end provider-failure hold to the unheld queued run instead of starting it.
@@ -7718,7 +7741,8 @@ describe("OrchestratorMcpService thread stop", () => {
     () =>
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace("mcp-scheduled-task-with-message-question");
-        const { adapter, startedTurns, completeTurn } = makeQuestionDeliveryAdapter(cwd);
+        const hooks = { noRestart: true, fail: false, decline: false };
+        const { adapter, startedTurns, completeTurn } = makeQuestionDeliveryAdapter(cwd, hooks);
         const layerBase = layerIsolatedMcpEnvironment({
           name: "mcp-scheduled-task-with-message-question",
           adapters: [adapter],
@@ -7862,6 +7886,48 @@ describe("OrchestratorMcpService thread stop", () => {
             )?.status,
             "pending",
           );
+
+          // Declined answer steer requeues unheld; restart_active replacement & failed queue.resume work with pending questions.
+          yield* worker.drain();
+          hooks.decline = true;
+          const send = (id: string, text: string, mode: "queue" | "restart", mcp?: boolean) =>
+            threads.sendToThread({
+              projectId,
+              threadId: parentThreadId,
+              attachments: [],
+              commandId: CommandId.make(id),
+              messageId: MessageId.make(id),
+              text,
+              mode,
+              createdBy: mcp ? "agent" : "user",
+              creationSource: mcp ? "mcp" : "web",
+            });
+          const held = yield* send("r3:held", "Held child", "queue", true);
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("r3:ans"),
+            threadId: parentThreadId,
+            requestId: q2,
+            answers: { choice: "Declined steer answer" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* completeTurn(parentTurns()[2]!, { expectNextTurn: true });
+          assert.include(parentTurns()[3]!.text, "Declined steer answer");
+          yield* seedMessageQuestion(parentThreadId, RuntimeRequestId.make("r3:q3"));
+          yield* send("r3:restart", "Restart replacement", "restart");
+          yield* completeTurn(parentTurns()[3]!, { expectNextTurn: true }, "interrupted");
+          assert.include(parentTurns()[4]!.text, "Restart replacement");
+          yield* completeTurn(parentTurns()[4]!);
+          hooks.fail = true;
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("r3:resume"),
+            threadId: parentThreadId,
+          });
+          const resumedProj = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.equal(resumedProj.runs.find((r) => r.id === held.run.id)?.status, "failed");
         }).pipe(Effect.provide(layerToolkit));
       }),
   );

@@ -1433,7 +1433,10 @@ const make = Effect.gen(function* () {
       delivery === "queued" &&
       run.status === "queued" &&
       projection.runtimeRequests.some(
-        (request) => request.status === "pending" && request.kind === "user_input",
+        (request) =>
+          request.status === "pending" &&
+          request.kind === "user_input" &&
+          request.responseCapability.type === "message",
       );
     return {
       dispatch: dispatched,
