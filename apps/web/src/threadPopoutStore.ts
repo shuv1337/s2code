@@ -6,6 +6,7 @@ import { create } from "zustand";
 
 import { isElectron } from "./env";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
+import { registerPopoutAnimationFrameWindow } from "./lib/popoutAnimationFrame";
 import { trackPenPresses } from "./lib/pressPointer";
 
 export interface ThreadPopout {
@@ -293,7 +294,9 @@ export async function openThreadPopout(
     trackPenPresses(child.document);
     const stopMirroringDocument = mirrorDocumentStyles(child.document);
     const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
+    const stopAnimationFrameBridge = registerPopoutAnimationFrameWindow(child);
     const stopMirroringStyles = () => {
+      stopAnimationFrameBridge();
       stopMirroringDocument();
       stopTrackingWindowButtons();
     };
