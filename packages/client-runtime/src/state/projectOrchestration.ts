@@ -17,7 +17,7 @@ export const projectOrchestratorPrompt = msg("Name the projects and describe wha
 export const projectOrchestratorTitle = msg("Orchestrator");
 export const projectOrchestrationTitle = msg("Project orchestration");
 export const projectOrchestrationDescription = msg(
-  "Show Orchestrator above your threads. Describe work across projects in one conversation and follow linked tasks in Lineage. Turning this off keeps existing tasks running.",
+  "Show Orchestrator above your threads. Project assignments inherit its access mode within provider and policy limits. Follow them in Lineage. Turning this off keeps tasks running.",
 );
 
 /** Assigned projects own their conversation even when the management row is turned off. */

@@ -50,6 +50,10 @@ import { NativeChildWorkSheet } from "../features/thread/NativeChildWorkSheet.ts
 import { ThreadGuestShareScreen } from "../features/thread/ThreadGuestShareScreen.tsx";
 import { ThreadHandoffSheet } from "../features/thread/ThreadHandoffSheet.tsx";
 import { ThreadPullRequestsScreen } from "../features/thread/ThreadPullRequestsScreen.tsx";
+import {
+  ORCHESTRATOR_STATUS_TITLE,
+  OrchestratorStatusScreen,
+} from "../features/thread/OrchestratorStatus.tsx";
 import { ThreadScreen } from "../features/thread/ThreadScreen.tsx";
 import { ThreadWorkspaceSheet } from "../features/thread/ThreadWorkspaceSheet.tsx";
 import { WorkflowsScreen } from "../features/workflows/WorkflowsScreen.tsx";
@@ -109,6 +113,11 @@ export function detailScreens(m: MessageResolver) {
         component={ThreadScreen}
         getId={({ params }) => `${params.environmentId}:${params.threadId}`}
         options={({ route }) => ({ title: route.params.title })}
+      />
+      <DetailStack.Screen
+        name="OrchestratorStatus"
+        component={OrchestratorStatusScreen}
+        options={{ title: m(ORCHESTRATOR_STATUS_TITLE) }}
       />
       <DetailStack.Screen
         name="PullRequest"

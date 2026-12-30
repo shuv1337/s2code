@@ -82,6 +82,14 @@ import { subagentRequest } from "@t3tools/client-runtime/state/threads";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
+import {
+  isOrchestratorStatusDismissed,
+  orchestratorComparisonDraft,
+  orchestratorStatusDismissalsAtom,
+  type OrchestratorSlashCommand,
+  withOrchestratorStatusDismissed,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
@@ -125,6 +133,7 @@ import {
   selectCompactionRows,
   selectConversationRows,
   selectHasDeferredTurnWork,
+  selectOrchestratorSession,
   selectPendingBackgroundTasks,
   selectPendingHandoffSource,
   selectPendingRequests,
@@ -195,7 +204,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { BackgroundThreadContext } from "./chat/backgroundThread";
+import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
@@ -439,6 +448,9 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { orchestratorStatusBannerItem } from "./chat/OrchestratorStatusBanner";
+import { OrchestratorStatusDialogHost } from "./chat/OrchestratorStatusDialog";
+import { openOrchestratorStatusDialog } from "./chat/orchestratorStatusDialogState";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -2070,6 +2082,7 @@ export default function ChatView(props: ChatViewProps) {
   const filesHead = gitStatusQuery.data?.headSha ?? gitStatusQuery.data?.refName ?? null;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
+  const hiddenThread = use(HiddenThreadContext);
   const ownerDocument = view.document;
   const scriptKeybindings =
     environmentById.get(environmentId)?.serverConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
@@ -3159,6 +3172,38 @@ export default function ChatView(props: ChatViewProps) {
   const canRunThreadCommand =
     activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing;
   const freshSessionCommandAvailable = freshSessionAvailable && canRunThreadCommand;
+  const isOrchestratorThread = isProjectOrchestrator(serverConfig, activeThreadId);
+  const storedRuntimeMode = activeThread?.runtimeMode ?? runtimeMode;
+  const pendingRuntimeMode = storedRuntimeMode === runtimeMode ? null : runtimeMode;
+  const orchestratorSession = useThreadStructureValue(
+    routeThreadDetailRef,
+    selectOrchestratorSession,
+  );
+  const orchestratorStatusDismissals = useAtomValue(orchestratorStatusDismissalsAtom);
+  const openOrchestratorStatusStable = useStableCallback((command: OrchestratorSlashCommand) => {
+    if (activeThreadKey !== null) openOrchestratorStatusDialog(activeThreadKey, command);
+  });
+  // Its status UI streams weights while mounted, so it unmounts under Settings and Usage.
+  const showsOrchestratorStatus = isOrchestratorThread && !hiddenThread;
+  const onOrchestratorCommand = isOrchestratorThread ? openOrchestratorStatusStable : undefined;
+  const draftOrchestratorComparisonStable = useStableCallback(() => {
+    const draft = promptRef.current;
+    const next = orchestratorComparisonDraft(draft);
+    if (
+      next !== null &&
+      // Otherwise the text would join an answer, an approval's feedback or a queued message.
+      (!canRunThreadCommand ||
+        composerRef.current?.insertTextAtEnd(next.slice(draft.trimEnd().length)) !== true)
+    ) {
+      toastManager.add({
+        type: "error",
+        title: gt`Unable to add to chat`,
+        description: gt`The composer is busy; try again once it is ready.`,
+      });
+      return;
+    }
+    scheduleComposerFocusStable();
+  });
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
   const cancelHeldSendStable = useStableCallback(() => {
@@ -3223,6 +3268,33 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const orchestratorStatusItems =
+    showsOrchestratorStatus &&
+    orchestratorSession !== null &&
+    !isOrchestratorStatusDismissed(
+      orchestratorStatusDismissals[routeThreadKey],
+      orchestratorSession,
+    )
+      ? [
+          orchestratorStatusBannerItem(
+            {
+              environmentId,
+              runtimeMode: storedRuntimeMode,
+              pendingRuntimeMode,
+              onOpenDetails: () => openOrchestratorStatusStable("orchestrator"),
+              onDraftComparison: draftOrchestratorComparisonStable,
+              onDismiss: () =>
+                appAtomRegistry.update(orchestratorStatusDismissalsAtom, (dismissals) =>
+                  withOrchestratorStatusDismissed(dismissals, routeThreadKey, {
+                    session: orchestratorSession,
+                    armed: freshSessionArmed,
+                  }),
+                ),
+            },
+            messages,
+          ),
+        ]
+      : [];
   const codexCliNotice = useCodexCliNotice({
     environmentId,
     provider: activeProviderStatus,
@@ -3306,6 +3378,7 @@ export default function ChatView(props: ChatViewProps) {
       : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
+        ...orchestratorStatusItems,
         ...codexCliItems,
         ...feedbackBannerItems,
         ...fallbackItems,
@@ -3320,6 +3393,7 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
+      ...orchestratorStatusItems,
       ...codexCliItems,
       ...feedbackBannerItems,
       ...fallbackItems,
@@ -3731,6 +3805,7 @@ export default function ChatView(props: ChatViewProps) {
     usageLimitsOffered,
     openUsageLimits,
     clearUsageLimitsFor,
+    onOrchestratorCommand,
     needsLoadBalancing,
     loadBalancing,
     refreshBeforeSend,
@@ -4656,6 +4731,7 @@ export default function ChatView(props: ChatViewProps) {
                                     ? openUsageLimits
                                     : undefined
                                 }
+                                onOrchestratorCommand={onOrchestratorCommand}
                                 environmentUnavailable={activeEnvironmentUnavailableState}
                                 activePendingApproval={activePendingApproval}
                                 pendingApprovals={pendingApprovals}
@@ -5058,6 +5134,15 @@ export default function ChatView(props: ChatViewProps) {
         onConfirm={onConfirmRevertStable}
       />
       {embedded ? null : <LinkPullRequestDialogHost />}
+      {showsOrchestratorStatus ? (
+        <OrchestratorStatusDialogHost
+          threadKey={activeThreadKey}
+          environmentId={environmentId}
+          runtimeMode={storedRuntimeMode}
+          pendingRuntimeMode={pendingRuntimeMode}
+          onDraftComparison={draftOrchestratorComparisonStable}
+        />
+      ) : null}
       {/* A side chat's files open over its parent. A workflow step's thread has no parent chat. */}
       {!activeThreadRef ||
       (parentPanel && scopedThreadKey(parentPanel.hostRef) !== activeThreadKey) ? null : (

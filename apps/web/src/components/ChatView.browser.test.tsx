@@ -15,13 +15,21 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import {
+  summarizeOrchestratorTrials,
+  type OrchestratorTrial,
+  type OrchestratorWeightsSnapshot,
+} from "@t3tools/contracts/orchestratorWeights";
+import { ORCHESTRATOR_MEASURE_PROMPT } from "@t3tools/client-runtime/state/orchestrator-weights";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -2495,6 +2503,176 @@ it("gates Orchestrator on Labs and permissions without changing ordinary chat co
       .not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
   }
+});
+
+it("answers Orchestrator status commands itself, and only in the Orchestrator thread", async () => {
+  await page.viewport(1400, 900);
+  const orchestrator = threadWithHistory(projectOrchestratorThreadId(ENVIRONMENT_ID), 1);
+  const ordinary = threadWithHistory("ordinary-weights-thread", 1);
+  using _capabilities = withEnvironmentCapabilities({ projectOrchestration: true });
+  using _environment = installFakeEnvironment([orchestrator, ordinary], {
+    acceptCommands: true,
+    settings: { projectOrchestrationEnabled: true },
+  });
+  const trial = (id: string, model: string): OrchestratorTrial => ({
+    id,
+    instanceId: ProviderInstanceId.make("codex"),
+    model,
+    task: `Fix the flaky ${id} test`,
+    scores: { correctness: 90 },
+    recordedAt: "2026-12-26T10:00:00.000Z",
+  });
+  let publish: (trials: ReadonlyArray<OrchestratorTrial>) => void = () => {};
+  let subscriptions = 0;
+  let openSubscriptions = 0;
+  using _weights = answerRpc(WS_METHODS.serverSubscribeOrchestratorWeights, () =>
+    Stream.callback<OrchestratorWeightsSnapshot>((queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          subscriptions += 1;
+          openSubscriptions += 1;
+          publish = (trials) => Queue.offerUnsafe(queue, summarizeOrchestratorTrials(trials));
+          publish([]);
+        }),
+        () => Effect.sync(() => (openSubscriptions -= 1)),
+      ),
+    ),
+  );
+  const clears: Array<unknown> = [];
+  using _clear = answerRpc(WS_METHODS.serverClearOrchestratorTrials, (input) => {
+    clears.push(input);
+    publish([]);
+    return Effect.succeed(summarizeOrchestratorTrials([]));
+  });
+  const editor = page.getByTestId("composer-editor");
+  const send = async (text: string) => {
+    await userEvent.click(editor);
+    await insertText(text);
+    await page.getByRole("button", { name: "Submit message", exact: true }).click();
+  };
+
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${ordinary.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${ordinary.id}.`)).toBeVisible();
+  await send("/weights");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "message.dispatch", text: "/weights" }),
+    ),
+  );
+  expect(subscriptions).toBe(0);
+  const orchestratorRef = scopeThreadRef(ENVIRONMENT_ID, orchestrator.id);
+  const orchestratorDraft = () =>
+    useComposerDraftStore.getState().getComposerDraft(orchestratorRef)?.prompt ?? "";
+
+  await act(() => app.router.navigate({ to: `/${ENVIRONMENT_ID}/${orchestrator.id}` }));
+  await expect.element(page.getByText("Model weights have not been measured yet")).toBeVisible();
+  await expect.element(page.getByText(/Project assignments/)).toBeVisible();
+
+  await send("/weights");
+  const dialog = page.getByRole("dialog", { name: "Orchestrator status" });
+  await expect.element(dialog).toBeVisible();
+  await expect.element(dialog.getByText("Default scoring rubric")).toBeVisible();
+  expect(orchestratorDraft()).toBe("");
+  act(() => publish([trial("login", "gpt-6.3-astra"), trial("sync", "claude-opus-5-6")]));
+  await expect.element(dialog.getByRole("cell", { name: "gpt-6.3-astra" })).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Remove trial: Fix the flaky login test" }).click();
+  await vi.waitFor(() => expect(clears).toEqual([{ trialIds: ["login"] }]));
+  await act(() => useComposerDraftStore.getState().setPrompt(orchestratorRef, "Keep my note"));
+  await dialog.getByRole("button", { name: "Draft a comparison" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(orchestratorDraft()).toBe(`Keep my note\n\n${ORCHESTRATOR_MEASURE_PROMPT}`),
+  );
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([
+    expect.objectContaining({ threadId: ordinary.id }),
+  ]);
+
+  const headline = page.getByText("Model weights have not been measured yet");
+  const hideStatus = page.getByRole("button", {
+    name: "Hide Orchestrator status for this session",
+  });
+  const push = (type: string, payload: object) =>
+    act(() =>
+      pushThreadEvent({
+        id: EventId.make(`event-${type}`),
+        type,
+        threadId: orchestrator.id,
+        occurredAt: orchestrator.items[0]!.updatedAt,
+        payload,
+      } as never),
+    );
+  await hideStatus.click();
+  await expect.element(headline).not.toBeInTheDocument();
+  const previousRun = orchestrator.runs[0]!;
+  await push("run.created", {
+    ...previousRun,
+    id: RunId.make("fresh-session-run"),
+    ordinal: previousRun.ordinal + 1,
+    freshContext: true,
+  });
+  await expect.element(headline).toBeVisible();
+
+  // Settings keeps the conversation mounted out of sight, where nothing shows the weights.
+  await act(() => app.router.navigate({ to: "/settings/general" }));
+  await vi.waitFor(() => expect(openSubscriptions).toBe(0));
+  await act(() => app.router.navigate({ to: `/${ENVIRONMENT_ID}/${orchestrator.id}` }));
+  await expect.element(headline).toBeVisible();
+
+  // A question that arrives mid-word is held back, so the text is still the next message.
+  await act(() => useComposerDraftStore.getState().setPrompt(orchestratorRef, ""));
+  await userEvent.click(editor);
+  await insertText("/weight");
+  const requestId = RuntimeRequestId.make("weights-question");
+  const nodeId = NodeId.make("weights-question");
+  await push("turn-item.updated", {
+    ...orchestrator.items[0]!,
+    id: TurnItemId.make("weights-question"),
+    nodeId,
+    ordinal: 10,
+    type: "user_input_request",
+    requestId,
+    questions: [
+      {
+        id: "command",
+        header: "Command",
+        question: "Which command should I document?",
+        options: [{ label: "/clear", description: "Starts a fresh session" }],
+      },
+    ],
+  });
+  await push("runtime-request.updated", {
+    id: requestId,
+    nodeId,
+    providerTurnId: null,
+    nativeRequestRef: null,
+    kind: "user_input",
+    status: "pending",
+    responseCapability: { type: "live", providerSessionId: "session" },
+    createdAt: orchestrator.items[0]!.updatedAt,
+    resolvedAt: null,
+  });
+  await insertText("s");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(dialog).toBeVisible();
+  expect(orchestratorDraft()).toBe("");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  // Once shown, the question owns the composer's text, so the command is the answer.
+  await expect.element(page.getByText("Which command should I document?")).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("/weights");
+  await page.getByRole("button", { name: "Submit answer" }).click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ requestId, answers: { command: "/weights" } }),
+    ),
+  );
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([
+    expect.objectContaining({ threadId: ordinary.id }),
+  ]);
 });
 
 it("opens one Orchestrator above projects and pins, keeping work accessible on disable", async () => {

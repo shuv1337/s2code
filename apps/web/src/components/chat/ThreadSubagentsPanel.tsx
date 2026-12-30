@@ -7,6 +7,7 @@ import {
   type SideThreadOpenIntent,
 } from "@t3tools/client-runtime/side-thread";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
 import {
   formatSubagentDisplayTitle,
   resolveSubagentMetadata,
@@ -79,6 +80,7 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { useOpenThreadFamily } from "../ThreadRouteView";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { ScrollArea } from "../ui/scroll-area";
@@ -91,6 +93,7 @@ import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { phaseElapsed } from "./ThreadLineageWorkflowRow";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { EnvironmentSubagentAvatar } from "./V2LifecycleRow";
+import { runtimeModeConfig } from "./runtimeModeConfig";
 import {
   resolvePanelSubagentStopTarget,
   toSubagentElapsedInput,
@@ -106,6 +109,7 @@ const TRIGGER_CLASS =
 
 interface PanelCtxValue {
   readonly threadRef: ScopedThreadRef;
+  readonly showAccess: boolean;
   readonly currentThread: Pick<
     OrchestrationV2ThreadShell,
     "projectId" | "worktreePath" | "branch"
@@ -673,6 +677,11 @@ function SubagentRowItem(props: {
         titleBadge={
           <>
             {openDot(childThreadId)}
+            {childShell !== null && ctx.showAccess ? (
+              <Badge size="sm" variant="outline">
+                {m(runtimeModeConfig[childShell.runtimeMode].label)}
+              </Badge>
+            ) : null}
             {row.childCount > 0 ? (
               <span className="inline-flex shrink-0 items-center gap-0.5 text-2xs text-muted-foreground">
                 <GitForkIcon aria-hidden className="size-3" />
@@ -858,16 +867,21 @@ function SubagentRowItem(props: {
 
 export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const configs = useServerConfigs();
-  if (configs.get(threadRef.environmentId) === undefined) return null;
+  const config = configs.get(threadRef.environmentId);
+  if (config === undefined) return null;
   return (
     <EnabledThreadSubagentsPanel
       key={`${threadRef.environmentId}:${threadRef.threadId}`}
       threadRef={threadRef}
+      showAccess={isProjectOrchestrator(config, threadRef.threadId)}
     />
   );
 }
 
-function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+function EnabledThreadSubagentsPanel({
+  threadRef,
+  showAccess,
+}: Pick<PanelCtxValue, "threadRef" | "showAccess">) {
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
@@ -1004,6 +1018,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
       <PanelCtx
         value={{
           threadRef,
+          showAccess,
           currentThread,
           currentProject:
             currentThread?.projectId !== undefined

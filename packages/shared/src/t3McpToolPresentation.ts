@@ -235,6 +235,15 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Read", "Reading", "Read", "provider usage limits"],
     "usage-limits",
   ),
+  orchestrator_weights: tool(["Read", "Reading", "Read", "measured model weights"], "capabilities"),
+  orchestrator_record_trials: tool(
+    ["Record", "Recording", "Recorded", "measured model trials"],
+    "environment-update",
+  ),
+  orchestrator_clear_trials: tool(
+    ["Clear", "Clearing", "Cleared", "recorded model trials"],
+    "environment-update",
+  ),
   delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),
   dispatch_projects: tool(
     ["Dispatch", "Dispatching", "Dispatched", "project assignments"],

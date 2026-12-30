@@ -24,6 +24,10 @@ import {
   withMessageContext,
   makeThreadErrorSetter,
 } from "../ChatView.logic";
+import {
+  parseOrchestratorSlashCommand,
+  type OrchestratorSlashCommand,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { skillReloadRefresh } from "@t3tools/client-runtime/providerSkills";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -323,6 +327,8 @@ interface ComposerSendInput {
   readonly usageLimitsOffered: boolean;
   readonly openUsageLimits: UsageLimitsPanel["open"];
   readonly clearUsageLimitsFor: UsageLimitsPanel["clearFor"];
+  /** Opens a section of the status dialog; absent outside the Orchestrator thread. */
+  readonly onOrchestratorCommand: ((command: OrchestratorSlashCommand) => void) | undefined;
   readonly needsLoadBalancing: boolean;
   readonly loadBalancing: DraftEnvironmentRouting["loadBalancing"];
   readonly refreshBeforeSend: DraftEnvironmentRouting["refreshBeforeSend"];
@@ -424,6 +430,7 @@ export function useComposerSend(input: ComposerSendInput) {
     usageLimitsOffered,
     openUsageLimits,
     clearUsageLimitsFor,
+    onOrchestratorCommand,
     needsLoadBalancing,
     loadBalancing,
     refreshBeforeSend,
@@ -526,6 +533,22 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
+    // Read before any wait; the composer on screen may belong to another thread after it.
+    let sendCtx = detachedOverride
+      ? detachedOverride.sendContext
+      : composerRef.current?.getSendContext();
+    const orchestratorCommand =
+      onOrchestratorCommand && sendCtx?.holdsNextMessage && !directAnnotation
+        ? parseOrchestratorSlashCommand(promptAtSend)
+        : null;
+    if (orchestratorCommand !== null) {
+      setComposerDraftPrompt(composerDraftTarget, "");
+      if (isCurrentRouteThread()) {
+        writeToEditor("");
+        onOrchestratorCommand?.(orchestratorCommand);
+      }
+      return;
+    }
     const fork =
       !queuedRunEdit.isEditing &&
       !activePendingUserInput &&
@@ -565,10 +588,6 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
 
-    // Read before any wait; the composer on screen may belong to another thread after it.
-    let sendCtx = detachedOverride
-      ? detachedOverride.sendContext
-      : composerRef.current?.getSendContext();
     // `/side` beats an open question and a plan follow-up, which would send the text to main.
     const sideChatCommand =
       sendCtx && !directAnnotation && !queuedRunEdit.isEditing

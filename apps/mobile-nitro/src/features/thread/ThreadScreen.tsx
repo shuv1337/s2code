@@ -20,6 +20,7 @@ import {
   threadMessageJumpStep,
 } from "@t3tools/client-runtime/thread-message-jump";
 import { iosThreadMenuTitle } from "@t3tools/client-runtime/mobile-thread-title";
+import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
 import {
@@ -169,7 +170,8 @@ import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
-import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
+import { OrchestratorStatusCard } from "./OrchestratorStatus.tsx";
+import { Composer, insertComposerCitation, useQueuedDictationSend } from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
@@ -1302,9 +1304,19 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       userInput,
     ],
   );
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const showOrchestratorStatus =
+    inspectorPreview === undefined && isProjectOrchestrator(serverConfig, threadId);
   const composerAccessory = useMemo(
     () => (
       <>
+        {showOrchestratorStatus ? (
+          <OrchestratorStatusCard
+            environmentId={environmentId}
+            threadId={threadId}
+            visible={focused}
+          />
+        ) : null}
         {shell && missingWorkspace ? (
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
@@ -1356,6 +1368,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       accessory,
       approval,
       backgroundTasks.length,
+      focused,
+      showOrchestratorStatus,
       canOperate,
       canUseInspectorColumn,
       environmentId,
@@ -1367,6 +1381,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       runControls.queuedCount,
       shell,
       sideChatsShown,
+      threadId,
       threadRef,
       toggleAgentsInspector,
     ],
@@ -2149,7 +2164,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   );
   useEffect(() => subscribeClipboardWriteStart(() => workRowCopyRef.current?.cancel()), []);
 
-  const quoteLocked = useComposerQuoteLocked(threadRef);
+  const quoteLocked = useQueuedDictationSend(threadRef);
   const canQuote = canQuoteBase && !quoteLocked;
 
   const actions = useMemo<TimelineActions>(

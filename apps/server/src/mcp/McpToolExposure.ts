@@ -281,6 +281,23 @@ export const make = (
       ) {
         terms.push("schedule_task");
       }
+      if (
+        terms.some(
+          (term) =>
+            term === "weight" ||
+            term === "weights" ||
+            term === "confidence" ||
+            term === "rubric" ||
+            term === "trial" ||
+            term === "trials",
+        )
+      ) {
+        terms.push(
+          "orchestrator_weights",
+          "orchestrator_record_trials",
+          "orchestrator_clear_trials",
+        );
+      }
       const matches = tools()
         .filter(
           (tool) =>

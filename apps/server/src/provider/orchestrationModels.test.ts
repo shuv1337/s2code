@@ -136,6 +136,7 @@ describe("selectProjectModel", () => {
     const selected = selectProjectModel({
       project,
       providers,
+      runtimeMode: "approval-required",
       capable: new Set([codexId, claudeId]),
       settings,
       now: Date.parse("2026-08-01T00:00:00.000Z"),
@@ -167,6 +168,7 @@ describe("selectProjectModel", () => {
     const selected = selectProjectModel({
       project,
       providers,
+      runtimeMode: "full-access",
       capable: new Set([codexId, claudeId]),
       settings,
       now: Date.parse("2026-08-01T00:00:00.000Z"),
@@ -174,5 +176,24 @@ describe("selectProjectModel", () => {
     });
 
     expect(selected).toBeUndefined();
+  });
+
+  it("allows an Auto-only provider to step down from Full access but never raises a narrower mode", () => {
+    const explicit = { instanceId: codexId, model: "fixture-model" };
+    const input = {
+      project,
+      providers: [
+        {
+          ...makeProvider(codexId, "codex", explicit.model),
+          supportedRuntimeModes: ["auto"] as const,
+        },
+      ],
+      capable: new Set([codexId]),
+      settings: DEFAULT_SERVER_SETTINGS,
+      now: Date.parse("2026-08-01T00:00:00.000Z"),
+      explicit,
+    };
+    expect(selectProjectModel({ ...input, runtimeMode: "full-access" })).toEqual(explicit);
+    expect(selectProjectModel({ ...input, runtimeMode: "auto-accept-edits" })).toBeUndefined();
   });
 });

@@ -6,6 +6,11 @@ import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { appThreadOpens } from "@t3tools/client-runtime/state/thread-search";
 import {
+  ORCHESTRATOR_SLASH_COMMANDS,
+  orchestratorSlashCommandDescription,
+  type OrchestratorSlashCommand,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
+import {
   type ComposerEnvironmentCandidate,
   matchComposerEnvironmentItems,
   matchComposerProjectItems,
@@ -121,6 +126,8 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { type Theme, useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
 import { useComposerLocalCommands } from "./composerLocalCommands.ts";
+import { clearOrchestratorStatusDismissal } from "./orchestratorStatusDismissal.ts";
+import { orchestratorStatusSection } from "./orchestratorStatusSection.ts";
 
 // apps/mobile's useComposerPathSearch.
 const PATH_SEARCH_DEBOUNCE_MS = 200;
@@ -143,6 +150,14 @@ type CommandItem =
       /** T3's own commands, which the composer runs rather than sends. */
       readonly type: "command";
       readonly command: "side" | "btw" | "clear" | "fork" | "usage" | "secret" | "wrapped";
+      readonly label: string;
+      readonly description: string;
+    }
+  | {
+      readonly id: string;
+      /** Opens the Orchestrator status sheet. The draft is cleared and nothing is sent. */
+      readonly type: "orchestrator-command";
+      readonly command: OrchestratorSlashCommand;
       readonly label: string;
       readonly description: string;
     }
@@ -304,6 +319,7 @@ function slashItems(input: {
   readonly hasThread: boolean;
   readonly local: LocalCommands;
   readonly offersSecret: boolean;
+  readonly offersOrchestrator: boolean;
   readonly resolve: MessageResolver;
 }): CommandItem[] {
   const { resolve } = input;
@@ -348,6 +364,18 @@ function slashItems(input: {
   if (input.atPromptStart && input.local.offersFreshSession) {
     local("clear", resolve(msg("Start a fresh session")));
   }
+  if (input.atPromptStart && input.offersOrchestrator) {
+    for (const command of ORCHESTRATOR_SLASH_COMMANDS) {
+      if (!command.includes(query)) continue;
+      items.push({
+        id: `orch:${command}`,
+        type: "orchestrator-command",
+        command,
+        label: `/${command}`,
+        description: orchestratorSlashCommandDescription(command, resolve),
+      });
+    }
+  }
   if (input.atPromptStart && input.provider) {
     const commands = getProviderSlashCommandsForSlashMenu(
       resolveProviderSlashCommandsForCwd(input.provider, input.cwd),
@@ -358,6 +386,13 @@ function slashItems(input: {
       if (!foldSearchText(command.name).includes(query)) continue;
       if (command.name.toLowerCase() === "fork") continue;
       if (command.name === "clear" && input.local.offersFreshSession) continue;
+      // The Orchestrator handles these locally. A provider command of the same name would be sent.
+      if (
+        input.offersOrchestrator &&
+        (ORCHESTRATOR_SLASH_COMMANDS as ReadonlyArray<string>).includes(command.name.toLowerCase())
+      ) {
+        continue;
+      }
       // Opens the Usage tab; sent as text, the provider would not know it.
       if (command.name === USAGE_LIMITS_COMMAND.name) {
         if (input.local.offersUsageLimits) local("usage", command.description ?? "");
@@ -499,6 +534,8 @@ function replacementFor(item: CommandItem): string {
   switch (item.type) {
     case "command":
       return item.command === "side" || item.command === "btw" ? `/${item.command} ` : "";
+    case "orchestrator-command":
+      return "";
     case "thread":
     case "environment":
     case "pull-request":
@@ -683,6 +720,9 @@ function ItemIcon(props: { readonly item: CommandItem; readonly theme: Theme }) 
   if (item.type === "environment") {
     return <Icon name={MACHINE_SYMBOLS[item.machine]} size={14} color={theme.iconSubtle} />;
   }
+  if (item.type === "orchestrator-command") {
+    return <Icon name="chart.bar.xaxis" size={14} color={theme.iconSubtle} />;
+  }
   const name =
     item.type === "path"
       ? item.kind === "directory"
@@ -855,6 +895,7 @@ function MenuPopover(props: {
   readonly onSettle: ComposerMenuSettle;
   readonly onExpandSkill: ComposerSkillExpand;
   readonly onAddSecret: (() => void) | null;
+  readonly offersOrchestrator: boolean;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -925,6 +966,7 @@ function MenuPopover(props: {
           hasThread: props.hasThread,
           local: props.local,
           offersSecret: props.onAddSecret !== null,
+          offersOrchestrator: props.offersOrchestrator,
           resolve: m,
         })
       : trigger.kind === "skill"
@@ -1068,10 +1110,21 @@ function MenuPopover(props: {
       if (props.onEdit(trigger, "")) props.onAddSecret?.();
       return;
     }
+    if (item.type === "orchestrator-command") {
+      if (props.onEdit(trigger, "")) {
+        navigation.push("OrchestratorStatus", {
+          environmentId: props.threadRef.environmentId,
+          section: orchestratorStatusSection(item.command),
+        });
+      }
+      return;
+    }
     props.onEdit(trigger, replacementFor(item));
     if (item.type === "model-picker") openModelPicker(props.threadRef);
     if (item.type === "command" && item.command === "clear") {
       setFreshSessionPending(props.draftKey, true);
+      // Armed here, not from an effect, so a dismissed Orchestrator card shows for the new session.
+      clearOrchestratorStatusDismissal(props.threadRef.environmentId, props.threadRef.threadId);
     }
     if (item.type === "command" && item.command === "usage") openAppLink({ kind: "usage" });
     if (item.type === "command" && item.command === "wrapped") navigation.navigate("Wrapped");
@@ -1190,6 +1243,8 @@ export const ComposerCommandMenu = memo(
     readonly onExpandSkill: ComposerSkillExpand;
     /** Null where `/secret` is unavailable; otherwise must keep its identity across renders. */
     readonly onAddSecret: (() => void) | null;
+    /** Local `/weights`, `/confidence`, and `/orchestrator` commands, only in that thread. */
+    readonly offersOrchestrator: boolean;
   }) {
     const { picks, local, project, cwd } = props;
     const environmentId = props.threadRef.environmentId;
@@ -1239,6 +1294,7 @@ export const ComposerCommandMenu = memo(
         onSettle={props.onSettle}
         onExpandSkill={props.onExpandSkill}
         onAddSecret={props.onAddSecret}
+        offersOrchestrator={props.offersOrchestrator}
       />
     );
   },
@@ -1260,6 +1316,7 @@ export const ComposerCommandMenu = memo(
       previous.onSettle === next.onSettle &&
       previous.onExpandSkill === next.onExpandSkill &&
       previous.onAddSecret === next.onAddSecret &&
+      previous.offersOrchestrator === next.offersOrchestrator &&
       previous.draftKey === next.draftKey &&
       previous.picks === next.picks &&
       previous.local === next.local &&

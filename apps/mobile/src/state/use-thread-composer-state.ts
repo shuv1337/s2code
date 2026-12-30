@@ -101,6 +101,7 @@ import {
   clearComposerDraftContent,
   composerContextImportsAtom,
   getComposerDraftSnapshot,
+  armFreshSession,
   isFreshSessionPending,
   mergeComposerDraftContent,
   removeComposerDraftAttachment,
@@ -881,7 +882,7 @@ export function useThreadComposerState(input: {
       draft.context === undefined &&
       isClearComposerCommand(text)
     ) {
-      setFreshSessionPending(threadKey, true);
+      armFreshSession(threadKey);
       clearComposerDraftContent(threadKey);
       return null;
     }

@@ -212,6 +212,12 @@ import {
   useComposerLocalCommands,
 } from "./composerLocalCommands.ts";
 import { ComposerFeedback } from "./ComposerFeedback.tsx";
+import { clearOrchestratorStatusDismissal } from "./orchestratorStatusDismissal.ts";
+import {
+  orchestratorComposerSendTarget,
+  resolveComposerSubmission,
+} from "./orchestratorComposer.logic.ts";
+import { orchestratorStatusSection } from "./orchestratorStatusSection.ts";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
 import { useDictation } from "./dictation.ts";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
@@ -621,11 +627,11 @@ function writeDraft(composerKey: string, draftKey: string, text: string) {
   else setComposerDraftText(draftKey, text);
 }
 
-function hasQueuedDictationSend(key: string) {
+export function hasQueuedDictationSend(key: string) {
   return globalVoiceSession.getSnapshot().pendingSend?.ownerKey === key;
 }
 
-export function useComposerQuoteLocked(ref: ScopedThreadRef) {
+export function useQueuedDictationSend(ref: ScopedThreadRef) {
   const key = draftKeyOf(ref);
   return useSyncExternalStore(globalVoiceSession.subscribe, () => hasQueuedDictationSend(key));
 }
@@ -958,6 +964,15 @@ export const Composer = memo(function Composer(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const operateDenied = connected && !canOperate;
   const redirectsApproval = (props.run?.approvals.length ?? 0) > 0;
+  const orchestratorThread = isProjectOrchestrator(picks.config, props.threadRef.threadId);
+  // The question card has its own draft. This composer intercepts exact commands unless the
+  // text being sent is approval feedback or a queued-message edit.
+  const sendTarget = orchestratorComposerSendTarget({
+    queuedEdit: queuedEdit !== null,
+    approvalFeedback: redirectsApproval,
+    questionCardOpen: props.run?.userInput != null,
+  });
+  const offersOrchestrator = orchestratorThread && sendTarget === "message";
   const modelAlias = queuedEdit === null && !redirectsApproval ? picks.modelAlias : undefined;
   const modelUnavailable =
     modelAlias === undefined &&
@@ -1256,21 +1271,27 @@ export const Composer = memo(function Composer(props: {
   const workspaceBlocked = props.workspaceMissing === true && queuedEdit === null;
   const sendBlocked =
     workspaceBlocked || attachmentBlock !== null || operateDenied || modelUnavailable;
-  const sendOpen = !sendBlocked && !importsPending && canEdit && !sendInFlight && !savingPaste;
-  const canSend = hasContent && sendOpen && !dictating;
+  const submissionFor = (text: string) =>
+    resolveComposerSubmission({ text, orchestratorThread, target: sendTarget, sendBlocked });
+  const submission = submissionFor(draft);
+  const composerReady = !importsPending && canEdit && !sendInFlight && !savingPaste;
+  const sendOpen = !sendBlocked && composerReady;
+  const canSend = hasContent && composerReady && !dictating && submission.kind !== "blocked";
   // Send stops the microphone. Check the draft again once the recording or transcript lands.
   const canSendDictation =
     sendOpen && (recording || (transcribing && !dictation.rawAudio)) && !dictation.sendQueued;
   const controls = props.run?.controls;
-  const draftRunsLocally = composerRunsDraftLocally({
-    text: draft,
-    holdsOnlyText: attachments.length === 0,
-    sideChat: props.run !== undefined && props.onSend === undefined && !redirectsApproval,
-    usageLimits: local.offersUsageLimits,
-    codexFeedback: local.codexFeedback && !redirectsApproval,
-    fork: local.handlesFork,
-    freshSession: local.offersFreshSession && !redirectsApproval,
-  });
+  const draftRunsLocally =
+    submission.kind === "status" ||
+    composerRunsDraftLocally({
+      text: draft,
+      holdsOnlyText: attachments.length === 0,
+      sideChat: props.run !== undefined && props.onSend === undefined && !redirectsApproval,
+      usageLimits: local.offersUsageLimits,
+      codexFeedback: local.codexFeedback && !redirectsApproval,
+      fork: local.handlesFork,
+      freshSession: local.offersFreshSession && !redirectsApproval,
+    });
   const presentation = resolveComposerSendPresentation(
     {
       editingQueuedMessage: queuedEdit !== null,
@@ -1380,6 +1401,9 @@ export const Composer = memo(function Composer(props: {
       isClearComposerCommand(text)
     ) {
       setFreshSessionPending(composerKey, true);
+      if (orchestratorThread) {
+        clearOrchestratorStatusDismissal(environmentId, props.threadRef.threadId);
+      }
       clearDraft();
       return;
     }
@@ -1603,6 +1627,17 @@ export const Composer = memo(function Composer(props: {
     const sending = attachments;
     const typed = draftRef.current;
     const text = trimMessageText(typed);
+    const current = submissionFor(text);
+    if (current.kind === "blocked") return;
+    if (current.kind === "status") {
+      setError(null);
+      clearDraft();
+      navigation.push("OrchestratorStatus", {
+        environmentId,
+        section: orchestratorStatusSection(current.command),
+      });
+      return;
+    }
     const records = composerDraftContext(draftKey, text);
     const sendingReviewCommentIds = new Set(
       appAtomRegistry
@@ -1680,9 +1715,7 @@ export const Composer = memo(function Composer(props: {
       ? m(msg("Send feedback to decline this request"))
       : m(msg("Send a message to decline and redirect the agent"))
     : (props.placeholder ??
-      (isProjectOrchestrator(picks.config, props.threadRef.threadId)
-        ? m(projectOrchestratorPrompt)
-        : m(msg("Ask anything"))));
+      (orchestratorThread ? m(projectOrchestratorPrompt) : m(msg("Ask anything"))));
   const message = error ?? attachmentBlock;
   const compatibility = local.provider?.compatibilityAdvisory;
   const advisory =
@@ -2028,6 +2061,7 @@ export const Composer = memo(function Composer(props: {
         onSettle={menuSettle}
         onExpandSkill={menuExpandSkill}
         onAddSecret={canAddSecret ? addSecret : null}
+        offersOrchestrator={offersOrchestrator}
       />
       {recording || transcribing ? <DictationLevelPill levels={dictation.levels} /> : null}
       {props.accessory}

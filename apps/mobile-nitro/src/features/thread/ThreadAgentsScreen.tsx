@@ -18,6 +18,8 @@ import {
   type ThreadTurnSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
+import { orchestratorAccessLabel } from "@t3tools/client-runtime/state/orchestrator-weights";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
@@ -251,6 +253,7 @@ function agentSections(rows: ReadonlyArray<ThreadSubagentOverviewRow>): AgentSec
 
 type AgentTreeContext = {
   readonly environmentId: EnvironmentId;
+  readonly showAccess: boolean;
   readonly reach: ReturnType<typeof useLinkedThreadReach>;
   readonly providerLookup: SubagentProviderLookup;
   readonly parentShell: OrchestrationV2ThreadShell | null;
@@ -391,6 +394,12 @@ function AgentRowBody(props: {
           <MetaText medium color={toneColor(theme, presentation.tone)}>
             {presentation.statusLabel}
           </MetaText>
+          {tree.showAccess && childShell !== null ? (
+            <>
+              <MetaSeparator />
+              <MetaText shrink>{orchestratorAccessLabel(childShell.runtimeMode, m)}</MetaText>
+            </>
+          ) : null}
           <MetaElapsed
             environmentId={environmentId}
             timing={{
@@ -579,6 +588,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
 
   const tree: AgentTreeContext = {
     environmentId: threadRef.environmentId,
+    showAccess: isProjectOrchestrator(serverConfig, threadRef.threadId),
     reach,
     providerLookup,
     parentShell,

@@ -4,6 +4,7 @@ import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
+import type { OrchestratorSlashCommand } from "@t3tools/client-runtime/state/orchestrator-weights";
 import type { ComposerPathSearchTarget } from "@t3tools/client-runtime/state/threads";
 import {
   serializeAssistantCitation,
@@ -34,7 +35,8 @@ export type ComposerSlashCommand =
   | "btw"
   | "clear"
   | "fork"
-  | "wrapped";
+  | "wrapped"
+  | OrchestratorSlashCommand;
 export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "alternate";
 
 /** Past a space, an `@` search that no name fits may be prose, so it shows no menu and owns no keys. */

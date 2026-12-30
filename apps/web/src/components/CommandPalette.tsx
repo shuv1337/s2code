@@ -73,6 +73,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  GaugeIcon,
   GitForkIcon,
   MessageSquareDashedIcon,
   LinkIcon,
@@ -151,6 +152,7 @@ import {
   projectOrchestrationDescription,
   projectOrchestrationKeywords,
 } from "@t3tools/client-runtime/state/project-orchestration";
+import { ORCHESTRATOR_SLASH_COMMANDS } from "@t3tools/client-runtime/state/orchestrator-weights";
 import {
   projectOrchestratorEnvironmentIdsAtom,
   useOpenProjectOrchestrator,
@@ -302,6 +304,7 @@ import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
+import { openOrchestratorStatusDialog } from "./chat/orchestratorStatusDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -1639,6 +1642,25 @@ function OpenCommandPaletteDialog(props: {
       icon: <GitForkIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await openProjectOrchestrator(environmentId);
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: `action:orchestrator-status:${environmentId}`,
+      searchTerms: [
+        orchestratorLabel,
+        ...ORCHESTRATOR_SLASH_COMMANDS,
+        gt`access trials rubric model comparison`,
+        ...(environmentLabel ? [environmentLabel] : []),
+      ],
+      title: gt`Orchestrator status`,
+      description: environmentLabel ?? gt`Show its access, model weights and confidence`,
+      icon: <GaugeIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await openProjectOrchestrator(environmentId, {
+          onBeforeNavigate: (threadRef) =>
+            openOrchestratorStatusDialog(scopedThreadKey(threadRef), "orchestrator"),
+        });
       },
     });
   }

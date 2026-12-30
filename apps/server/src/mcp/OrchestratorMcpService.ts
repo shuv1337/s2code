@@ -3334,7 +3334,7 @@ const make = Effect.gen(function* () {
     scope: McpInvocationScope,
     caller: DispatchModes,
     projectId: ProjectId,
-    settings: ServerSettingsValues,
+    settings: Pick<ServerSettingsValues, "projectSettingsOverrides">,
     limit: DispatchModeLimitValue | undefined,
   ): DispatchModeLimitValue =>
     projectAssignmentLimits({
@@ -4142,17 +4142,77 @@ const make = Effect.gen(function* () {
                 operation: "project-hold",
                 requestKey: String(index),
               });
+            type DispatchOutcome =
+              | OrchestratorMcpDelegateTaskResult
+              | Extract<
+                  OrchestratorMcpDispatchProjectsResult["assignments"][number],
+                  { status: "held" }
+                >;
+            const describe = Effect.fn("OrchestratorMcpService.describeProjectAssignment")(
+              function* (
+                assignment: OrchestratorMcpDispatchProjectsInput["assignments"][number],
+                task: DispatchOutcome,
+              ) {
+                if (task.status === "held") return task;
+                const childId = task.childThreadId ?? task.remoteChild?.threadId;
+                const child =
+                  childId === undefined
+                    ? null
+                    : yield* threadManagement
+                        .getThreadShell(childId)
+                        .pipe(Effect.orElseSucceed(() => null));
+                const delegated = {
+                  projectId: assignment.projectId,
+                  status: "delegated",
+                  selection: assignment.modelSelection === undefined ? "provisional" : "explicit",
+                  task,
+                } as const;
+                if (child === null) {
+                  return {
+                    ...delegated,
+                    runtimeModeNote: "Access mode is unavailable; check the assignment in Lineage.",
+                  };
+                }
+                const { runtimeMode } = child;
+                let runtimeModeNote: string | undefined;
+                if (runtimeMode !== parent.thread.runtimeMode) {
+                  const settings = yield* dispatchSettings;
+                  const dispatchLimit = yield* DispatchModeLimit;
+                  const policyLimit = assignmentLimits(
+                    scope,
+                    parent.thread,
+                    assignment.projectId,
+                    { projectSettingsOverrides: {} },
+                    dispatchLimit,
+                  ).runtimeMode;
+                  const limits = assignmentLimits(
+                    scope,
+                    parent.thread,
+                    assignment.projectId,
+                    settings,
+                    dispatchLimit,
+                  );
+                  runtimeModeNote =
+                    runtimeMode === policyLimit
+                      ? `Managed policy limits this assignment to ${runtimeMode}.`
+                      : runtimeMode === limits.runtimeMode
+                        ? `Project settings limit this assignment to ${runtimeMode}.`
+                        : `Provider ${child.modelSelection.instanceId} is using ${runtimeMode} for this assignment. The Orchestrator uses ${parent.thread.runtimeMode}.`;
+                }
+                return {
+                  ...delegated,
+                  runtimeMode,
+                  ...(runtimeModeNote === undefined ? {} : { runtimeModeNote }),
+                };
+              },
+            );
             const dispatch = Effect.fn("OrchestratorMcpService.dispatchAssignment")(function* (
               assignment: OrchestratorMcpDispatchProjectsInput["assignments"][number],
               index: number,
-            ): Effect.fn.Return<
-              OrchestratorMcpDispatchProjectsResult["assignments"][number],
-              OrchestratorMcpFailure
-            > {
+            ): Effect.fn.Return<DispatchOutcome, OrchestratorMcpFailure> {
               const { projectId, kind, modelSelection, brief, hold } = assignment;
               if (hold !== undefined) return { projectId, status: "held", reason: hold };
               const key = String(index);
-              const selection = modelSelection === undefined ? "provisional" : "explicit";
               if (catalog === undefined) {
                 const reason = yield* threadManagement
                   .readProjectHold(holdId(index), parent.thread.id)
@@ -4170,7 +4230,7 @@ const make = Effect.gen(function* () {
                     requestKey: key,
                   }),
                 });
-                const task = yield* readTask(dispatchScope, taskId).pipe(
+                return yield* readTask(dispatchScope, taskId).pipe(
                   Effect.mapError(() =>
                     failure(
                       "task_not_found",
@@ -4178,7 +4238,6 @@ const make = Effect.gen(function* () {
                     ),
                   ),
                 );
-                return { projectId, status: "delegated", selection, task };
               }
               const project = yield* requireProject(projectId);
               if (
@@ -4229,7 +4288,7 @@ const make = Effect.gen(function* () {
                     : "No eligible model can run within this project's access limits.",
                 );
               }
-              const task = yield* service.delegateTask(
+              return yield* service.delegateTask(
                 dispatchScope,
                 {
                   clientRequestId: key,
@@ -4262,7 +4321,6 @@ const make = Effect.gen(function* () {
                 },
                 { runId: run.id, runtimeMode: limits.runtimeMode },
               );
-              return { projectId, status: "delegated", selection, task };
             });
             const assignments = yield* Effect.forEach(
               input.assignments,
@@ -4293,6 +4351,7 @@ const make = Effect.gen(function* () {
                       reason: error.message,
                     }),
                   ),
+                  Effect.flatMap((outcome) => describe(entry, outcome)),
                 ),
               { concurrency: 4 },
             );

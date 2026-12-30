@@ -1,4 +1,8 @@
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import {
+  parseOrchestratorSlashCommand,
+  type OrchestratorSlashCommand,
+} from "@t3tools/client-runtime/state/orchestrator-weights";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -198,6 +202,7 @@ export interface ThreadComposerProps {
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
   readonly onForkLatest?: ForkLatest | undefined;
+  readonly onOpenOrchestratorStatus?: ((section: OrchestratorSlashCommand) => void) | undefined;
   readonly offersSideChat?: boolean;
   readonly serverConfig: T3ServerConfig | null;
   readonly queueCount: number;
@@ -426,16 +431,21 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       props.serverConfig?.usageLimitSources ?? [],
     );
   const handlesFork = queuedEdit === null && !props.redirectsApproval;
-  const draftRunsLocally = composerRunsDraftLocally({
-    text: draftMessage,
-    holdsOnlyText: draftAttachments.length === 0,
-    // A redirect's text answers its approval, so `/side` there is that text.
-    sideChat: !props.redirectsApproval,
-    usageLimits: usageLimitsOffered,
-    codexFeedback: selectedProviderStatus?.driver === "codex",
-    fork: handlesFork && draftContext === undefined,
-    freshSession: props.onFreshSession !== undefined && draftContext === undefined,
-  });
+  const openOrchestratorStatus = props.onOpenOrchestratorStatus;
+  const isOrchestratorCommandDraft =
+    openOrchestratorStatus !== undefined && parseOrchestratorSlashCommand(draftMessage) !== null;
+  const draftRunsLocally =
+    isOrchestratorCommandDraft ||
+    composerRunsDraftLocally({
+      text: draftMessage,
+      holdsOnlyText: draftAttachments.length === 0,
+      // A redirect's text answers its approval, so `/side` there is that text.
+      sideChat: !props.redirectsApproval,
+      usageLimits: usageLimitsOffered,
+      codexFeedback: selectedProviderStatus?.driver === "codex",
+      fork: handlesFork && draftContext === undefined,
+      freshSession: props.onFreshSession !== undefined && draftContext === undefined,
+    });
   const sendPresentation = resolveComposerSendPresentation(
     {
       editingQueuedMessage: queuedEdit !== null,
@@ -531,6 +541,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       usageLimitsOffered && draftAttachments.length === 0 ? openUsageLimits : undefined,
     onOpenModelPicker: settingsSheetPresentation.open,
     onOpenWrapped: () => (navigation as { navigate: (name: string) => void }).navigate("Wrapped"),
+    onOpenOrchestratorStatus: openOrchestratorStatus,
     modelOptions: mentionModelOptions,
     modelProviders: props.serverConfig?.providers,
     ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
@@ -733,7 +744,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     queuedEdit?.saving !== true &&
     sendBlockedReason === null &&
     !modelUnavailable;
-  const canSend = canSendAfterDictation && hasContent && !isSubmissionLocked;
+  const canOpenOrchestratorStatus = isOrchestratorCommandDraft && !contextImports[composerDraftKey];
+  const canSend =
+    !isSubmissionLocked && (canOpenOrchestratorStatus || (canSendAfterDictation && hasContent));
   const canTapSend = isRecordingDictation
     ? canSendAfterDictation && pendingNativeImageCount === 0 && !voiceInput.sendPending
     : canSend;
@@ -783,7 +796,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onEditorFocusChange?.(false);
   };
   const handleSend = async (followUp?: ActiveTurnComposerAction) => {
-    if (isSubmissionLocked || sendBlockedReason !== null) return;
+    if (isSubmissionLocked || (sendBlockedReason !== null && !canOpenOrchestratorStatus)) return;
     // Native can accept a paste before the render that disables Send.
     if (nativePasteSubmit.deferSend(followUp)) return;
     if (usageLimitsOffered && isUsageLimitsCommand(draftMessage) && draftAttachments.length === 0) {
@@ -805,6 +818,21 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       return;
     }
     const draftAtSend = getComposerDraftSnapshot(composerDraftKey);
+    if (openOrchestratorStatus) {
+      const section = parseOrchestratorSlashCommand(draftAtSend.text);
+      if (section) {
+        inFlightThreadIdsRef.current.delete(threadKey);
+        if (stillOnSourcePage()) {
+          onChangeDraftMessage("");
+          openOrchestratorStatus(section);
+        }
+        return;
+      }
+    }
+    if (canOpenOrchestratorStatus && !canSendAfterDictation) {
+      inFlightThreadIdsRef.current.delete(threadKey);
+      return;
+    }
     if (
       handlesFork &&
       draftAtSend.attachments.length === 0 &&
@@ -1036,7 +1064,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   isLoading={composerMenu.isLoading}
                   error={composerMenu.error}
                   onSelect={async (item) => {
+                    const opensOrchestratorStatus =
+                      openOrchestratorStatus &&
+                      item.type === "slash-command" &&
+                      parseOrchestratorSlashCommand(item.label) !== null;
                     if (
+                      !opensOrchestratorStatus &&
                       !showDictationLevel &&
                       voiceInput.dictationEdit.idFor(draftMessage) === undefined
                     ) {
@@ -1306,7 +1339,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         : undefined,
                     )
                   }
-                  submitTitle={sendPresentation.label}
+                  submitTitle={
+                    canOpenOrchestratorStatus
+                      ? gt`Open Orchestrator status`
+                      : sendPresentation.label
+                  }
                   alternateSubmitTitle={
                     sendPresentation.alternate === null
                       ? sendPresentation.label
@@ -1387,7 +1424,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 ) : (
                   <SendActionButton
                     size={usesLargeControls ? "large" : "regular"}
-                    accessibilityLabel={sendBlockedReason ?? sendLabel}
+                    accessibilityLabel={
+                      canOpenOrchestratorStatus
+                        ? gt`Open Orchestrator status`
+                        : (sendBlockedReason ?? sendLabel)
+                    }
                     presentation={sendPresentation}
                     disabled={!canTapSend}
                     onSend={submitDraft}

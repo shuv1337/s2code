@@ -3,7 +3,7 @@ import {
   htmlRenderCitation,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
-import { insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
+import { insertComposerCitation, useQueuedDictationSend } from "./Composer.tsx";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts/assistantCitations";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
@@ -29,13 +29,14 @@ import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/as
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
-import { useUnadjustedBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
 import { type PostToPage, WebView } from "../../ui/WebView.tsx";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { useHtmlRenderTheme } from "./htmlRenderTheme.ts";
+
+import { useUnadjustedBottomInset } from "../../ui/bottomInsets.ts";
 
 const ROW_BOTTOM_MARGIN = 8;
 const ACTION_ROW_HEIGHT = 32;
@@ -401,7 +402,7 @@ export function HtmlRenderScreen() {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const theme = useTheme();
   const params = useRoute().params as DetailRoutes["HtmlRender"];
-  const locked = useComposerQuoteLocked(params);
+  const locked = useQueuedDictationSend(params);
   const resource = htmlRenderResource(params.attachmentId, params.title);
   const page = useHtmlRenderPage(params.environmentId, resource);
   // Android sets no time limit, so a load over a connection that went silent never fails.

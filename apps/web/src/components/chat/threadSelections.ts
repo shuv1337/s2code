@@ -3,6 +3,7 @@ import type {
   ThreadStructure,
   ThreadStructureVisibleTurnItem,
 } from "@t3tools/client-runtime/state/shell";
+import { orchestratorSessionMarker } from "@t3tools/client-runtime/state/orchestrator-weights";
 import {
   deriveLatestThreadRun,
   deriveProviderSubagentStatus,
@@ -100,6 +101,10 @@ export const selectPendingHandoffSource = (structure: ThreadStructure | null) =>
     visibleTurnItems: scheduled.length === 0 ? structure.visibleTurnItems.slice(0, 1) : scheduled,
   };
 };
+
+/** Null until the runs are loaded, when the session is unknown. */
+export const selectOrchestratorSession = (structure: ThreadStructure | null) =>
+  structure === null ? null : orchestratorSessionMarker(structure.runs);
 
 /** User messages and question cards: every row ChatView reads unless it anchors or shows feedback. */
 export const selectConversationRows = (rows: Rows) =>

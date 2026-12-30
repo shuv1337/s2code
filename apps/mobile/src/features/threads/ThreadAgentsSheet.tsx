@@ -2,6 +2,8 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { LegendList } from "@legendapp/list/react-native";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
+import { orchestratorAccessLabel } from "@t3tools/client-runtime/state/orchestrator-weights";
 import {
   deriveThreadSubagentsOverview,
   deriveThreadTurnSubagents,
@@ -410,6 +412,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const tree: AgentTreeContext = {
     environmentId: target.environmentId,
+    showAccess: isProjectOrchestrator(serverConfig, target.threadId),
     reach,
     tickSeconds: hasLiveAgent,
     providerLookup,
@@ -517,6 +520,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
 type AgentTreeContext = {
   readonly environmentId: EnvironmentId;
+  readonly showAccess: boolean;
   readonly reach: ReturnType<typeof useLinkedThreadReach>;
   readonly tickSeconds: boolean;
   readonly providerLookup: SubagentProviderLookup;
@@ -670,6 +674,14 @@ function AgentRowBody(props: {
           >
             {presentation.statusLabel}
           </Text>
+          {tree.showAccess && childShell !== null ? (
+            <>
+              <MetaSeparator />
+              <Text textRole="label" numberOfLines={1} className="shrink text-foreground-muted">
+                {orchestratorAccessLabel(childShell.runtimeMode, messages)}
+              </Text>
+            </>
+          ) : null}
           <AgentElapsed
             environmentId={tree.environmentId}
             row={row}

@@ -405,6 +405,8 @@ export const OrchestratorMcpDispatchProjectsResult = Schema.Struct({
         projectId: ProjectId,
         status: Schema.Literal("delegated"),
         selection: Schema.Literals(["explicit", "provisional"]),
+        runtimeMode: Schema.optional(RuntimeMode),
+        runtimeModeNote: Schema.optional(Schema.String),
         task: OrchestratorMcpDelegateTaskResult,
       }),
       Schema.Struct({

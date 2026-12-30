@@ -10,9 +10,13 @@ Turn on **Project orchestration** in **Settings → Labs** for the environment t
 
 Name each project and say what needs to stay on hold. The Orchestrator can use an available model for each assignment, or you can request a specific one. If that model is unavailable, the assignment stays on hold while independent work can continue. Code changes run in separate Git worktrees. Research can use a shared checkout.
 
-Assignments inherit the Orchestrator’s [permission mode](./permission-modes.md) within the limits of the project, provider and organization. Research stays in plan mode. A provider can still ask for approval.
+Assignments inherit the Orchestrator's [permission mode](./permission-modes.md) within the limits of the project, provider, and organization. Research stays in plan mode. A new Orchestrator starts in your default mode. Choose **Full access** in the composer to let assignments work with fewer approvals; changes apply with your next message, and a provider or narrower request for nested work can still ask for approval or limit access.
 
-Open the assignment in the destination project to review the result or send a follow-up in the same thread. If running threads are grouped under **Working**, expand that section. You can also follow the link in **Lineage** to answer questions or review approvals.
+Open the assignment in the destination project to review the result or send a follow-up in the same thread. If running threads are grouped under **Working**, expand that section. Check each assignment's mode or follow its link to answer questions and review approvals in **Lineage** or **Agents** on mobile.
+
+The Orchestrator card shows the current access mode and whether anyone has measured model weights in this environment. You can dismiss it for the session. It returns when you start a fresh session with `/clear` on providers that support it.
+
+Type `/weights` for measured scores and the default scoring rubric, `/confidence` for how many trials back each score, or `/orchestrator` for all details. S2Code handles these commands locally. Choose **Draft a comparison** to add a prompt to your draft. Nothing runs until you send it, and the prompt asks the Orchestrator to confirm before paid runs. Recorded scores do not change model selection automatically.
 
 Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation.
 

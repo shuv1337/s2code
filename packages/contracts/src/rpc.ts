@@ -7,6 +7,11 @@ import {
 } from "./orchestrationV2.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
+  OrchestratorClearTrialsInput,
+  OrchestratorWeightsError,
+  OrchestratorWeightsSnapshot,
+} from "./orchestratorWeights.ts";
+import {
   AgentMcpServers,
   AgentToolsList,
   AgentToolsListError,
@@ -713,6 +718,8 @@ export const WS_METHODS = {
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
   serverOpenProjectOrchestrator: "server.openProjectOrchestrator",
+  serverSubscribeOrchestratorWeights: "server.subscribeOrchestratorWeights",
+  serverClearOrchestratorTrials: "server.clearOrchestratorTrials",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -1384,6 +1391,22 @@ const WsServerOpenProjectOrchestratorRpc = Rpc.make(WS_METHODS.serverOpenProject
   payload: Schema.Struct({}),
   success: Schema.Struct({ threadId: ThreadId, projectId: ProjectId }),
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsServerSubscribeOrchestratorWeightsRpc = Rpc.make(
+  WS_METHODS.serverSubscribeOrchestratorWeights,
+  {
+    payload: Schema.Struct({}),
+    success: OrchestratorWeightsSnapshot,
+    stream: true,
+    error: Schema.Union([OrchestratorWeightsError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsServerClearOrchestratorTrialsRpc = Rpc.make(WS_METHODS.serverClearOrchestratorTrials, {
+  payload: OrchestratorClearTrialsInput,
+  success: OrchestratorWeightsSnapshot,
+  error: Schema.Union([OrchestratorWeightsError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
@@ -2923,6 +2946,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerOpenProjectOrchestratorRpc,
+  WsServerSubscribeOrchestratorWeightsRpc,
+  WsServerClearOrchestratorTrialsRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerGetWrappedHistoryRpc,

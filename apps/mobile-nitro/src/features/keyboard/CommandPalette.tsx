@@ -72,6 +72,7 @@ import {
   openAppLink,
   openNewChatWithDraft,
   openTabDetail,
+  threadDetailTab,
 } from "../../navigation/rootNavigation.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
@@ -97,6 +98,7 @@ import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
+import { ORCHESTRATOR_STATUS_TITLE } from "../thread/OrchestratorStatus.tsx";
 import { useCanMoveThreadWorkspace } from "../thread/useThreadWorkspace.ts";
 import { startTriage } from "../triage/useStartTriage.ts";
 import {
@@ -157,6 +159,8 @@ const ORCHESTRATOR_KEY_PREFIX = "orchestrator:";
 
 function itemIcon(item: CommandPaletteItem): string {
   if (item.kind === "thread") return "text.bubble";
+  // "orchestrator-status:" also starts with "orchestrator:", so it has to win first.
+  if (item.key.startsWith("orchestrator-status:")) return "chart.bar.xaxis";
   if (item.key.startsWith(ORCHESTRATOR_KEY_PREFIX)) return "arrow.triangle.branch";
   return ACTION_ICONS[item.key] ?? "ellipsis";
 }
@@ -551,21 +555,42 @@ function OpenCommandPaletteContent() {
     actions.splice(
       1,
       0,
-      ...orchestratorEnvironmentIds.map((environmentId): CommandPaletteItem => {
+      ...orchestratorEnvironmentIds.flatMap((environmentId): CommandPaletteItem[] => {
         const label = labelByEnvironmentId.get(environmentId);
-        return {
-          key: `${ORCHESTRATOR_KEY_PREFIX}${environmentId}`,
-          kind: "action",
-          title: m(projectOrchestratorTitle),
-          ...(presentations.length > 1 && label
-            ? { detail: m(msg`On ${{ environment: label }}`) }
-            : {}),
-          searchTerms: [m(projectOrchestrationKeywords)],
-          run: () =>
-            void openProjectOrchestrator(environmentId, (threadId) =>
-              openAppLink({ kind: "thread", environmentId, threadId }),
-            ),
-        };
+        const onEnvironment =
+          presentations.length > 1 && label ? { detail: m(msg`On ${{ environment: label }}`) } : {};
+        return [
+          {
+            key: `${ORCHESTRATOR_KEY_PREFIX}${environmentId}`,
+            kind: "action",
+            title: m(projectOrchestratorTitle),
+            ...onEnvironment,
+            searchTerms: [m(projectOrchestrationKeywords)],
+            run: () =>
+              void openProjectOrchestrator(environmentId, (threadId) =>
+                openAppLink({ kind: "thread", environmentId, threadId }),
+              ),
+          },
+          {
+            key: `orchestrator-status:${environmentId}`,
+            kind: "action",
+            title: m(ORCHESTRATOR_STATUS_TITLE),
+            ...onEnvironment,
+            searchTerms: [
+              "weights",
+              "confidence",
+              "rubric",
+              "trials",
+              "orchestrator",
+              m(projectOrchestrationKeywords),
+            ],
+            run: () => {
+              void openProjectOrchestrator(environmentId, () => {
+                openTabDetail(threadDetailTab(), "OrchestratorStatus", { environmentId });
+              });
+            },
+          },
+        ];
       }),
     );
 

@@ -185,8 +185,15 @@ it("follows the selected command across edits only while it remains eligible", a
   const onChangeDraftMessage = vi.fn();
   const onOpenModelPicker = vi.fn();
   const onFreshSession = vi.fn();
+  const onOpenOrchestratorStatus = vi.fn();
   let menu: ReturnType<typeof useComposerCommandMenu> | undefined;
-  function Probe({ text = "fix this /mod" }: { text?: string }) {
+  function Probe({
+    text = "fix this /mod",
+    isOrchestrator = false,
+  }: {
+    text?: string;
+    isOrchestrator?: boolean;
+  }) {
     menu = useComposerCommandMenu({
       draftMessage: text,
       ownerKey: "draft",
@@ -198,6 +205,7 @@ it("follows the selected command across edits only while it remains eligible", a
       onChangeDraftMessage,
       onOpenModelPicker,
       onFreshSession,
+      onOpenOrchestratorStatus: isOrchestrator ? onOpenOrchestratorStatus : undefined,
     });
     return null;
   }
@@ -227,6 +235,20 @@ it("follows the selected command across edits only while it remains eligible", a
   await act(async () => menu?.onSelect(clear, { text: "hello /cl", start: 9, end: 9 }));
   expect(onFreshSession).not.toHaveBeenCalled();
   expect(onChangeDraftMessage).toHaveBeenCalledTimes(3);
+
+  await act(async () => root.render(<Probe key="ordinary" text="/wei" />));
+  expect(menu.items.some((item) => item.id === "cmd:weights")).toBe(false);
+  await act(async () => root.render(<Probe key="orchestrator" text="/wei" isOrchestrator />));
+  const weights = menu.items.find((item) => item.id === "cmd:weights");
+  if (!weights) throw new Error("Expected /weights in the Orchestrator slash menu");
+  await act(async () =>
+    menu?.onSelect(weights, { text: "/wei model against baseline", start: 4, end: 4 }),
+  );
+  expect(onOpenOrchestratorStatus).not.toHaveBeenCalled();
+  expect(onChangeDraftMessage).toHaveBeenCalledTimes(3);
+  await act(async () => menu?.onSelect(weights));
+  expect(onOpenOrchestratorStatus).toHaveBeenCalledWith("weights");
+  expect(onChangeDraftMessage).toHaveBeenLastCalledWith("");
   act(() => root.unmount());
 });
 
