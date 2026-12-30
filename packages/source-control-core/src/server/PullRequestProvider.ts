@@ -46,6 +46,7 @@ import {
   type SourceControlProviderKind,
   SourceControlProviderKind as SourceControlProviderKindSchema,
 } from "@t3tools/contracts/sourceControl";
+import type { MergeMessageFormat } from "./mergeMessage.ts";
 
 export class PullRequestProviderError extends Schema.TaggedError<PullRequestProviderError>()(
   "PullRequestProviderError",
@@ -681,7 +682,7 @@ export interface PullRequestProviderApi {
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       /** Hosts that can pin a merge to a head commit do; the caller has already checked it. */
       readonly expectedHeadSha?: string;
-      readonly rewriteMergeMessage?: (message: string) => string;
+      readonly rewriteMergeMessage?: (message: string, format: MergeMessageFormat) => string;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly squashSubject?: string;
       readonly squashBody?: string;

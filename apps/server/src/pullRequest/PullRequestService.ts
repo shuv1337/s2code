@@ -2908,7 +2908,8 @@ const make = Effect.gen(function* () {
                 ? serverSettings.getSettings.pipe(
                     Effect.map((settings) => {
                       if (settings.s2codeAttributionEnabled)
-                        return (message: string) => withProductAttribution(message, "commit");
+                        return (message: string, format: "commit-body" | "commit-message") =>
+                          withProductAttribution(message, format);
                       return resolveProjectSettings(settings, project.project.id).settings
                         .removeAgentCreditsOnMerge
                         ? project.api.mergeMessageRewrite

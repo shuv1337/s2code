@@ -289,6 +289,7 @@ import {
 import {
   buildRuntimeInstructions,
   S2CODE_ATTRIBUTION_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_RESET,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import { S2CODE_COMMIT_TRAILER, S2CODE_MARKDOWN_CREDIT } from "@t3tools/shared/productIdentity";
 import {
@@ -3117,6 +3118,12 @@ const subagentInstructions =
       },
     });
 
+const S2CODE_ATTRIBUTION_SETTINGS = {
+  commit: S2CODE_COMMIT_TRAILER,
+  pr: S2CODE_MARKDOWN_CREDIT,
+  sessionUrl: false,
+} as const;
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -3263,15 +3270,7 @@ export function makeClaudeQueryOptions(input: {
       : {
           ...effectiveQuerySettings,
           ...(requestThinkingSummaries ? { showThinkingSummaries: true } : {}),
-          ...(s2codeAttribution
-            ? {
-                attribution: {
-                  commit: S2CODE_COMMIT_TRAILER,
-                  pr: S2CODE_MARKDOWN_CREDIT,
-                  sessionUrl: false,
-                },
-              }
-            : {}),
+          ...(s2codeAttribution ? { attribution: S2CODE_ATTRIBUTION_SETTINGS } : {}),
         };
   const subagentAdditionalContext = [
     ...(s2codeAttribution ? [S2CODE_ATTRIBUTION_INSTRUCTIONS] : []),
@@ -3990,6 +3989,21 @@ function isSupportedClaudeImageMimeType(
   mimeType: string,
 ): mimeType is SupportedClaudeImageMimeType {
   return supportedClaudeImageMimeTypes.has(mimeType);
+}
+
+function withClaudeAttributionReset(message: SDKUserMessage, reset: boolean): SDKUserMessage {
+  if (!reset) return message;
+  const content = message.message.content;
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content: [
+        { type: "text" as const, text: S2CODE_ATTRIBUTION_RESET },
+        ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
+      ],
+    },
+  };
 }
 
 export function makeClaudeUserMessage(input: {
@@ -6772,6 +6786,8 @@ interface ClaudeLiveQueryContext {
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
+  readonly s2codeAttributionEnabled: boolean;
+  s2codeAttributionCleared: boolean;
   nativeThreadId: string;
   readonly settingsCwd: string | null;
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
@@ -17216,6 +17232,29 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
           );
 
+        const syncLiveS2codeAttribution = (live: ClaudeLiveQueryContext, enabled: boolean) =>
+          live.s2codeAttributionEnabled && live.s2codeAttributionCleared === enabled
+            ? live.query
+                .applyFlagSettings(
+                  enabled ? { attribution: S2CODE_ATTRIBUTION_SETTINGS } : { attribution: null },
+                )
+                .pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      live.s2codeAttributionCleared = !enabled;
+                    }),
+                  ),
+                  Effect.catchTags({
+                    ClaudeAgentSdkQueryRunnerError: (cause) =>
+                      Effect.logWarning("orchestration-v2.claude-live-attribution-failed", {
+                        nativeThreadId: live.nativeThreadId,
+                        enabled,
+                        cause,
+                      }),
+                  }),
+                )
+            : Effect.void;
+
         const openQuery = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           nativeThreadId: string,
@@ -17291,6 +17330,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // The wake is already in flight on the process's model; this applies to later wakes.
               yield* applySelectionBeforeWake(existing, continuationSelection);
             }
+            yield* syncLiveS2codeAttribution(
+              existing,
+              turnInput.runtimePolicy.s2codeAttributionEnabled === true,
+            );
             return existing;
           }
           // A changed folder list or a renewed token alone must not end background work, including a
@@ -17439,6 +17482,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               !hasClaudeQueryEnded(existing) &&
               !existing.query.lostStdioRoute?.()
             ) {
+              yield* syncLiveS2codeAttribution(
+                existing,
+                turnInput.runtimePolicy.s2codeAttributionEnabled === true,
+              );
               return existing;
             }
           }
@@ -17687,6 +17734,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             options: queryOptions,
             runtimePolicy: turnInput.runtimePolicy,
             queryPolicy,
+            s2codeAttributionEnabled: turnInput.runtimePolicy.s2codeAttributionEnabled === true,
+            s2codeAttributionCleared: false,
             nativeThreadId,
             settingsCwd: turnInput.runtimePolicy.cwd,
             launchArgSettings,
@@ -18089,7 +18138,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const appContext = turnInput.appContext ?? [];
             const delivered = deliveredAppContext.get(nativeThreadId);
             let appContextSent = false;
-            const userMessage =
+            const liveBeforeOpen = yield* Ref.get(queryContext);
+            const needsAttributionReset =
+              parseGoalCommand({ text: turnInput.message.text }) === null &&
+              liveBeforeOpen !== null &&
+              liveBeforeOpen.nativeThreadId === nativeThreadId &&
+              !hasClaudeQueryEnded(liveBeforeOpen) &&
+              liveBeforeOpen.s2codeAttributionEnabled &&
+              turnInput.runtimePolicy.s2codeAttributionEnabled !== true;
+            const baseUserMessage =
               promptUuid === null
                 ? null
                 : turnInput.resume
@@ -18132,6 +18189,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(Path.Path, path),
                     );
+            const userMessage =
+              baseUserMessage === null
+                ? null
+                : withClaudeAttributionReset(baseUserMessage, needsAttributionReset);
             const [querySession] = yield* Effect.all(
               [
                 openQuery(turnInput, nativeThreadId, queryPolicy),
@@ -18755,7 +18816,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 )
               ).promptEffort,
             );
-            const prompt = yield* makeClaudeUserMessageWithAttachments({
+            const basePrompt = yield* makeClaudeUserMessageWithAttachments({
               text: promptText,
               attachments: turnInput.message.attachments,
               // "now" can interrupt a reply or a tool that cannot move to the background.
@@ -18767,6 +18828,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(Path.Path, path),
+            );
+            const prompt = withClaudeAttributionReset(
+              basePrompt,
+              existing.s2codeAttributionEnabled &&
+                currentTurn.input.runtimePolicy.s2codeAttributionEnabled !== true &&
+                parseGoalCommand({ text: turnInput.message.text }) === null,
             );
             // Claude holds slash-prefixed prompts for a separate turn even at "next" priority.
             // A second slash in the first word identifies a path, so send it literally.

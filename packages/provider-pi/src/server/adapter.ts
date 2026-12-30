@@ -4401,8 +4401,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               turnInput.message.creationSource === "provider";
             if (!continuation) {
               yield* applySelection(turnInput.modelSelection);
-              yield* syncAttribution(turnInput.runtimePolicy.s2codeAttributionEnabled === true);
             }
+            yield* syncAttribution(turnInput.runtimePolicy.s2codeAttributionEnabled === true);
             yield* syncBackgroundCompaction(continuation);
             if (turnInput.appThread.title !== appliedSessionName) {
               yield* request({

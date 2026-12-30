@@ -1046,6 +1046,117 @@ describe("CodexAdapter session lifecycle & initialize", () => {
   );
 });
 
+describe("CodexAdapter s2code attribution", () => {
+  const attributionStart = (
+    controller: {
+      requests: () => ReadonlyArray<{ readonly method: string; readonly params: unknown }>;
+    },
+    index: number,
+  ) => {
+    const starts = controller.requests().filter((request) => request.method === "turn/start");
+    return starts.at(index)?.params as
+      | { readonly additionalContext?: Record<string, { readonly value?: string }> }
+      | undefined;
+  };
+
+  it.effect("persists attribution across reopen and delivers the reset once", () =>
+    Effect.gen(function* () {
+      const first = yield* openCodexHarness({ scenario: "attribution-reopen" });
+      yield* first.thread.turn("Commit this", {
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      const persisted = first.thread.currentProviderThread();
+      assert.isTrue(persisted.nativeMetadata?.s2codeAttributionEnabled);
+      assert.equal(
+        attributionStart(first.controller, -1)?.additionalContext?.t3_code_attribution?.value,
+        S2CODE_ATTRIBUTION_INSTRUCTIONS,
+      );
+
+      const reopened = yield* openCodexHarness({
+        scenario: "attribution-reopen",
+        ensureThread: false,
+      });
+      const resumed = yield* reopened.harness.session.resumeThread({
+        providerThread: persisted,
+        threadId: first.thread.threadId,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      yield* reopened.harness.session.startTurn({
+        appThread: first.thread.appThread,
+        threadId: first.thread.threadId,
+        runId: RunId.make("run-attribution-reopen"),
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: RunAttemptId.make("attempt-attribution-reopen"),
+        rootNodeId: NodeId.make("node-attribution-reopen"),
+        providerThread: resumed,
+        message: AdapterHarness.turnMessage("Turn it off", {
+          messageId: MessageId.make("message-attribution-reopen"),
+        }),
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+          s2codeAttributionEnabled: false,
+        }),
+      });
+      yield* reopened.harness.awaitEventOf("turn.terminal");
+      assert.equal(
+        attributionStart(reopened.controller, -1)?.additionalContext?.t3_code_attribution?.value,
+        S2CODE_ATTRIBUTION_RESET,
+      );
+      const settled = reopened.harness.eventsOf("provider_thread.updated").at(-1)?.providerThread;
+      assert.isNotTrue(settled?.nativeMetadata?.s2codeAttributionEnabled);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps the pending reset when the OFF transition fails to start", () =>
+    Effect.gen(function* () {
+      let failNextStart = false;
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "attribution-failed-transition",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) => {
+            if (method === "turn/start" && failNextStart) {
+              failNextStart = false;
+              return Effect.fail(codexRpcError(method, -32603, "Start failed"));
+            }
+            return fallback();
+          },
+        },
+      });
+      yield* thread.turn("Commit this", { runtimePolicy: { s2codeAttributionEnabled: true } });
+      assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+
+      failNextStart = true;
+      const failed = yield* thread
+        .startTurn("Turn it off", { runtimePolicy: { s2codeAttributionEnabled: false } })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(failed));
+      assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+
+      yield* thread.turn("Turn it off", { runtimePolicy: { s2codeAttributionEnabled: false } });
+      const offStarts = controller
+        .requests()
+        .filter((request) => request.method === "turn/start")
+        .slice(1);
+      assert.lengthOf(offStarts, 2);
+      for (const start of offStarts) {
+        const params = start.params as {
+          readonly additionalContext?: Record<string, { readonly value?: string }>;
+        };
+        assert.equal(
+          params.additionalContext?.t3_code_attribution?.value,
+          S2CODE_ATTRIBUTION_RESET,
+        );
+      }
+      assert.isNotTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+});
+
 describe("CodexAdapter model, approvals, MCP & steering", () => {
   // regression: #53556 a resume that moves a thread to another model sends no thread/settings/updated
   it.effect("records the model Codex resumed the thread on over an older settings update", () =>

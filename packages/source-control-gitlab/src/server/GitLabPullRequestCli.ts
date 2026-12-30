@@ -1,3 +1,4 @@
+import type { MergeMessageFormat } from "@t3tools/source-control-core/server/mergeMessage";
 import { isCommitSha } from "@t3tools/source-control-core/server/pullRequestUtils";
 import {
   diffFileSection,
@@ -638,7 +639,7 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly action: PullRequestAction;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly mergeTrainsEnabled?: boolean;
-      readonly rewriteMergeMessage?: (message: string) => string;
+      readonly rewriteMergeMessage?: (message: string, format: MergeMessageFormat) => string;
       /** The head the caller reviewed; a merge refuses any other. */
       readonly expectedHeadSha?: string;
     }) => Effect.Effect<ProviderChangeRequestSummary | void, GitLabPullRequestCliError>;
@@ -3093,7 +3094,7 @@ export const make = Effect.gen(function* () {
             });
             // glab drops an empty message, which would bring the credits back.
             const clean = (message: string) => {
-              const cleaned = rewrite(message);
+              const cleaned = rewrite(message, "commit-message");
               return cleaned.trim() === "" ? (messages.title ?? message) : cleaned;
             };
             const merge = messages.merge === null ? null : clean(messages.merge);

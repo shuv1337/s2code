@@ -89,7 +89,7 @@ describe("withProductAttribution", () => {
       line.replace("s2code", (name) => name.toUpperCase()),
     );
     const message = ["Details", "", ...prior].join("\n");
-    expect(withProductAttribution(message, "commit")).toBe("Details\n\n" + trailer);
+    expect(withProductAttribution(message, "commit-body")).toBe("Details\n\n" + trailer);
     expect(withProductAttribution(message, "markdown")).toBe("Details\n\n" + credit);
   });
 
@@ -103,9 +103,32 @@ describe("withProductAttribution", () => {
       S2CODE_COMMIT_TRAILER,
     ].join("\r\n");
     const expected = ["Details", "", human, S2CODE_COMMIT_TRAILER].join("\r\n");
-    expect(withProductAttribution(body, "commit")).toBe(expected);
-    expect(withProductAttribution(expected, "commit")).toBe(expected);
-    expect(withProductAttribution("", "commit")).toBe(S2CODE_COMMIT_TRAILER);
+    expect(withProductAttribution(body, "commit-body")).toBe(expected);
+    expect(withProductAttribution(expected, "commit-body")).toBe(expected);
+    expect(withProductAttribution("", "commit-body")).toBe(S2CODE_COMMIT_TRAILER);
+  });
+
+  it("joins a body trailer but leaves a commit-message subject out of the trailer block", () => {
+    expect(withProductAttribution("Fixes: #21", "commit-body")).toBe(
+      "Fixes: #21\n" + S2CODE_COMMIT_TRAILER,
+    );
+    expect(withProductAttribution("t3-code: fix crash", "commit-message")).toBe(
+      "t3-code: fix crash\n\n" + S2CODE_COMMIT_TRAILER,
+    );
+    expect(withProductAttribution("fix: handle empty files", "commit-message")).toBe(
+      "fix: handle empty files\n\n" + S2CODE_COMMIT_TRAILER,
+    );
+  });
+
+  it("keeps a cherry-pick trailer inside a mixed co-author trailer block", () => {
+    const human = "Co-authored-by: Alex <alex@example.com>";
+    const cherryPick = "(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)";
+    for (const [format, message] of [
+      ["commit-body", `Details\n\n${human}\n${cherryPick}`],
+      ["commit-message", `fix: crash\n\n${human}\n${cherryPick}`],
+    ] as const) {
+      expect(withProductAttribution(message, format)).toBe(`${message}\n${S2CODE_COMMIT_TRAILER}`);
+    }
   });
 
   it("replaces writer and producer signatures, leaving technical fields, human credits and examples intact", () => {
@@ -160,7 +183,7 @@ describe("withProductAttribution", () => {
     const rewritten = withProductAttribution(message, "markdown");
     expect(rewritten).toBe(content + "\n\n" + S2CODE_MARKDOWN_CREDIT);
     expect(withProductAttribution(rewritten, "markdown")).toBe(rewritten);
-    expect(withProductAttribution(rewritten, "commit")).toBe(
+    expect(withProductAttribution(rewritten, "commit-body")).toBe(
       content + "\n\n" + S2CODE_COMMIT_TRAILER,
     );
     expect(withProductAttribution("", "markdown")).toBe(S2CODE_MARKDOWN_CREDIT);

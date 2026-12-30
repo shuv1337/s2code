@@ -37,11 +37,14 @@ function isAgentAuthor(text: string): boolean {
   );
 }
 
+export type ProductAttributionFormat = "commit-body" | "commit-message" | "markdown";
+export type MergeMessageFormat = Exclude<ProductAttributionFormat, "markdown">;
+
 export function removeAgentCredits(message: string): string {
   return rewriteCredits(message);
 }
 
-export function withProductAttribution(message: string, format: "commit" | "markdown"): string {
+export function withProductAttribution(message: string, format: ProductAttributionFormat): string {
   return rewriteCredits(message, format);
 }
 
@@ -87,20 +90,26 @@ function isProducerCredit(footer: string): boolean {
     );
 }
 
-function endsWithTrailers(lines: readonly string[]): boolean {
+const CHERRY_PICK_TRAILER = /^\(cherry picked from commit [0-9a-f]{7,64}\)$/i;
+
+const isTrailerLine = (line: string): boolean =>
+  /^[\w-]+:[ \t]+\S/.test(line) || CHERRY_PICK_TRAILER.test(line);
+
+const isCommitFormat = (format: string | undefined): format is MergeMessageFormat =>
+  format === "commit-body" || format === "commit-message";
+
+function endsWithTrailers(lines: readonly string[], format: MergeMessageFormat): boolean {
   const start = lines.findLastIndex((line) => line.trim() === "") + 1;
-  const block = lines.slice(start);
-  // A single conventional commit subject (e.g. "fix: handle empty files") is not a trailer.
-  if (start === 0 && block.length === 1 && !/^[\w]+-/.test(block[0]!)) return false;
+  // A complete commit message starts with its subject, which is never a trailer.
+  const first = format === "commit-message" ? Math.max(start, 1) : start;
+  const block = lines.slice(first);
   return (
     block.length > 0 &&
-    block.every(
-      (line, index) => /^[\w-]+:[ \t]+\S/.test(line) || (index > 0 && /^[ \t]/.test(line)),
-    )
+    block.every((line, index) => isTrailerLine(line) || (index > 0 && /^[ \t]/.test(line)))
   );
 }
 
-function rewriteCredits(message: string, format?: "commit" | "markdown"): string {
+function rewriteCredits(message: string, format?: ProductAttributionFormat): string {
   let fence: string | undefined;
   let removed = false;
   let pairedHarnessLine = -1;
@@ -167,7 +176,7 @@ function rewriteCredits(message: string, format?: "commit" | "markdown"): string
     const line = source[i]!;
     if (possibleFooters.has(i)) source[i] = "";
     else if (/^(?:-{3,}|\*{3,}|_{3,})?$/.test(line.trim())) continue;
-    else if (format !== "commit" || !/^[\w-]+:[ \t]+\S/.test(line)) break;
+    else if (!isCommitFormat(format) || !isTrailerLine(line)) break;
   }
   const lines = source.filter(Boolean);
   while (lines.length > 1 && /^[ \t]*\r?\n?$/.test(lines.at(-1)!)) {
@@ -175,11 +184,11 @@ function rewriteCredits(message: string, format?: "commit" | "markdown"): string
   }
   const body = lines.join("").replace(/\r?\n$/, "");
   if (!format) return body;
-  const credit = format === "commit" ? S2CODE_COMMIT_TRAILER : S2CODE_MARKDOWN_CREDIT;
+  const credit = isCommitFormat(format) ? S2CODE_COMMIT_TRAILER : S2CODE_MARKDOWN_CREDIT;
   if (!body.trim()) return credit;
   const newline = message.includes("\r\n") ? "\r\n" : "\n";
   // Git recognizes human sign-offs and co-authors only in the final trailer block.
-  const joinsTrailers = format === "commit" && !fence && endsWithTrailers(lines);
+  const joinsTrailers = isCommitFormat(format) && !fence && endsWithTrailers(lines, format);
   return (
     body + (fence ? newline + fence : "") + (joinsTrailers ? newline : newline + newline) + credit
   );

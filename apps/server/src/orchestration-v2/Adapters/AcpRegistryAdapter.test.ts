@@ -1490,6 +1490,90 @@ describe("AcpRegistryAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("keeps the attribution reset across a failed OFF turn and retries it", () =>
+    Effect.gen(function* () {
+      const prompts: Array<string> = [];
+      let promptCalls = 0;
+      const reg = yield* openRegistryHarness({
+        settings: "fixture-agent",
+        runtime: {
+          initializeResult: defaultAcpInitializeResult(),
+          onPrompt: Effect.fn("attributionFailed.onPrompt")(function* (payload, _options, ctrl) {
+            promptCalls += 1;
+            prompts.push(JSON.stringify(payload.prompt));
+            if (promptCalls === 2) return { stopReason: "error" as const };
+            yield* emit(ctrl, u.chunk("ok"));
+            return END_TURN;
+          }),
+        },
+      });
+      yield* reg.thread.turn("one", {
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      const failed = yield* reg.thread.turn("two", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      assert.equal(failed.terminal.status, "failed");
+      assert.include(prompts[1], "turned off s2code attribution");
+      const afterFailure = reg.thread.currentProviderThread().nativeMetadata?.deliveredInstructions;
+      assert.isTrue(afterFailure?.s2codeAttributionEnabled);
+
+      yield* reg.thread.turn("three", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      assert.include(prompts[2], "turned off s2code attribution");
+      const afterReset = reg.thread.currentProviderThread().nativeMetadata?.deliveredInstructions;
+      assert.isNotTrue(afterReset?.s2codeAttributionEnabled);
+      yield* reg.thread.turn("four", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      assert.notInclude(prompts[3], "turned off s2code attribution");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps the attribution reset across a runtime restart after stop", () =>
+    Effect.gen(function* () {
+      const secondPrompt = yield* Deferred.make<void>();
+      const prompts: Array<string> = [];
+      let promptCalls = 0;
+      const reg = yield* openRegistryHarness({
+        settings: "fixture-agent",
+        runtime: {
+          initializeResult: CLAUDE_V2_INIT,
+          onPrompt: Effect.fn("attributionRestart.onPrompt")(function* (payload, _options, ctrl) {
+            const call = ++promptCalls;
+            prompts.push(JSON.stringify(payload.prompt));
+            if (call === 2) {
+              yield* Deferred.succeed(secondPrompt, undefined);
+              return yield* Effect.never;
+            }
+            yield* emit(ctrl, ...claudeAccept(call), u.chunk("ok"), u.idle());
+            return END_TURN;
+          }),
+        },
+      });
+      yield* reg.thread.turn("one", {
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      const second = yield* reg.thread.startTurn("two", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      const running = yield* second.awaitStarted();
+      yield* Deferred.await(secondPrompt);
+      yield* second.interrupt({ providerTurnId: running.id, requestRuntimeRestart: true });
+      assert.equal((yield* second.awaitTerminal()).status, "interrupted");
+      assert.include(prompts[1], "turned off s2code attribution");
+
+      yield* reg.thread.turn("three", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      assert.isAbove(reg.spawnCount(), 1);
+      assert.include(prompts[2], "turned off s2code attribution");
+      const stored = reg.thread.currentProviderThread().nativeMetadata?.deliveredInstructions;
+      assert.isNotTrue(stored?.s2codeAttributionEnabled);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("a late Copilot reply cannot replace a newer turn's delivered instructions", () =>
     Effect.gen(function* () {
       const replies = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];

@@ -1508,6 +1508,8 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   ),
   /** MCP app notes already in the Claude session's history: note key to a digest of its text. */
   claudeDeliveredAppContext: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  /** Whether this native conversation was told to credit s2code and still needs a reset. */
+  s2codeAttributionEnabled: Schema.optional(Schema.Boolean),
   /** Digests of the T3 instructions already in this native conversation's history. */
   deliveredInstructions: Schema.optional(
     Schema.Struct({

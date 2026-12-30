@@ -191,6 +191,65 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
+  it.effect("persists attribution across reopen and clears it after a completed OFF turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { thread } = yield* openMuse(fake);
+      const first = yield* thread.startTurn("Prepare the PR", {
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      const firstCall = yield* fake.takeCall("turn/start");
+      yield* fake.emit("turn/completed", { turnId: firstCall.commandId, terminal: "completed" });
+      yield* first.awaitTerminal();
+      const persisted = thread.currentProviderThread();
+      assert.isTrue(persisted.nativeMetadata?.s2codeAttributionEnabled);
+
+      const reopened = yield* makeMuse();
+      const second = yield* openMuse(reopened, { existingProviderThread: persisted });
+      const off = yield* second.thread.startTurn("Prepare the PR without credit", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      const offCall = yield* reopened.takeCall("turn/start");
+      assert.include(JSON.stringify(offCall.params.input), "turned off s2code attribution");
+      yield* reopened.emit("turn/completed", { turnId: offCall.commandId, terminal: "completed" });
+      yield* off.awaitTerminal();
+      assert.isNotTrue(
+        second.thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled,
+      );
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  it.effect("keeps the pending attribution reset when an OFF turn fails", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { thread } = yield* openMuse(fake);
+      const first = yield* thread.startTurn("Prepare the PR", {
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      const firstCall = yield* fake.takeCall("turn/start");
+      yield* fake.emit("turn/completed", { turnId: firstCall.commandId, terminal: "completed" });
+      yield* first.awaitTerminal();
+
+      const failed = yield* thread.startTurn("Turn attribution off", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      const failedCall = yield* fake.takeCall("turn/start");
+      assert.include(JSON.stringify(failedCall.params.input), "turned off s2code attribution");
+      yield* fake.emit("turn/completed", { turnId: failedCall.commandId, terminal: "failed" });
+      yield* failed.awaitTerminal();
+      assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+
+      const retry = yield* thread.startTurn("Turn attribution off again", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      const retryCall = yield* fake.takeCall("turn/start");
+      assert.include(JSON.stringify(retryCall.params.input), "turned off s2code attribution");
+      yield* fake.emit("turn/completed", { turnId: retryCall.commandId, terminal: "completed" });
+      yield* retry.awaitTerminal();
+      assert.isNotTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect("selects the runtime mode's permission profile on native start and resume", () =>
     Effect.gen(function* () {
       for (const [runtimeMode, profile, approvalMode] of [

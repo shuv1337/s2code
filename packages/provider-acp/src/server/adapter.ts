@@ -1473,7 +1473,8 @@ interface AcpInstructionDelivery {
 interface AcpDeliveredInstructions {
   readonly instructions?: AcpInstructionDelivery;
   readonly runtimeInstructions?: AcpInstructionDelivery & {
-    readonly s2codeAttributionEnabled?: true;
+    s2codeAttributionEnabled?: true;
+    pendingAttributionReset?: true;
   };
 }
 
@@ -3524,22 +3525,30 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const recorded = providerThread.nativeMetadata?.deliveredInstructions;
           if (recorded?.nativeThreadId !== sessionId) return;
           const { instructions, runtimeInstructions } = recorded;
+          const restoredRuntimeInstructions =
+            runtimeInstructions !== undefined
+              ? {
+                  digest: runtimeInstructions,
+                  landed: true,
+                  ...(recorded.s2codeAttributionEnabled
+                    ? { s2codeAttributionEnabled: true as const }
+                    : {}),
+                }
+              : recorded.s2codeAttributionEnabled === true
+                ? {
+                    digest: "",
+                    landed: true,
+                    s2codeAttributionEnabled: true as const,
+                  }
+                : undefined;
           yield* Ref.update(deliveredInstructions, (current) =>
             new Map(current).set(sessionId, {
               ...(instructions === undefined
                 ? {}
                 : { instructions: { digest: instructions, landed: true } }),
-              ...(runtimeInstructions === undefined
+              ...(restoredRuntimeInstructions === undefined
                 ? {}
-                : {
-                    runtimeInstructions: {
-                      digest: runtimeInstructions,
-                      landed: true,
-                      ...(recorded.s2codeAttributionEnabled
-                        ? { s2codeAttributionEnabled: true as const }
-                        : {}),
-                    },
-                  }),
+                : { runtimeInstructions: restoredRuntimeInstructions }),
             }),
           );
         });
@@ -3588,7 +3597,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         /** A newer prompt's claim replaced this one's in the record, so a late reply changes nothing. */
         const confirmInstructions = (sent: AcpDeliveredInstructions | undefined) => {
           if (sent?.instructions !== undefined) sent.instructions.landed = true;
-          if (sent?.runtimeInstructions !== undefined) sent.runtimeInstructions.landed = true;
+          if (sent?.runtimeInstructions !== undefined) {
+            sent.runtimeInstructions.landed = true;
+            if (sent.runtimeInstructions.pendingAttributionReset === true) {
+              delete sent.runtimeInstructions.pendingAttributionReset;
+              delete sent.runtimeInstructions.s2codeAttributionEnabled;
+            }
+          }
         };
         const rejectOpeningInstructions = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           const sent = context.openingInstructions;
@@ -3653,29 +3668,60 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const landed = instructions?.landed === true || runtimeInstructions?.landed === true;
           const { deliveredInstructions: recorded, ...nativeMetadata } =
             providerThread.nativeMetadata ?? {};
-          if (!landed && recorded === undefined) return providerThread;
+          const recordedAttribution = recorded?.s2codeAttributionEnabled === true;
+          const liveAttribution =
+            runtimeInstructions?.s2codeAttributionEnabled === true ||
+            runtimeInstructions?.pendingAttributionReset === true;
+          if (!landed) {
+            if (lost) {
+              if (!recordedAttribution) {
+                if (recorded === undefined) return providerThread;
+                return { ...providerThread, nativeMetadata };
+              }
+              return {
+                ...providerThread,
+                nativeMetadata: {
+                  ...nativeMetadata,
+                  deliveredInstructions: {
+                    nativeThreadId: sessionId,
+                    s2codeAttributionEnabled: true,
+                  },
+                },
+              };
+            }
+            if (recorded !== undefined) return providerThread;
+            if (!liveAttribution) return providerThread;
+            return {
+              ...providerThread,
+              nativeMetadata: {
+                ...nativeMetadata,
+                deliveredInstructions: {
+                  nativeThreadId: sessionId,
+                  s2codeAttributionEnabled: true,
+                },
+              },
+            };
+          }
+          const runtimeLanded = runtimeInstructions?.landed === true;
+          const keepAttribution =
+            runtimeLanded && runtimeInstructions !== undefined
+              ? runtimeInstructions.s2codeAttributionEnabled === true &&
+                runtimeInstructions.pendingAttributionReset !== true
+              : recordedAttribution;
           return {
             ...providerThread,
             nativeMetadata: {
               ...nativeMetadata,
-              ...(landed
-                ? {
-                    deliveredInstructions: {
-                      nativeThreadId: sessionId,
-                      ...(instructions?.landed === true
-                        ? { instructions: instructions.digest }
-                        : {}),
-                      ...(runtimeInstructions?.landed === true
-                        ? {
-                            runtimeInstructions: runtimeInstructions.digest,
-                            ...(runtimeInstructions.s2codeAttributionEnabled
-                              ? { s2codeAttributionEnabled: true }
-                              : {}),
-                          }
-                        : {}),
-                    },
-                  }
-                : {}),
+              deliveredInstructions: {
+                nativeThreadId: sessionId,
+                ...(instructions?.landed === true ? { instructions: instructions.digest } : {}),
+                ...(runtimeLanded && runtimeInstructions !== undefined
+                  ? {
+                      runtimeInstructions: runtimeInstructions.digest,
+                    }
+                  : {}),
+                ...(keepAttribution ? { s2codeAttributionEnabled: true } : {}),
+              },
             },
           };
         };
@@ -13682,6 +13728,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
           });
           const runtimeInstructionsDigest = runtimeInstructionDigest(runtimeInstructions);
+          const wasAttributed =
+            delivered?.runtimeInstructions?.s2codeAttributionEnabled === true ||
+            delivered?.runtimeInstructions?.pendingAttributionReset === true;
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =
             !isNativeSlashCommand &&
@@ -13709,12 +13758,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (sendRuntimeInstructions) {
             prompt.push({
               type: "text",
-              text: runtimeInstructionsForHistory(
-                runtimeInstructions,
-                delivered?.runtimeInstructions?.s2codeAttributionEnabled === true,
-              ),
+              text: runtimeInstructionsForHistory(runtimeInstructions, wasAttributed),
             });
           }
+          const resetsAttribution =
+            !turnInput.runtimePolicy.s2codeAttributionEnabled && wasAttributed;
           const sentInstructions: AcpDeliveredInstructions = {
             ...(text === messageText
               ? {}
@@ -13724,9 +13772,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   runtimeInstructions: {
                     digest: runtimeInstructionsDigest,
                     landed: false,
-                    ...(turnInput.runtimePolicy.s2codeAttributionEnabled
-                      ? { s2codeAttributionEnabled: true }
+                    ...(turnInput.runtimePolicy.s2codeAttributionEnabled || resetsAttribution
+                      ? { s2codeAttributionEnabled: true as const }
                       : {}),
+                    ...(resetsAttribution ? { pendingAttributionReset: true as const } : {}),
                   },
                 }
               : {}),
@@ -13760,6 +13809,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* Ref.set(activeInteractionMode, null);
           // A failed prompt may have been dropped, so the fresh runtime sends T3's notes again.
           yield* Ref.set(deliveredInstructions, new Map());
+          restoredInstructionSessions.clear();
           yield* Ref.set(deliveredAppContext, new Map());
           yield* Ref.set(compactionMarkers, new Map());
           yield* Ref.set(completedCompactionIds, new Set());

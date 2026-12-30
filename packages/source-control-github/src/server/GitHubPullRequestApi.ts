@@ -4,6 +4,7 @@ import {
   diffFileSection,
   truncateLongDiffLines,
 } from "@t3tools/source-control-core/server/diffFileRevisions";
+import type { MergeMessageFormat } from "@t3tools/source-control-core/server/mergeMessage";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import { runGitHubStackAction, type GitHubStackActionError } from "./githubStackActions.ts";
 import {
@@ -1024,7 +1025,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly stackNumber?: number;
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       readonly expectedHeadSha?: string;
-      readonly rewriteMergeMessage?: (message: string) => string;
+      readonly rewriteMergeMessage?: (message: string, format: MergeMessageFormat) => string;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly squashSubject?: string;
       readonly squashBody?: string;
@@ -4335,7 +4336,7 @@ export const make = Effect.gen(function* () {
         let body = input.squashBody;
         let expectedHead: string | undefined;
         if (body !== undefined && input.rewriteMergeMessage !== undefined) {
-          body = input.rewriteMergeMessage(body);
+          body = input.rewriteMergeMessage(body, "commit-body");
         } else if (
           !state.isMergeQueueEnabled &&
           input.rewriteMergeMessage !== undefined &&
@@ -4358,7 +4359,7 @@ export const make = Effect.gen(function* () {
           );
           // GitHub's merge queue chooses its own message and ignores custom text.
           if (!("isMergeQueueEnabled" in message) || !message.isMergeQueueEnabled) {
-            const cleaned = input.rewriteMergeMessage(message.viewerMergeBodyText);
+            const cleaned = input.rewriteMergeMessage(message.viewerMergeBodyText, "commit-body");
             if (cleaned !== message.viewerMergeBodyText) {
               body = cleaned;
               expectedHead = message.headRefOid;

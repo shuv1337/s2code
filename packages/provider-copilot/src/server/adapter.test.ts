@@ -5,7 +5,10 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import { S2CODE_ATTRIBUTION_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_RESET,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
@@ -177,6 +180,44 @@ describe("CopilotAdapter", () => {
             copilot.session.options.systemMessage?.content ?? "",
             "The user chose s2code attribution",
           );
+        }),
+      ),
+    );
+
+    it.effect("sends the attribution reset when background work defers a reload", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sent: Array<string> = [];
+          let sends = 0;
+          const { copilot, harness, thread } = yield* open({
+            onSend: (session, message) => {
+              sent.push(message.prompt);
+              if (++sends === 1) {
+                launchBackgroundAgent(session, message);
+                session.say("Launched");
+                session.idle();
+              } else {
+                session.reply(message, "Done");
+              }
+            },
+          });
+          yield* thread.turn("Launch an agent", {
+            runtimePolicy: { s2codeAttributionEnabled: true },
+          });
+          assert.equal(copilot.sessions.length, 1);
+          assert.equal(copilot.session.options.git?.coauthorEnabled, false);
+          assert.include(
+            copilot.session.options.systemMessage?.content ?? "",
+            S2CODE_ATTRIBUTION_INSTRUCTIONS,
+          );
+          assert.isTrue(yield* harness.session.hasPendingBackgroundWork ?? Effect.succeed(false));
+
+          yield* thread.turn("Commit without the credit", {
+            runtimePolicy: { s2codeAttributionEnabled: false },
+          });
+          assert.equal(copilot.sessions.length, 1);
+          assert.include(sent.at(-1)!, S2CODE_ATTRIBUTION_RESET);
+          assert.include(copilot.session.calls, "setGitCoauthorEnabled:true");
         }),
       ),
     );

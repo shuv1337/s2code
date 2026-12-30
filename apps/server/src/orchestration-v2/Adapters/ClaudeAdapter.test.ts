@@ -61,7 +61,10 @@ import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { S2CODE_ATTRIBUTION_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_RESET,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { S2CODE_COMMIT_TRAILER, S2CODE_MARKDOWN_CREDIT } from "@t3tools/shared/productIdentity";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import {
@@ -5609,6 +5612,33 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         assert.strictEqual(h.claude.latestOptions(), originalOpts);
         assert.isTrue(yield* h.hasPendingBackgroundWork);
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("injects the attribution reset into a kept process with background work", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Request 1", {
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      const originalOpts = h.claude.latestOptions();
+      const originalPrompt = originalOpts?.systemPrompt as { readonly append?: string };
+      assert.include(originalPrompt.append ?? "", S2CODE_ATTRIBUTION_INSTRUCTIONS);
+      yield* h.claude.emitAndWait(wakeTaskStarted);
+      yield* h.finishTurn();
+      assert.isTrue(yield* h.hasPendingBackgroundWork);
+
+      yield* h.startTurn("Commit without the credit", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      yield* h.finishTurn("Done.");
+      assert.equal(h.claude.processCount(), 1);
+      assert.strictEqual(h.claude.latestOptions(), originalOpts);
+      assert.include(
+        JSON.stringify(h.claude.offers().at(-1)?.message.content),
+        S2CODE_ATTRIBUTION_RESET,
+      );
+      assert.deepEqual(h.claude.flagSettingsWrites(), [{ attribution: null }]);
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   // regression: #40477 a changed repository list must not fail as a model/setting change

@@ -3283,6 +3283,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const turnTerminalizationPermit = yield* Semaphore.make(1);
         const goalsByNativeThread = new Map<string, OrchestrationV2ProviderGoal | null>();
         const rootProviderThreads = new Map<string, OrchestrationV2ProviderThread>();
+        const s2codeAttributionByThread = new Map<string, boolean>();
         yield* Scope.addFinalizer(
           scope,
           Effect.sync(() => {
@@ -3563,13 +3564,74 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           });
         });
 
+        const withS2codeAttributionMetadata = (
+          providerThread: OrchestrationV2ProviderThread,
+          enabled: boolean | undefined,
+        ): OrchestrationV2ProviderThread => {
+          if (enabled === undefined) return providerThread;
+          if (enabled) {
+            if (providerThread.nativeMetadata?.s2codeAttributionEnabled === true) {
+              return providerThread;
+            }
+            return {
+              ...providerThread,
+              nativeMetadata: {
+                ...providerThread.nativeMetadata,
+                s2codeAttributionEnabled: true,
+              },
+            };
+          }
+          if (
+            providerThread.nativeMetadata == null ||
+            !("s2codeAttributionEnabled" in providerThread.nativeMetadata)
+          ) {
+            return providerThread;
+          }
+          const { s2codeAttributionEnabled: _previous, ...metadata } =
+            providerThread.nativeMetadata;
+          return {
+            ...providerThread,
+            nativeMetadata: Object.keys(metadata).length === 0 ? null : metadata,
+          };
+        };
+
         const rememberRootProviderThread = Effect.fnUntraced(function* (
           providerThread: OrchestrationV2ProviderThread,
         ) {
           const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
           if (nativeThreadId == null) return;
-          rootProviderThreads.set(nativeThreadId, providerThread);
+          rootProviderThreads.set(
+            nativeThreadId,
+            withS2codeAttributionMetadata(
+              providerThread,
+              s2codeAttributionByThread.get(nativeThreadId),
+            ),
+          );
           yield* emitGoalUpdate(nativeThreadId);
+        });
+
+        const setS2codeAttributionEnabled = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          fallbackThread: OrchestrationV2ProviderThread,
+          enabled: boolean,
+        ) {
+          const base = rootProviderThreads.get(nativeThreadId) ?? fallbackThread;
+          const current =
+            s2codeAttributionByThread.get(nativeThreadId) ??
+            base.nativeMetadata?.s2codeAttributionEnabled === true;
+          s2codeAttributionByThread.set(nativeThreadId, enabled);
+          const normalized = withS2codeAttributionMetadata(base, enabled);
+          if (current === enabled && normalized === base) return;
+          const updated: OrchestrationV2ProviderThread = {
+            ...normalized,
+            updatedAt: yield* DateTime.now,
+          };
+          rootProviderThreads.set(nativeThreadId, updated);
+          yield* emitProviderEvent({
+            type: "provider_thread.updated",
+            driver: CODEX_PROVIDER,
+            providerThread: updated,
+          });
         });
 
         const reportMcpStartup = Effect.fn("CodexAdapter.reportMcpStartup")(function* (
@@ -9757,9 +9819,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }).pipe(withAppServerDeadline("thread/resume"));
             }
             const previous = (yield* Ref.get(additionalContextByThread)).get(threadId);
+            const rootThread = rootProviderThreads.get(threadId) ?? turnInput.providerThread;
+            if (!s2codeAttributionByThread.has(threadId)) {
+              s2codeAttributionByThread.set(
+                threadId,
+                rootThread.nativeMetadata?.s2codeAttributionEnabled === true ||
+                  turnInput.providerThread.nativeMetadata?.s2codeAttributionEnabled === true,
+              );
+            }
+            const wasAttributed =
+              previous?.t3_code_attribution?.value === S2CODE_ATTRIBUTION_INSTRUCTIONS ||
+              s2codeAttributionByThread.get(threadId) === true;
             const turnStartParams = yield* buildCodexTurnStartParams({
-              wasAttributed:
-                previous?.t3_code_attribution?.value === S2CODE_ATTRIBUTION_INSTRUCTIONS,
+              wasAttributed,
               cyberAccess: codexCyberAccess(models, modelSelection.model),
               models,
               nativeThreadId: threadId,
@@ -9879,6 +9951,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ? request
                   : Effect.raceFirst(request, Deferred.await(continuation.unloaded)),
               );
+            yield* setS2codeAttributionEnabled(
+              threadId,
+              turnInput.providerThread,
+              turnInput.runtimePolicy.s2codeAttributionEnabled === true,
+            );
             const previousTurn =
               previousTurns.get(started.turn.id) ??
               (yield* Ref.get(activeTurns)).get(started.turn.id);
@@ -10106,7 +10183,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             yield* rejectIfRetired;
             if (command.type === "set") yield* validateCodexGoalObjective(command.objective);
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
-            rootProviderThreads.set(threadId, turnInput.providerThread);
+            rootProviderThreads.set(
+              threadId,
+              withS2codeAttributionMetadata(
+                turnInput.providerThread,
+                s2codeAttributionByThread.get(threadId),
+              ),
+            );
             const readGoal = client
               .request("thread/goal/get", { threadId })
               .pipe(

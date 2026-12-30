@@ -229,6 +229,15 @@ function makeProviderThread(input: {
   };
 }
 
+function withS2codeAttributionMetadata(
+  metadata: OrchestrationV2ProviderThread["nativeMetadata"] | undefined,
+  enabled: boolean,
+): OrchestrationV2ProviderThread["nativeMetadata"] {
+  const { s2codeAttributionEnabled: _previous, ...rest } = metadata ?? {};
+  if (enabled) return { ...rest, s2codeAttributionEnabled: true };
+  return Object.keys(rest).length === 0 ? null : rest;
+}
+
 function nativeThreadId(providerThread: OrchestrationV2ProviderThread): string {
   const id = providerThread.nativeThreadRef?.nativeId;
   if (id === null || id === undefined) {
@@ -2907,12 +2916,23 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             }),
           });
           const threadDisposition = input.threadDisposition ?? "reusable";
+          const providerThread = input.context.input.providerThread;
+          const updatesAttribution =
+            input.status === "completed" &&
+            !input.context.compacted &&
+            input.context.runtimeInstructions !== undefined;
+          const nativeMetadata = updatesAttribution
+            ? withS2codeAttributionMetadata(
+                providerThread.nativeMetadata,
+                input.context.input.runtimePolicy.s2codeAttributionEnabled === true,
+              )
+            : providerThread.nativeMetadata;
           yield* emitProviderThread({
-            ...input.context.input.providerThread,
+            ...providerThread,
+            ...(nativeMetadata === providerThread.nativeMetadata ? {} : { nativeMetadata }),
             providerSessionId: session.id,
             status: threadDisposition === "broken" ? "error" : "active",
-            firstRunOrdinal:
-              input.context.input.providerThread.firstRunOrdinal ?? input.context.input.runOrdinal,
+            firstRunOrdinal: providerThread.firstRunOrdinal ?? input.context.input.runOrdinal,
             lastRunOrdinal: input.context.input.runOrdinal,
             updatedAt: completedAt,
           });
@@ -3241,9 +3261,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           });
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
+          const wasAttributed =
+            delivered.runtime?.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS) === true ||
+            turnInput.providerThread.nativeMetadata?.s2codeAttributionEnabled === true;
           const promptInstructions = runtimeInstructionsForHistory(
             runtimeInstructions,
-            delivered.runtime?.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS) === true,
+            wasAttributed,
           );
           const text = sendRuntimeInstructions
             ? userText.length === 0
@@ -3709,6 +3732,30 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             ),
           ensureThread: Effect.fn("CursorAdapter.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput) {
+              const existing = threadInput.existingProviderThread;
+              if (existing !== undefined) {
+                const agentId = nativeThreadId(existing);
+                const opened = yield* openAgent({
+                  operation: "resume",
+                  agentId,
+                  storeCwd: existing.nativeMetadata?.cursorStoreCwd,
+                  threadId: threadInput.threadId,
+                  modelSelection: threadInput.modelSelection,
+                  runtimePolicy: threadInput.runtimePolicy,
+                  reportLaunch: true,
+                });
+                const now = yield* DateTime.now;
+                return {
+                  ...existing,
+                  providerSessionId: input.providerSessionId,
+                  nativeMetadata: {
+                    ...existing.nativeMetadata,
+                    cursorStoreCwd: opened.storeCwd,
+                  },
+                  status: "idle" as const,
+                  updatedAt: now,
+                };
+              }
               const opened = yield* openAgent({
                 operation: "create",
                 threadId: threadInput.threadId,

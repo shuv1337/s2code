@@ -1121,7 +1121,7 @@ it.effect("applies the selected attribution only on hosts that can rewrite merge
     const asked: Array<string | undefined> = [];
     const runAction: PullRequestProviderApi["runAction"] = (input) =>
       Effect.sync(() => {
-        asked.push(input.rewriteMergeMessage?.("Details\n\nGenerated with Codex"));
+        asked.push(input.rewriteMergeMessage?.("Details\n\nGenerated with Codex", "commit-body"));
       });
     for (const [rewrites, s2codeAttributionEnabled] of [
       [true, false],

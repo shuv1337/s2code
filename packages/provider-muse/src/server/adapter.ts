@@ -148,6 +148,7 @@ interface ActiveTurn {
   flushScheduled: boolean;
   interruptRequested: boolean;
   compact: boolean;
+  clearsAttribution: boolean;
 }
 
 interface MuseRetryRow {
@@ -379,6 +380,18 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           type: "provider_thread.updated",
           driver: MUSE_PROVIDER,
           providerThread: thread,
+        });
+      });
+      const setS2codeAttributionEnabled = Effect.fnUntraced(function* (enabled: boolean) {
+        const sessionId = nativeSessionId;
+        attributedSessionId = enabled ? sessionId : undefined;
+        if (!thread || !sessionId) return;
+        const current = thread.nativeMetadata?.s2codeAttributionEnabled === true;
+        if (current === enabled) return;
+        const { s2codeAttributionEnabled: _previous, ...metadata } = thread.nativeMetadata ?? {};
+        const nextMetadata = enabled ? { ...metadata, s2codeAttributionEnabled: true } : metadata;
+        yield* updateThread({
+          nativeMetadata: Object.keys(nextMetadata).length === 0 ? null : nextMetadata,
         });
       });
       const itemIdentity = (turn: ActiveTurn, nativeId: string) =>
@@ -1006,6 +1019,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           threadId: turn.input.threadId,
           providerTurn: turn.providerTurn,
         });
+        if (turn.clearsAttribution && status === "completed" && disposition === "reusable") {
+          yield* setS2codeAttributionEnabled(false);
+        }
         yield* updateThread({
           status: disposition === "broken" ? "error" : "idle",
           ...(!turn.compact && status === "completed"
@@ -2014,6 +2030,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           pullRequestWatchTools =
             McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession);
           hasBrowserTools = mcpSession?.capabilities?.has("preview") === true;
+          attributedSessionId =
+            thread.nativeMetadata?.s2codeAttributionEnabled === true ? nativeSessionId : undefined;
           session = {
             ...session,
             model: result.session.modelId ?? args.modelSelection.model,
@@ -2106,6 +2124,14 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           session = { ...session, model: targetModel };
         }
         const nativeId = adopted?.nativeId ?? host.connection.mintCommandId();
+        const wasAttributed =
+          attributedSessionId === nativeSessionId ||
+          thread?.nativeMetadata?.s2codeAttributionEnabled === true;
+        const clearsAttribution =
+          !compact &&
+          !continuation &&
+          wasAttributed &&
+          !turnInput.runtimePolicy.s2codeAttributionEnabled;
         const startedAt = yield* DateTime.now;
         const providerTurn: OrchestrationV2ProviderTurn = {
           id: idAllocator.derive.providerTurn({
@@ -2143,6 +2169,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           flushScheduled: false,
           interruptRequested: false,
           compact,
+          clearsAttribution,
         };
         yield* Effect.gen(function* () {
           thread = turnInput.providerThread;
@@ -2206,8 +2233,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                           reasoningEffort: effort,
                           runtimePolicy: turnInput.runtimePolicy,
                         }),
-                        attributedSessionId !== undefined &&
-                          attributedSessionId === nativeSessionId,
+                        wasAttributed,
                       ) +
                       (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
                   },
@@ -2229,9 +2255,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               );
               return yield* protocolError("Muse admitted the turn under an unexpected identity");
             }
-            attributedSessionId = turnInput.runtimePolicy.s2codeAttributionEnabled
-              ? nativeSessionId
-              : undefined;
+            if (turnInput.runtimePolicy.s2codeAttributionEnabled) {
+              yield* setS2codeAttributionEnabled(true);
+            }
           }
         }).pipe(
           Effect.onError((cause) => {

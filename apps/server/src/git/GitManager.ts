@@ -3183,7 +3183,7 @@ export const make = Effect.gen(function* () {
           }
         : null;
     const body = settings.s2codeAttributionEnabled
-      ? withProductAttribution(suggestion.body, "commit")
+      ? withProductAttribution(suggestion.body, "commit-body")
       : suggestion.body;
     const committed = yield* gitCore
       .commit(cwd, suggestion.subject, body, {
