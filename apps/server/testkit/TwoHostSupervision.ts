@@ -85,6 +85,7 @@ import * as DocumentText from "../src/provider/DocumentText.ts";
 import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
 import * as PullRequestReviewGuideService from "../src/pullRequest/PullRequestReviewGuideService.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
+import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "../src/sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
@@ -553,6 +554,7 @@ export interface HostRuntime {
   readonly mcpService: OrchestratorMcpService.OrchestratorMcpService["Service"];
   readonly mcpServer: McpServer.McpServer["Service"];
   readonly settings: ServerSettings.ServerSettingsService["Service"];
+  readonly repositories: SourceControlRepositoryService.SourceControlRepositoryService["Service"];
   readonly adapter: AdapterController;
 }
 
@@ -883,10 +885,32 @@ const bootHostRuntime = (
       PullRequestSyncReactor.layer,
     ).pipe(Layer.provideMerge(layerSpyPullRequests));
 
-    const layerSpySourceControl = ProjectCloneTracker.layer.pipe(
-      Layer.provideMerge(SourceControlRepositoryService.layer),
+    const layerLocalSourceControlProviders = Layer.effect(
+      SourceControlProviderRegistry.SourceControlProviderRegistry,
+      Effect.map(SourceControlProviderRegistry.SourceControlProviderRegistry, (real) =>
+        SourceControlProviderRegistry.SourceControlProviderRegistry.of({
+          ...real,
+          get: (kind) =>
+            real.get(kind).pipe(
+              Effect.map((provider) => ({
+                ...provider,
+                createRepository: ({ repository }) =>
+                  Effect.succeed({
+                    nameWithOwner: repository,
+                    url: `file://${spec.baseDir}/probe-https.git`,
+                    sshUrl: `file://${spec.baseDir}/probe-ssh.git`,
+                  }),
+              })),
+            ),
+        }),
+      ),
+    ).pipe(Layer.provideMerge(layerPullRequestServices));
+
+    // Layer.fresh bypasses MemoMap reuse of the non-spy instances inside layerMcpToolkitSupport.
+    const layerSpySourceControl = Layer.fresh(ProjectCloneTracker.layer).pipe(
+      Layer.provideMerge(Layer.fresh(SourceControlRepositoryService.layer)),
       Layer.provideMerge(layerSpyGitVcs),
-      Layer.provideMerge(layerPullRequestServices),
+      Layer.provideMerge(layerLocalSourceControlProviders),
     );
 
     const layerProjectOrchestration = ProjectOrchestration.layer.pipe(
@@ -933,6 +957,10 @@ const bootHostRuntime = (
       mcpService: Context.get(built, OrchestratorMcpService.OrchestratorMcpService),
       mcpServer: Context.get(built, McpServer.McpServer),
       settings: Context.get(built, ServerSettings.ServerSettingsService),
+      repositories: Context.get(
+        built,
+        SourceControlRepositoryService.SourceControlRepositoryService,
+      ),
       adapter,
     };
 

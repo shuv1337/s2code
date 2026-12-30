@@ -19,6 +19,7 @@ import {
   type SupervisedSubject,
   supervisorWakeEventKey,
 } from "@t3tools/contracts/leadSupervision";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -1069,7 +1070,7 @@ describe("Spec: Two-Host Lead Supervision Acceptance", () => {
     () =>
       provideTwoHostServices(
         Effect.gen(function* () {
-          const { hostA, hostB } = yield* bootTwoHostFixture();
+          const { hostA, hostB, repos } = yield* bootTwoHostFixture();
           const hostBRt = yield* hostB.runtime();
           const now = yield* DateTime.now;
 
@@ -1260,6 +1261,18 @@ describe("Spec: Two-Host Lead Supervision Acceptance", () => {
           expect((yield* hostBRt.threads.getThreadShell(assignmentThreadId))?.runtimeMode).toBe(
             "approval-required",
           );
+
+          // Non-vacuous check: Host B's SourceControlRepositoryService push path must hit the push spy.
+          yield* Effect.exit(
+            hostBRt.repositories.publishRepository({
+              cwd: repos.projectC,
+              provider: SourceControlProviderKind.make("github"),
+              repository: "local/probe",
+              visibility: "private",
+              protocol: "https",
+            }),
+          );
+          expect((yield* hostB.wakeMetrics()).pushCalls).toBe(1);
         }),
       ),
   );
