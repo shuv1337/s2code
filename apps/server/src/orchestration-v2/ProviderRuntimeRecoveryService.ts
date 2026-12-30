@@ -1,5 +1,10 @@
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  latestExecutedRun,
+  latestRootProviderFailure,
+  orchestrationV2WorktreePending,
+} from "@t3tools/shared/orchestrationV2ThreadError";
+import {
   CommandId,
   ThreadId,
   type ProviderThreadId,
@@ -774,6 +779,54 @@ export const make = Effect.gen(function* () {
             ...(retryableRuns.length === 0 ? {} : { queuePosition: index + 1 }),
           },
         });
+      }
+      const orphanedQuestionHeld =
+        trigger === "startup" &&
+        projection.thread.archivedAt === null &&
+        projection.thread.deletedAt === null &&
+        (projection.thread.handoff === undefined || projection.thread.handoff.state === "failed") &&
+        runs.length === 0 &&
+        keptRuns.length === 0 &&
+        !messageRequests.some((r) => r.kind === "user_input") &&
+        !queuedRuns.some((r) => queuedMessagesById.get(r.userMessageId)?.answersQuestionRequestId)
+          ? queuedRuns.filter((r) => r.queueHeld === true && r.questionHeld === true)
+          : [];
+      if (orphanedQuestionHeld.length > 0) {
+        const readErr = (cause: unknown) =>
+          new ProviderRuntimeRecoveryError({
+            operation: "read-projections",
+            threadId: projection.thread.id,
+            cause,
+          });
+        const { runs: allRuns, turnItems } = yield* projections
+          .getThreadRecords(projection.thread.id, ["runs", "turnItems"], {
+            turnItemTypes: ["error"],
+            turnItemStatuses: ["failed"],
+          })
+          .pipe(Effect.mapError(readErr));
+        const latest = latestExecutedRun(allRuns);
+        const failureClass = latestRootProviderFailure(latest, turnItems)?.class;
+        const blocked =
+          orchestrationV2WorktreePending(projection.thread.worktreePath, allRuns) ||
+          (latest !== null &&
+            (latest.status === "interrupted" ||
+              (failureClass !== undefined && failureClass !== "validation_error") ||
+              (yield* projections
+                .hasRunInterruptRequest(projection.thread.id, latest.id)
+                .pipe(Effect.mapError(readErr)))));
+        if (!blocked) {
+          for (const { questionHeld: _, ...released } of orphanedQuestionHeld) {
+            events.push({
+              id: yield* allocateEventId(),
+              type: "run.updated",
+              threadId: projection.thread.id,
+              runId: released.id,
+              providerInstanceId: released.providerInstanceId,
+              occurredAt: now,
+              payload: { ...released, queueHeld: false },
+            });
+          }
+        }
       }
       const unsentResumeRunIds = runs.flatMap((run) =>
         run.startedAt === null && run.usageLimitContinuationOfRunId !== undefined ? [run.id] : [],

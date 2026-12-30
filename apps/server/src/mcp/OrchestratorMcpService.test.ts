@@ -9961,11 +9961,13 @@ describe("OrchestratorMcpService pending question send queue (#765)", () => {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const orphanId = ThreadId.make("thread:q765-orphan-dismiss");
           for (const [id, runtimeMode] of [
             [parentThreadId, "full-access"],
             [childThreadId, "full-access"],
             [narrowChildThreadId, "approval-required"],
             [replacementChildThreadId, "full-access"],
+            [orphanId, "full-access"],
           ] as const) {
             yield* orchestrator.dispatch({
               type: "thread.create",
@@ -10118,6 +10120,33 @@ describe("OrchestratorMcpService pending question send queue (#765)", () => {
           assert.lengthOf(parentTurnsOf(boot1Turns), 2);
           const afterQueue = yield* orchestrator.getThreadProjection(parentThreadId);
           assert.equal(afterQueue.runs.find((run) => run.id === heldRunId)?.queueHeld, true);
+
+          // Simulate a crash after committing a dismissal before post-commit hold release runs.
+          yield* seedQuestion({
+            threadId: orphanId,
+            requestId: RuntimeRequestId.make("req:q765-orphan"),
+            capability: { type: "message" },
+          });
+          yield* service.sendToThread(childScope, {
+            threadId: orphanId,
+            message: "Orphaned MCP update",
+            mode: "queue",
+            clientRequestId: "q765-orphan",
+          });
+          const orphanReq = (yield* orchestrator.getThreadProjection(orphanId)).runtimeRequests[0]!;
+          const now = yield* DateTime.now;
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                id: EventId.make("event:orphan-dismissed"),
+                type: "runtime-request.updated",
+                threadId: orphanId,
+                nodeId: orphanReq.nodeId,
+                occurredAt: now,
+                payload: { ...orphanReq, status: "resolved", decision: "cancel", resolvedAt: now },
+              },
+            ],
+          });
         }).pipe(Effect.provide(makeLayer(boot1Turns, "q765-boot1")));
 
         // Boot 2: cold restart against the same file-backed SQLite database.
@@ -10128,6 +10157,11 @@ describe("OrchestratorMcpService pending question send queue (#765)", () => {
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           yield* recovery.recover;
+          const orphanRun = (yield* orchestrator.getThreadProjection(
+            ThreadId.make("thread:q765-orphan-dismiss"),
+          )).runs[0];
+          assert.equal(orphanRun?.queueHeld, false);
+          assert.equal(orphanRun?.questionHeld, undefined);
           yield* orchestrator.recoverDelegatedTasks;
           yield* worker.drain();
           assert.lengthOf(parentTurnsOf(boot2Turns), 0);
@@ -10532,8 +10566,27 @@ describe("OrchestratorMcpService pending question send queue (#765)", () => {
           assert.equal(answerRun?.status, "queued");
           assert.notEqual(answerRun?.queueHeld, true);
 
-          // Drain restart -> /goal -> answer -> finally the released MCP update!
-          for (let index = 1; index < 4; index++) {
+          // Another user message while the answer is queued must not release mcpHeld ahead of it.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("user:while-answer-queued"),
+            threadId: parentId,
+            messageId: MessageId.make("msg:user:while-answer-queued"),
+            text: "User follow-up while answer queued",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(parentId)).runs.find(
+              (run) => run.id === mcpHeld.runId,
+            )?.queueHeld,
+            true,
+          );
+
+          // Drain restart -> /goal -> answer -> released MCP update -> later user follow-up.
+          for (let index = 1; index < 5; index++) {
             yield* completeTurnAndAwaitNext(parentId, parentTurns()[index]!);
           }
           assert.deepEqual(
@@ -10544,6 +10597,7 @@ describe("OrchestratorMcpService pending question send queue (#765)", () => {
               "/goal ship it",
               "Which path?\nShip",
               "Held MCP update",
+              "User follow-up while answer queued",
             ],
           );
         }).pipe(Effect.provide(layerTest));

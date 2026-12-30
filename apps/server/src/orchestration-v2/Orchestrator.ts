@@ -10860,8 +10860,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const heldQueuedRuns = projection.runs.filter(
       (run) => run.status === "queued" && run.queueHeld === true,
     );
+    const questionHoldsMcp =
+      pendingMessageQuestionIds.length > 0 ||
+      (heldQueuedRuns.length > 0 &&
+        projection.runs.some(
+          (run) =>
+            (run.status === "queued" || isActiveRun(run)) &&
+            projection.messages.find((m) => m.id === run.userMessageId)
+              ?.answersQuestionRequestId !== undefined,
+        ));
     const heldMessages =
-      heldQueuedRuns.length > 0 && pendingMessageQuestionIds.length > 0
+      heldQueuedRuns.length > 0 && questionHoldsMcp
         ? yield* projectionStore
             .getMessagesById(
               command.threadId,
@@ -10872,11 +10881,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const heldRunsToRelease = userReleasesGeneralHold
       ? heldQueuedRuns.filter(
           (run) =>
-            pendingMessageQuestionIds.length === 0 ||
-            !isDirectMcpMessage(
-              heldMessages?.get(run.userMessageId) ??
-                projection.messages.find((message) => message.id === run.userMessageId),
-            ),
+            !questionHoldsMcp ||
+            (run.questionHeld !== true &&
+              !isDirectMcpMessage(
+                heldMessages?.get(run.userMessageId) ??
+                  projection.messages.find((m) => m.id === run.userMessageId),
+              )),
         )
       : [];
     const releasedAt = yield* DateTime.now;
@@ -10893,7 +10903,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: releaseQueuedRunHold(held),
       });
     }
-    if (userReleasesGeneralHold && pendingMessageQuestionIds.length > 0) {
+    if (userReleasesGeneralHold && questionHoldsMcp) {
       for (const held of heldQueuedRuns) {
         if (held.questionHeld === true || heldRunsToRelease.includes(held)) continue;
         yield* emit(
