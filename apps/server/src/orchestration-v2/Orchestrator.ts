@@ -1417,12 +1417,36 @@ function worktreeSetupPending(
   );
 }
 
+function isQuestionAnswerMessageId(messageId: MessageId): boolean {
+  return String(messageId).startsWith("async-answer:");
+}
+
+function hasPendingQuestionAnswerRun(runs: ReadonlyArray<OrchestrationV2Run>): boolean {
+  return runs.some(
+    (run) =>
+      (isActiveRun(run) || run.status === "queued") && isQuestionAnswerMessageId(run.userMessageId),
+  );
+}
+
 function nextQueuedRun(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "messages" | "runtimeRequests"
+  >,
+  options?: { readonly allowWhileMessageQuestionPending?: boolean },
 ): OrchestrationV2Run | undefined {
-  return queuedRunsInDeliveryOrder(projection).find(
+  const queued = queuedRunsInDeliveryOrder(projection).filter(
     (run) => run.queueHeld !== true && !pullRequestWatchWakeAwaitsRead(projection, run),
   );
+  const answer = queued.find((run) => isQuestionAnswerMessageId(run.userMessageId));
+  if (answer !== undefined) return answer;
+  if (
+    options?.allowWhileMessageQuestionPending !== true &&
+    pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0
+  ) {
+    return undefined;
+  }
+  return queued[0];
 }
 
 function pendingMessageQuestionRequestIds(
@@ -3096,8 +3120,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
-      ["runs", "nodes", "attempts", "providerThreads", "turnItems", "messages"],
-      { turnItemTypes: ["user_message"], messageRoles: ["user"] },
+      ["runs", "nodes", "attempts", "providerThreads", "turnItems", "messages", "runtimeRequests"],
+      {
+        turnItemTypes: ["user_message"],
+        messageRoles: ["user"],
+        runtimeRequestStatuses: ["pending"],
+      },
     );
     const queuedRun =
       queuedRunId === undefined
@@ -3406,9 +3434,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.deletedAt !== null ||
         // A thread waiting to move, moving or moved starts nothing more here.
         (projection.thread.handoff !== undefined && projection.thread.handoff.state !== "failed") ||
-        projection.runs.some(isActiveRun) ||
-        (options?.userStarted !== true &&
-          pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0)
+        projection.runs.some(isActiveRun)
       ) {
         return;
       }
@@ -3424,12 +3450,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return;
       }
+      const queueOptions = { allowWhileMessageQuestionPending: options?.userStarted === true };
       let storedQueuedRun =
         options?.queuedRunId === undefined
-          ? nextQueuedRun(projection)
+          ? nextQueuedRun(projection, queueOptions)
           : projection.runs.find(
               (run) => run.id === options.queuedRunId && run.status === "queued",
             );
+      if (
+        storedQueuedRun !== undefined &&
+        options?.queuedRunId !== undefined &&
+        options.userStarted !== true &&
+        !isQuestionAnswerMessageId(storedQueuedRun.userMessageId) &&
+        pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0
+      ) {
+        return;
+      }
       while (
         storedQueuedRun !== undefined &&
         isStalePullRequestWatchWake(projection, storedQueuedRun)
@@ -3443,7 +3479,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
         projection = yield* readCommandProjection(threadId, recentRuns);
-        storedQueuedRun = nextQueuedRun(projection);
+        storedQueuedRun = nextQueuedRun(projection, queueOptions);
       }
       // A wake that outlived some of its pull requests tells only the current ones.
       const currentWake =
@@ -4601,7 +4637,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       latestExecutedRun(projection.runs)?.id !== completed.id ||
       projection.turnItems.length > 0 ||
       worktreeSetupPending(projection) ||
-      pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0
+      pendingMessageQuestionRequestIds(projection.runtimeRequests).length > 0 ||
+      hasPendingQuestionAnswerRun(projection.runs)
     )
       return;
     const { messages } = projection;
@@ -10794,7 +10831,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         !worktreeSetupUnresolved &&
         activeRun !== undefined &&
         queueIsHeld &&
-        ((sentByUserFromClient && options?.preserveQueueHold) ||
+        (options?.preserveQueueHold === true ||
           (command.createdBy === "agent" && command.creationSource === "provider") ||
           (freshContext &&
             command.scheduledTaskId !== undefined &&
@@ -15250,6 +15287,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   .pipe(mapDispatchError(command)));
               if (
                 otherPendingQuestions.length === 0 &&
+                !hasPendingQuestionAnswerRun(records.runs) &&
                 !worktreeSetupPending(records) &&
                 !stoppedByUser
               ) {
@@ -21765,7 +21803,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "queued-message.promote-to-steer" && plan.startsQueuedRun === true) {
       yield* mapDispatchError(command)(
         startNextQueuedRun(command.threadId, {
-          userStarted: true,
+          userStarted: command.unattended !== true,
           queuedRunId: command.queuedRunId,
         }),
       );

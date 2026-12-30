@@ -5750,6 +5750,7 @@ const make = Effect.gen(function* () {
                 ...(scope.client?.linked === true ? { environmentId: scope.environmentId } : {}),
                 threadId: input.threadId,
                 queuedRunId: result.run.id,
+                ...(result.waitingOnQuestion === true ? { waitingOnQuestion: true } : {}),
               }),
             }
           : {}),

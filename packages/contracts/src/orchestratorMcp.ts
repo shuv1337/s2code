@@ -915,10 +915,13 @@ export const orchestratorMcpQueueSendNext = (
     readonly environmentId?: string;
     readonly threadId: string;
     readonly queuedRunId: string;
+    readonly waitingOnQuestion?: boolean;
   },
 ) =>
   delivery === "queued"
-    ? `Not delivered yet: the thread is mid-turn and will finish that turn without seeing this. If the turn is waiting for it, or it changes or informs what the turn is doing (a go-ahead, a release, an answer, a contract, a correction), call \`t3_queue\` with ${JSON.stringify({ action: "promote_to_steer", ...promote })} now. Leave it queued only if it is separate, later work. Omit \`mode\` on your next message, so a running turn sees it, unless that one is later work too.`
+    ? promote.waitingOnQuestion === true
+      ? "Not delivered yet: the thread is waiting on a pending user question. Your message is queued and will be delivered automatically after the user answers or dismisses the question. Do not promote it or resend it."
+      : `Not delivered yet: the thread is mid-turn and will finish that turn without seeing this. If the turn is waiting for it, or it changes or informs what the turn is doing (a go-ahead, a release, an answer, a contract, a correction), call \`t3_queue\` with ${JSON.stringify({ action: "promote_to_steer", ...(promote.environmentId === undefined ? {} : { environmentId: promote.environmentId }), threadId: promote.threadId, queuedRunId: promote.queuedRunId })} now. Leave it queued only if it is separate, later work. Omit \`mode\` on your next message, so a running turn sees it, unless that one is later work too.`
     : "The thread was idle, so this started at once and `queue` had no effect. Omit `mode` on your next message, unless it is later work: `queue` hides it from a running turn until that turn ends.";
 
 export const OrchestratorMcpThreadSendResult = Schema.Struct({

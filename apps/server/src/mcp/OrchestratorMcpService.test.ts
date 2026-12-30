@@ -116,6 +116,8 @@ import * as ToolFailures from "./ToolFailures.ts";
 import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
+import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
@@ -6567,6 +6569,8 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           assert.equal(queued.delivery, "queued");
           assert.equal(queued.status, "queued");
+          assert.include(queued.next ?? "", "pending user question");
+          assert.notInclude(queued.next ?? "", "promote_to_steer");
           assert.deepEqual(steeredTexts, []);
           assert.deepEqual(answeredRequests, []);
 
@@ -6581,6 +6585,8 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           assert.equal(replayed.runId, queued.runId);
           assert.equal(replayed.messageId, queued.messageId);
+          assert.include(replayed.next ?? "", "pending user question");
+          assert.notInclude(replayed.next ?? "", "promote_to_steer");
 
           // Reusing the same clientRequestId for a different message is rejected.
           const conflict = expectFailure(
@@ -6863,6 +6869,8 @@ describe("OrchestratorMcpService thread stop", () => {
               assert.equal(replayed.runId, preRestartRunId);
               assert.equal(replayed.messageId, preRestartMessageId);
               assert.equal(replayed.delivery, "queued");
+              assert.include(replayed.next ?? "", "pending user question");
+              assert.notInclude(replayed.next ?? "", "promote_to_steer");
 
               // While recovered message-mode question is pending, steer and auto still refuse.
               const steerRefused = expectFailure(
@@ -6895,6 +6903,8 @@ describe("OrchestratorMcpService thread stop", () => {
               );
               assert.equal(postRestartQueued.delivery, "queued");
               assert.equal(postRestartQueued.status, "queued");
+              assert.include(postRestartQueued.next ?? "", "pending user question");
+              assert.notInclude(postRestartQueued.next ?? "", "promote_to_steer");
 
               // Access ceilings remain enforced after restart.
               const narrowRefused = expectFailure(
@@ -7255,6 +7265,204 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.equal(parentTurns().length, 2);
           assert.include(parentTurns()[1]!.text, "Unheld child update before async question");
         }).pipe(Effect.provide(layerToolkit));
+      }),
+  );
+
+  it.effect(
+    "back-to-back answers to two message-backed questions outrank held child updates and t3_queue promotion cannot bypass the question hold",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-two-questions-back-to-back-and-promote");
+        const { adapter, startedTurns, completeTurn } = makeQuestionDeliveryAdapter(cwd);
+        const layerBase = layerIsolatedMcpEnvironment({
+          name: "mcp-two-questions-back-to-back-and-promote",
+          adapters: [adapter],
+        });
+        const layerToolkits = Layer.mergeAll(
+          McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer),
+          McpToolAccess.HandlersLayer.layer(ThreadHandlers.layer),
+        ).pipe(Layer.provideMerge(layerBase), Layer.provide(ProviderRegistryMock.layer([])));
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const orchestratorToolkit = yield* OrchestratorToolkit;
+          const threadToolkit = yield* ThreadToolkit;
+          const projectId = ProjectId.make("project:two-q-back-to-back");
+          const parentThreadId = ThreadId.make("thread:parent-two-q-back-to-back");
+          const childThreadId = ThreadId.make("thread:child-two-q-back-to-back");
+          const q1 = RuntimeRequestId.make("request:two-q-1");
+          const q2 = RuntimeRequestId.make("request:two-q-2");
+
+          yield* startLiveThread({
+            threadId: parentThreadId,
+            projectId,
+            title: "Parent",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Ask two async questions",
+          });
+          yield* startLiveThread({
+            threadId: childThreadId,
+            projectId,
+            title: "Child",
+            cwd,
+            runtimeMode: "full-access",
+            prompt: "Child worker",
+            parentThreadId,
+          });
+          yield* seedMessageQuestion(parentThreadId, q1);
+          yield* seedMessageQuestion(parentThreadId, q2);
+
+          const parentTurns = () => startedTurns.filter((turn) => turn.threadId === parentThreadId);
+          yield* completeTurn(parentTurns()[0]!);
+          const completedParentRunId = (yield* orchestrator.getThreadProjection(parentThreadId))
+            .runs[0]!.id;
+
+          const childScope: McpInvocationScope = {
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: "provider-session:child-two-q-back-to-back",
+            thread: {
+              threadId: childThreadId,
+              providerSessionId: "provider-session:child-two-q-back-to-back",
+              providerInstanceId: instanceId,
+              subagent: true,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+
+          // Queue a child update while Q1 and Q2 are pending (no active turn).
+          const queuedOutcome = yield* orchestratorToolkit
+            .handle("t3_thread_send", {
+              threadId: parentThreadId,
+              message: "Child status after both answers",
+              mode: "queue",
+              clientRequestId: "two-q-upd-1",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.run(Sink.last()),
+              Effect.flatMap(Effect.fromOption),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, childScope),
+              Effect.provideService(ToolFailures.ToolCallFailure, {}),
+            );
+          assert.isFalse(queuedOutcome.isFailure);
+          if (queuedOutcome.isFailure || !("delivery" in queuedOutcome.result)) {
+            throw new Error(`Expected success, got ${JSON.stringify(queuedOutcome)}`);
+          }
+          const queuedRunId = queuedOutcome.result.runId;
+          assert.equal(queuedOutcome.result.delivery, "queued");
+          assert.include(queuedOutcome.result.next ?? "", "pending user question");
+          assert.notInclude(queuedOutcome.result.next ?? "", "promote_to_steer");
+          assert.notInclude(queuedOutcome.result.next ?? "", "mid-turn");
+
+          // MCP t3_queue promote_to_steer (both with and without explicit targetRunId) must NOT
+          // release or start the held run while a message-backed question is pending.
+          const promoteWithTarget = yield* threadToolkit
+            .handle("t3_queue", {
+              action: "promote_to_steer",
+              threadId: parentThreadId,
+              queuedRunId,
+              targetRunId: completedParentRunId,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.run(Sink.last()),
+              Effect.flatMap(Effect.fromOption),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, childScope),
+              Effect.provideService(ToolFailures.ToolCallFailure, {}),
+            );
+          assert.isTrue(promoteWithTarget.isFailure);
+
+          const promoteAuto = yield* threadToolkit
+            .handle("t3_queue", {
+              action: "promote_to_steer",
+              threadId: parentThreadId,
+              queuedRunId,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.run(Sink.last()),
+              Effect.flatMap(Effect.fromOption),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, childScope),
+              Effect.provideService(ToolFailures.ToolCallFailure, {}),
+            );
+          assert.isTrue(promoteAuto.isFailure);
+
+          yield* worker.drain();
+          assert.equal(parentTurns().length, 1);
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(parentThreadId)).runs.find(
+              (run) => run.id === queuedRunId,
+            )?.queueHeld,
+            true,
+          );
+
+          // Answer Q1 (starts Run 3 in status "starting"), then answer Q2 (agent-provided) BEFORE
+          // Run 3's provider turn starts so Q2's answer queues while Run 3 is active.
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("answer:two-q-1"),
+            threadId: parentThreadId,
+            requestId: q1,
+            answers: { choice: "Answer 1" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("answer:two-q-2"),
+            threadId: parentThreadId,
+            requestId: q2,
+            answers: { choice: "Answer 2" },
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+
+          const afterBothAnswers = yield* orchestrator.getThreadProjection(parentThreadId);
+          const q2AnswerRun = afterBothAnswers.runs.find(
+            (run) => run.userMessageId === MessageId.make(`async-answer:${q2}`),
+          );
+          assert.isDefined(q2AnswerRun);
+          assert.equal(q2AnswerRun.status, "queued");
+          assert.equal(q2AnswerRun.queueHeld, undefined);
+
+          // Drain worker to run Q1's answer turn.
+          const q1Running = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" &&
+                event.threadId === parentThreadId &&
+                event.payload.id !== parentTurns()[0]!.providerTurnId &&
+                event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* worker.drain();
+          yield* Fiber.join(q1Running);
+          assert.equal(parentTurns().length, 2);
+          assert.include(parentTurns()[1]!.text, "Answer 1");
+
+          // Completing Q1's answer turn must start Q2's answer turn NEXT, keeping the child update held.
+          yield* completeTurn(parentTurns()[1]!, { expectNextTurn: true });
+          assert.equal(parentTurns().length, 3);
+          assert.include(parentTurns()[2]!.text, "Answer 2");
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(parentThreadId)).runs.find(
+              (run) => run.id === queuedRunId,
+            )?.queueHeld,
+            true,
+          );
+
+          // Only after Q2's answer turn completes does the held child update release and run.
+          yield* completeTurn(parentTurns()[2]!, { expectNextTurn: true });
+          assert.equal(parentTurns().length, 4);
+          assert.include(parentTurns()[3]!.text, "Child status after both answers");
+          yield* completeTurn(parentTurns()[3]!);
+        }).pipe(Effect.provide(layerToolkits));
       }),
   );
 
