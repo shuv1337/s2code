@@ -55,6 +55,6 @@ Useful flags:
 
 ## Build guards
 
-- `apps/mobile-nitro/scripts/ios-ota-release.sh` validates `ota-manifest.json` before building.
-- When archiving from source, it wraps `prepare:native`, `bundle:check`, and `xcodebuild archive` in `~/.local/bin/shuvbot-build-lock --` (when present) and forces `PATH="/usr/bin:/bin:/usr/sbin:/sbin"` for `xcodebuild` to avoid Homebrew `rsync` breakage (#307).
-- Signing uses `CODE_SIGN_STYLE=Manual` with explicit per-target profile mappings from `--profiles`.
+- `apps/mobile-nitro/scripts/ios-ota-release.sh` verifies the manifest targets `s2code-nitro` / `dev.shuv.s2code.nitro` and validates `ota-manifest.json` before building.
+- When archiving from source, it requires `~/.local/bin/shuvbot-build-lock` by default (pass `--no-build-lock` to opt out) and forces `PATH="/usr/bin:/bin:/usr/sbin:/sbin"` for `xcodebuild` to avoid Homebrew `rsync` breakage (#307).
+- Signing uses `CODE_SIGN_STYLE=Manual`, `CODE_SIGN_IDENTITY = Apple Distribution`, and explicit per-target profile mappings from `--profiles`.

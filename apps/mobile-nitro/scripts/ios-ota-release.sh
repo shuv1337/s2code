@@ -11,7 +11,9 @@ PROFILES=""
 DEVICES=""
 PREVIOUS_BUILD=""
 ARCHIVE=""
+GIT_SHA=""
 DRY_RUN=0
+NO_BUILD_LOCK=0
 R2_ENV=""
 EXECUTOR_BIN=""
 TMP_DIR=""
@@ -27,7 +29,9 @@ Options:
   --devices <path>          Private 0600 JSON list of ad-hoc device UDIDs (required)
   --previous-build <n>      Previous build number for monotonic bump check
   --archive <xcarchive>     Reuse an existing .xcarchive and skip building from source
+  --git-sha <sha>           Git SHA to record (defaults to git rev-parse HEAD)
   --dry-run                 Validate and dry-run publish without uploading
+  --no-build-lock           Skip requiring ~/.local/bin/shuvbot-build-lock when archiving
   --manifest <path>         OTA manifest path (default: apps/mobile-nitro/ios/ota-manifest.json)
   --display-name <name>     OTA display name (default: "S2Code Nitro")
   --r2-env <path>           Path to R2 credentials env file
@@ -41,7 +45,7 @@ cleanup() {
     local canonical_tmp
     canonical_tmp="$(cd -P "${TMP_DIR}" && pwd)"
     case "${canonical_tmp}" in
-      /tmp/s2code-nitro-ota.* | /private/tmp/s2code-nitro-ota.* | /var/folders/*/s2code-nitro-ota.*)
+      /tmp/s2code-nitro-ota.* | /private/tmp/s2code-nitro-ota.* | /var/folders/*/s2code-nitro-ota.* | /private/var/folders/*/s2code-nitro-ota.*)
         rm -rf "${canonical_tmp:?}"
         ;;
       *)
@@ -70,8 +74,16 @@ while [[ $# -gt 0 ]]; do
       ARCHIVE="${2:?--archive requires a path}"
       shift 2
       ;;
+    --git-sha)
+      GIT_SHA="${2:?--git-sha requires a value}"
+      shift 2
+      ;;
     --dry-run)
       DRY_RUN=1
+      shift
+      ;;
+    --no-build-lock)
+      NO_BUILD_LOCK=1
       shift
       ;;
     --manifest)
@@ -117,9 +129,21 @@ command -v ios-ota-release >/dev/null 2>&1 || {
   exit 1
 }
 
+node -e '
+  const fs = require("node:fs");
+  const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  if (manifest.slug !== "s2code-nitro" || manifest.bundleId !== "dev.shuv.s2code.nitro") {
+    throw new Error(
+      `Refusing non-Nitro manifest (expected slug=s2code-nitro, bundleId=dev.shuv.s2code.nitro; got slug=${manifest.slug}, bundleId=${manifest.bundleId})`,
+    );
+  }
+' "${MANIFEST}"
+
 ios-ota-release validate "${MANIFEST}"
 
-GIT_SHA="$(git -C "${REPO_ROOT}" rev-parse --short=12 HEAD)"
+if [[ -z "${GIT_SHA}" ]]; then
+  GIT_SHA="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
+fi
 
 if [[ -z "${ARCHIVE}" ]]; then
   TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/s2code-nitro-ota.XXXXXX")"
@@ -142,6 +166,8 @@ if [[ -z "${ARCHIVE}" ]]; then
     ];
     const lines = [
       "CODE_SIGN_STYLE = Manual",
+      "CODE_SIGN_IDENTITY = Apple Distribution",
+      "CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Distribution",
       "DEVELOPMENT_TEAM = 7H54B326YZ",
       "PROVISIONING_PROFILE_SPECIFIER = $(PROVISIONING_PROFILE_SPECIFIER_$(TARGET_NAME))",
     ];
@@ -159,30 +185,12 @@ if [[ -z "${ARCHIVE}" ]]; then
   ' "${PROFILES}" "${SIGNING_XCCONFIG}"
 
   BUILD_LOCK="${HOME}/.local/bin/shuvbot-build-lock"
-  LOCK_PREFIX=()
-  if [[ -x "${BUILD_LOCK}" ]]; then
-    LOCK_PREFIX=("${BUILD_LOCK}" "--")
-  fi
-
-  run_build_archive() {
-    (
-      cd "${APP_DIR}"
-      pnpm run prepare:native
-      pnpm run bundle:check
-      # Guard against Homebrew rsync breaking xcodebuild (#307).
-      PATH="/usr/bin:/bin:/usr/sbin:/sbin" xcodebuild archive \
-        -project ios/ReactNitro.xcodeproj \
-        -scheme ReactNitro \
-        -configuration Release \
-        -destination "generic/platform=iOS" \
-        -archivePath "${ARCHIVE}" \
-        -xcconfig "${SIGNING_XCCONFIG}" \
-        CODE_SIGN_STYLE=Manual
-    )
-  }
-
-  if [[ ${#LOCK_PREFIX[@]} -gt 0 ]]; then
-    "${LOCK_PREFIX[@]}" bash -c '
+  if [[ "${NO_BUILD_LOCK}" -eq 0 ]]; then
+    if [[ ! -x "${BUILD_LOCK}" ]]; then
+      printf 'Error: required build lock not found or not executable: %s (pass --no-build-lock to override)\n' "${BUILD_LOCK}" >&2
+      exit 1
+    fi
+    "${BUILD_LOCK}" -- bash -c '
       set -euo pipefail
       export PATH="$1"
       cd "$2"
@@ -198,7 +206,20 @@ if [[ -z "${ARCHIVE}" ]]; then
         CODE_SIGN_STYLE=Manual
     ' _ "${PATH}" "${APP_DIR}" "${ARCHIVE}" "${SIGNING_XCCONFIG}"
   else
-    run_build_archive
+    (
+      cd "${APP_DIR}"
+      pnpm run prepare:native
+      pnpm run bundle:check
+      # Guard against Homebrew rsync breaking xcodebuild (#307).
+      PATH="/usr/bin:/bin:/usr/sbin:/sbin" xcodebuild archive \
+        -project ios/ReactNitro.xcodeproj \
+        -scheme ReactNitro \
+        -configuration Release \
+        -destination "generic/platform=iOS" \
+        -archivePath "${ARCHIVE}" \
+        -xcconfig "${SIGNING_XCCONFIG}" \
+        CODE_SIGN_STYLE=Manual
+    )
   fi
 else
   [[ -d "${ARCHIVE}" ]] || { printf 'Error: archive not found: %s\n' "${ARCHIVE}" >&2; exit 1; }

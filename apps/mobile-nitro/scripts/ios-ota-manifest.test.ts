@@ -49,8 +49,34 @@ const parseReleaseTargetSettings = (pbxproj: string, targetName: string) => {
   };
 };
 
-const parsePlistEntitlementKeys = (plistXml: string): ReadonlyArray<string> =>
-  Array.from(plistXml.matchAll(/<key>([^<]+)<\/key>/g), (match) => match[1]!).toSorted();
+type EntitlementValue = string | ReadonlyArray<string>;
+
+const parsePlistEntitlements = (plistXml: string): Record<string, EntitlementValue> => {
+  const entries: Record<string, EntitlementValue> = {};
+  const entryPattern =
+    /<key>([^<]+)<\/key>\s*(?:<string>([^<]*)<\/string>|<array>([\s\S]*?)<\/array>)/g;
+  for (const match of plistXml.matchAll(entryPattern)) {
+    const key = match[1]!;
+    if (match[2] !== undefined) {
+      entries[key] = match[2];
+    } else {
+      entries[key] = Array.from(match[3]!.matchAll(/<string>([^<]*)<\/string>/g), (m) => m[1]!);
+    }
+  }
+  return entries;
+};
+
+const normalizeEntitlementValue = (
+  value: EntitlementValue,
+  teamId: string,
+  bundleId: string,
+): EntitlementValue => {
+  const replaceVars = (raw: string) =>
+    raw
+      .replaceAll("$(AppIdentifierPrefix)", `${teamId}.`)
+      .replaceAll("$(PRODUCT_BUNDLE_IDENTIFIER)", bundleId);
+  return typeof value === "string" ? replaceVars(value) : value.map(replaceVars);
+};
 
 it("keeps ota-manifest.json aligned with ReactNitro Release targets and entitlements", () => {
   const rawManifest = NodeFS.readFileSync(manifestPath, "utf8");
@@ -84,21 +110,46 @@ it("keeps ota-manifest.json aligned with ReactNitro Release targets and entitlem
     [widgetTarget.bundleId, shareTarget.bundleId],
   );
 
-  const checkEntitlementKeys = (
+  const checkEntitlements = (
     entitlementsRelativePath: string,
-    allowed: Record<string, string | ReadonlyArray<string>>,
+    targetBundleId: string,
+    allowed: Record<string, EntitlementValue>,
   ) => {
     const plist = NodeFS.readFileSync(NodePath.join(iosDir, entitlementsRelativePath), "utf8");
+    const parsed = parsePlistEntitlements(plist);
     assert.deepStrictEqual(
       Object.keys(allowed).toSorted(),
-      parsePlistEntitlementKeys(plist),
+      Object.keys(parsed).toSorted(),
       `Entitlement keys drift for ${entitlementsRelativePath}`,
     );
+
+    for (const [key, sourceValue] of Object.entries(parsed)) {
+      const normalized = normalizeEntitlementValue(sourceValue, manifest.teamId, targetBundleId);
+      if (key === "aps-environment") {
+        // Source entitlements use development for Xcode local runs; ad-hoc OTA profiles sign with production.
+        assert.strictEqual(normalized, "development");
+        assert.strictEqual(allowed[key], manifest.expectedApsEnvironment);
+      } else {
+        assert.deepStrictEqual(
+          allowed[key],
+          normalized,
+          `Entitlement value drift for ${entitlementsRelativePath} -> ${key}`,
+        );
+      }
+    }
   };
 
-  checkEntitlementKeys(appTarget.entitlementsPath, manifest.allowedEntitlements);
-  checkEntitlementKeys(widgetTarget.entitlementsPath, manifest.extensions[0]!.allowedEntitlements);
-  checkEntitlementKeys(shareTarget.entitlementsPath, manifest.extensions[1]!.allowedEntitlements);
+  checkEntitlements(appTarget.entitlementsPath, appTarget.bundleId, manifest.allowedEntitlements);
+  checkEntitlements(
+    widgetTarget.entitlementsPath,
+    widgetTarget.bundleId,
+    manifest.extensions[0]!.allowedEntitlements,
+  );
+  checkEntitlements(
+    shareTarget.entitlementsPath,
+    shareTarget.bundleId,
+    manifest.extensions[1]!.allowedEntitlements,
+  );
 });
 
 it("keeps ios-ota-release.sh free of Nightly references, automatic provisioning updates, and syntax errors", () => {
@@ -108,6 +159,12 @@ it("keeps ios-ota-release.sh free of Nightly references, automatic provisioning 
   const script = NodeFS.readFileSync(releaseScriptPath, "utf8");
   assert.notInclude(script, "-allowProvisioningUpdates");
   assert.notInclude(script, "dev.shuv.shuv2code.nightly");
+  assert.include(script, "CODE_SIGN_IDENTITY = Apple Distribution");
+  assert.include(script, "CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Distribution");
+  assert.include(script, "/private/var/folders/*/s2code-nitro-ota.*");
+  assert.include(script, 'manifest.slug !== "s2code-nitro"');
+  assert.include(script, 'manifest.bundleId !== "dev.shuv.s2code.nitro"');
+  assert.include(script, "--no-build-lock");
 
   const syntax = NodeChildProcess.spawnSync("bash", ["-n", releaseScriptPath], {
     encoding: "utf8",
