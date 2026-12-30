@@ -1348,4 +1348,387 @@ describe("scoped pending cards and sticky ordering", () => {
     );
     expect(afterNewArrival.map((c) => c.key)).toEqual([cardA.key, cardB.key, cardC.key]);
   });
+
+  it("isolates identical threadId/requestId strings across two hosts for all 4 card kinds, keeps sticky focus, enforces snapshot origin & gen 2 supersession, and cleans up on capability removal", () => {
+    const SHARED_WORKER = ThreadId.make("thread-shared-worker");
+    const SHARED_RUNTIME_REQ = RuntimeRequestId.make("req-identical-1");
+    const SHARED_SECRET_ITEM = TurnItemId.make("item-secret-identical");
+    const SHARED_SIGNIN_ITEM = TurnItemId.make("item-signin-identical");
+
+    // 1. Authoritative snapshot origin isolation + generation supersession (gen 2 supersedes gen 1).
+    const hostAPm = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-pm",
+      role: "pm",
+      targetEnvironmentId: ENV_A,
+      targetProjectId: PROJ_A,
+      targetThreadId: PM_THREAD,
+      generation: 1,
+    });
+    const hostBLeadG1 = makeBinding({
+      homeEnvironmentId: ENV_B,
+      leadId: "lead-bot",
+      role: "lead",
+      targetEnvironmentId: ENV_B,
+      targetProjectId: PROJ_B,
+      targetThreadId: LEAD_THREAD_G1,
+      generation: 1,
+      state: "active",
+    });
+    const hostBLeadG2 = makeBinding({
+      homeEnvironmentId: ENV_B,
+      leadId: "lead-bot",
+      role: "lead",
+      targetEnvironmentId: ENV_B,
+      targetProjectId: PROJ_B,
+      targetThreadId: LEAD_THREAD_G2,
+      generation: 2,
+      state: "active",
+    });
+    const hostAEdge: SupervisionEdge = {
+      child: { kind: "worker", environmentId: ENV_A, projectId: PROJ_A, threadId: SHARED_WORKER },
+      parent: hostAPm.lead,
+      revision: NonNegativeInt.make(1),
+      ownership: "adopted",
+      changedAt: IsoDateTime.make("2026-12-30T10:14:00.000Z"),
+    };
+    // Cross-host forged records MUST be rejected on both hosts by filterAuthoritativeLeadSnapshot.
+    const forgedHostBBindingOnA = makeBinding({
+      homeEnvironmentId: ENV_B,
+      leadId: "lead-bot",
+      role: "lead",
+      targetEnvironmentId: ENV_B,
+      targetProjectId: PROJ_B,
+      targetThreadId: LEAD_THREAD_G2,
+      generation: 99,
+    });
+    const forgedCrossHostEdgeOnA: SupervisionEdge = {
+      child: { kind: "lead", lead: hostBLeadG2.lead },
+      parent: hostAPm.lead,
+      revision: NonNegativeInt.make(1),
+      ownership: "adopted",
+      changedAt: IsoDateTime.make("2026-12-30T10:14:30.000Z"),
+    };
+    const forgedHostABindingOnB = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-pm",
+      role: "pm",
+      targetEnvironmentId: ENV_A,
+      targetProjectId: PROJ_A,
+      targetThreadId: WORKER_2,
+      generation: 99,
+    });
+    const hostBEdge: SupervisionEdge = {
+      child: { kind: "worker", environmentId: ENV_B, projectId: PROJ_B, threadId: SHARED_WORKER },
+      parent: hostBLeadG2.lead,
+      revision: NonNegativeInt.make(2),
+      ownership: "adopted",
+      changedAt: IsoDateTime.make("2026-12-30T10:15:00.000Z"),
+    };
+    const forgedHostAEdgeOnB: SupervisionEdge = {
+      child: { kind: "worker", environmentId: ENV_A, projectId: PROJ_A, threadId: SHARED_WORKER },
+      parent: hostBLeadG2.lead,
+      revision: NonNegativeInt.make(1),
+      ownership: "adopted",
+      changedAt: IsoDateTime.make("2026-12-30T10:15:00.000Z"),
+    };
+
+    const filteredHostA = filterAuthoritativeLeadSnapshot(ENV_A, {
+      bindings: [hostAPm, forgedHostBBindingOnA],
+      edges: [hostAEdge, forgedCrossHostEdgeOnA],
+    });
+    expect(filteredHostA.bindings).toEqual([hostAPm]);
+    expect(filteredHostA.edges).toEqual([hostAEdge]);
+
+    const filteredHostB = filterAuthoritativeLeadSnapshot(ENV_B, {
+      bindings: [hostBLeadG1, hostBLeadG2, forgedHostABindingOnB],
+      edges: [hostBEdge, forgedHostAEdgeOnB],
+    });
+    expect(filteredHostB.bindings.map((b) => [b.lead.homeEnvironmentId, b.generation])).toEqual([
+      [ENV_B, 1],
+      [ENV_B, 2],
+    ]);
+    expect(filteredHostB.edges).toEqual([hostBEdge]);
+
+    // Generation 2 supersedes cached generation 1 on Host B.
+    expect(findActiveBindingByLeadRef(filteredHostB, hostBLeadG1.lead)?.generation).toBe(2);
+    expect(
+      findActiveLeadBindingForThread(filteredHostB, {
+        environmentId: ENV_B,
+        threadId: LEAD_THREAD_G1,
+      }),
+    ).toBeNull();
+    expect(
+      findActiveLeadBindingForThread(filteredHostB, {
+        environmentId: ENV_B,
+        threadId: LEAD_THREAD_G2,
+      })?.generation,
+    ).toBe(2);
+
+    // 2. Concurrent question, approval, secret, and sign-in cards with IDENTICAL threadId & requestId
+    //    across two hosts, merged from valid same-host snapshots via createLeadSupervisionAtoms.
+    const makeFourCardsForHost = (
+      env: EnvironmentId,
+      projectId: ProjectId,
+      createdAtPrefix: string,
+    ) => {
+      const shell = makeShell(env, SHARED_WORKER, {
+        projectId,
+        title: `Worker on ${env}`,
+        status: "waiting",
+        pendingRuntimeRequest: {
+          id: SHARED_RUNTIME_REQ,
+          kind: "user_input",
+          createdAt: DateTime.makeUnsafe(`${createdAtPrefix}:02.000Z`),
+        },
+      });
+      const pendingRequests: PendingThreadRequests = {
+        approvals: [
+          {
+            requestId: SHARED_RUNTIME_REQ,
+            requestKind: "command",
+            createdAt: `${createdAtPrefix}:01.000Z`,
+            detail: `run on ${env}`,
+            responseCapability: "live",
+          },
+        ],
+        userInputs: [
+          {
+            requestId: SHARED_RUNTIME_REQ,
+            createdAt: `${createdAtPrefix}:02.000Z`,
+            questions: [
+              {
+                id: "q1",
+                header: "Confirm",
+                question: `Proceed on ${env}?`,
+                options: [{ label: "Yes", description: "Go" }],
+                multiSelect: false,
+              },
+            ],
+            responseCapability: "live",
+            dismissible: true,
+          },
+        ],
+      };
+      const secretRow = makeRow(
+        {
+          id: SHARED_SECRET_ITEM,
+          type: "secret_request",
+          threadId: SHARED_WORKER,
+          runId: RunId.make("run-shared"),
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: NonNegativeInt.make(1),
+          status: "waiting",
+          title: null,
+          label: "TOKEN",
+          reason: `Auth on ${env}`,
+          secretStatus: "pending",
+          delivery: "file",
+          startedAt: DateTime.makeUnsafe(`${createdAtPrefix}:03.000Z`),
+          completedAt: null,
+          updatedAt: DateTime.makeUnsafe(`${createdAtPrefix}:03.000Z`),
+        } as never,
+        0,
+      );
+      const signInRow = makeRow(
+        {
+          id: SHARED_SIGNIN_ITEM,
+          type: "system_notice",
+          threadId: SHARED_WORKER,
+          runId: RunId.make("run-shared"),
+          nodeId: null,
+          providerThreadId: ProviderThreadId.make("pt-shared"),
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: NonNegativeInt.make(2),
+          status: "completed",
+          title: null,
+          message: `Sign in on ${env}`,
+          mcpSignIn: { server: "linear", requested: true },
+          startedAt: DateTime.makeUnsafe(`${createdAtPrefix}:04.000Z`),
+          completedAt: null,
+          updatedAt: DateTime.makeUnsafe(`${createdAtPrefix}:04.000Z`),
+        } as never,
+        1,
+      );
+      return { shell, pendingRequests, visibleTurnItems: [secretRow, signInRow] };
+    };
+
+    const hostAData = makeFourCardsForHost(ENV_A, PROJ_A, "2026-12-30T10:20");
+    const hostBData = makeFourCardsForHost(ENV_B, PROJ_B, "2026-12-30T10:21");
+
+    type ConfigArg = Parameters<typeof createLeadSupervisionAtoms>[0]["configValueAtom"] extends (
+      id: EnvironmentId,
+    ) => Atom.Atom<infer T>
+      ? T
+      : never;
+    const configA = Atom.make<ConfigArg>({
+      environment: { capabilities: { leadSupervision: true } },
+    } as unknown as ConfigArg);
+    const configB = Atom.make<ConfigArg>({
+      environment: { capabilities: { leadSupervision: true } },
+    } as unknown as ConfigArg);
+    const phaseA = Atom.make<EnvironmentConnectionPhase>("connected");
+    const phaseB = Atom.make<EnvironmentConnectionPhase>("connected");
+    const twoHostCatalog = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([
+        [
+          ENV_A,
+          {
+            target: {
+              _tag: "PrimaryConnectionTarget",
+              environmentId: ENV_A,
+              label: "shuvdev",
+              url: "http://127.0.0.1:3773",
+            },
+            enabled: true,
+          },
+        ],
+        [
+          ENV_B,
+          {
+            target: {
+              _tag: "PeerConnectionTarget",
+              environmentId: ENV_B,
+              label: "shuvbot",
+              url: "http://127.0.0.1:3774",
+            },
+            enabled: true,
+          },
+        ],
+      ]),
+    } as unknown as EnvironmentCatalogState);
+    const supAtoms = createLeadSupervisionAtoms({
+      catalogValueAtom: twoHostCatalog,
+      configValueAtom: (id) => (id === ENV_A ? configA : configB),
+      connectionPhaseAtom: (id) => (id === ENV_A ? phaseA : phaseB),
+      subscriptionAtom: ({ environmentId }) =>
+        Atom.make(AsyncResult.success(environmentId === ENV_A ? filteredHostA : filteredHostB)),
+    });
+
+    const atoms = createLeadPendingRequestAtoms({
+      mergedSnapshotAtom: supAtoms.mergedSnapshotAtom,
+      childThreadInputsAtom: () => Atom.make([]),
+      quietThreadShellAtom: (ref) =>
+        Atom.make(
+          ref.threadId !== SHARED_WORKER
+            ? null
+            : ref.environmentId === ENV_A
+              ? hostAData.shell
+              : ref.environmentId === ENV_B
+                ? hostBData.shell
+                : null,
+        ),
+      pendingRequestsAtom: (ref) =>
+        Atom.make(
+          ref.threadId !== SHARED_WORKER
+            ? null
+            : ref.environmentId === ENV_A
+              ? hostAData.pendingRequests
+              : ref.environmentId === ENV_B
+                ? hostBData.pendingRequests
+                : null,
+        ),
+      quietVisibleTurnItemsAtom: (ref) =>
+        Atom.make(
+          ref.threadId !== SHARED_WORKER
+            ? []
+            : ref.environmentId === ENV_A
+              ? hostAData.visibleTurnItems
+              : ref.environmentId === ENV_B
+                ? hostBData.visibleTurnItems
+                : [],
+        ),
+      freshnessByEnvironmentAtom: Atom.make(
+        new Map<EnvironmentId, "current" | "stale" | "unavailable">([
+          [ENV_A, "current"],
+          [ENV_B, "current"],
+        ]),
+      ),
+      quietThreadShellsAtom: Atom.make([hostAData.shell, hostBData.shell]),
+    });
+
+    const registry = AtomRegistry.make();
+    const hostACards = registry.get(
+      atoms.pendingCardsAtom({ environmentId: ENV_A, threadId: PM_THREAD }),
+    );
+    const hostBCards = registry.get(
+      atoms.pendingCardsAtom({ environmentId: ENV_B, threadId: LEAD_THREAD_G2 }),
+    );
+    // Superseded gen 1 thread on Host B receives zero pending cards.
+    expect(
+      registry.get(atoms.pendingCardsAtom({ environmentId: ENV_B, threadId: LEAD_THREAD_G1 })),
+    ).toEqual([]);
+
+    const allCards = [...hostACards, ...hostBCards];
+    expect(hostACards).toHaveLength(4);
+    expect(hostBCards).toHaveLength(4);
+    expect(new Set(allCards.map((c) => c.key)).size).toBe(8);
+
+    // Every Host A card routes to (ENV_A, PROJ_A, SHARED_WORKER) and every Host B card to (ENV_B, PROJ_B, SHARED_WORKER).
+    expect(hostACards.map((c) => c.kind).toSorted()).toEqual([
+      "approval",
+      "question",
+      "secret",
+      "sign-in",
+    ]);
+    for (const card of hostACards) {
+      expect(card.target.environmentId).toBe(ENV_A);
+      expect(card.target.projectId).toBe(PROJ_A);
+      expect(card.target.threadId).toBe(SHARED_WORKER);
+    }
+    expect(hostBCards.map((c) => c.kind).toSorted()).toEqual([
+      "approval",
+      "question",
+      "secret",
+      "sign-in",
+    ]);
+    for (const card of hostBCards) {
+      expect(card.target.environmentId).toBe(ENV_B);
+      expect(card.target.projectId).toBe(PROJ_B);
+      expect(card.target.threadId).toBe(SHARED_WORKER);
+    }
+
+    // Sticky front focus keeps Host B's question card in front even when Host A has an approval card with identical requestId.
+    const hostBQuestionKey = scopedPendingCardKey(
+      ENV_B,
+      SHARED_WORKER,
+      "question",
+      SHARED_RUNTIME_REQ,
+    );
+    const hostAQuestionKey = scopedPendingCardKey(
+      ENV_A,
+      SHARED_WORKER,
+      "question",
+      SHARED_RUNTIME_REQ,
+    );
+    expect(hostBQuestionKey).not.toBe(hostAQuestionKey);
+    const stickyFront = orderStickyPendingCards(allCards, hostBQuestionKey);
+    expect(stickyFront[0]?.key).toBe(hostBQuestionKey);
+    expect(stickyFront[0]?.target.environmentId).toBe(ENV_B);
+    expect(stickyFront[0]?.target.projectId).toBe(PROJ_B);
+
+    // 3. Authoritative capability removal on Host B clears Host B's snapshot & cards without touching Host A.
+    expect(registry.get(supAtoms.environmentStateAtom(ENV_A)).snapshot.bindings).toHaveLength(1);
+    expect(registry.get(supAtoms.environmentStateAtom(ENV_B)).snapshot.bindings).toHaveLength(2);
+
+    registry.set(configB, { environment: { capabilities: {} } } as unknown as ConfigArg);
+    const removedB = registry.get(supAtoms.environmentStateAtom(ENV_B));
+    expect(removedB.supported).toBe(false);
+    expect(removedB.freshness).toBe("unavailable");
+    expect(removedB.snapshot).toEqual(EMPTY_LEAD_SUPERVISION_SNAPSHOT);
+    expect(
+      registry.get(atoms.pendingCardsAtom({ environmentId: ENV_B, threadId: LEAD_THREAD_G2 })),
+    ).toEqual([]);
+    expect(registry.get(supAtoms.environmentStateAtom(ENV_A)).snapshot.bindings).toHaveLength(1);
+    expect(
+      registry.get(atoms.pendingCardsAtom({ environmentId: ENV_A, threadId: PM_THREAD })),
+    ).toHaveLength(4);
+  });
 });
