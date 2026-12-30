@@ -742,6 +742,7 @@ export const make = Effect.gen(function* () {
         ...retryableRuns,
         ...queuedRunsInDeliveryOrder({ runs: queuedRuns, messages: queuedMessages }),
       ];
+      const queuedMessagesById = new Map(queuedMessages.map((message) => [message.id, message]));
       for (const [index, run] of heldRuns.entries()) {
         // A committed secret answer remains queued for delivery after activation.
         if (secretWakeIds.has(run.userMessageId)) continue;
@@ -750,6 +751,14 @@ export const make = Effect.gen(function* () {
           continue;
         }
         if (run.queueHeld === true && retryableRuns.length === 0) continue;
+        const message = queuedMessagesById.get(run.userMessageId);
+        const recoveredQuestionHold =
+          questions.length > 0 &&
+          run.queueHeld !== true &&
+          message?.creationSource === "mcp" &&
+          message.scheduledTaskId === undefined &&
+          message.notification === undefined &&
+          message.delegatedCompletion === undefined;
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -761,6 +770,7 @@ export const make = Effect.gen(function* () {
             ...run,
             status: "queued",
             queueHeld: true,
+            ...(recoveredQuestionHold ? { questionHeld: true as const } : {}),
             ...(retryableRuns.length === 0 ? {} : { queuePosition: index + 1 }),
           },
         });

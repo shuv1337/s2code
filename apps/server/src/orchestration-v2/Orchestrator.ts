@@ -1453,6 +1453,16 @@ function hasNonValidationProviderFailure(
   return failureClass !== undefined && failureClass !== "validation_error";
 }
 
+function releaseQueuedRunHold(run: OrchestrationV2Run): OrchestrationV2Run {
+  const { questionHeld: _questionHeld, ...released } = run;
+  return { ...released, queueHeld: false };
+}
+
+function holdQueuedRunGenerally(run: OrchestrationV2Run): OrchestrationV2Run {
+  const { questionHeld: _questionHeld, ...held } = run;
+  return { ...held, queueHeld: true };
+}
+
 function nextQueuedRun(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
 ): OrchestrationV2Run | undefined {
@@ -3590,7 +3600,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: { ...run, queueHeld: true },
+              payload: holdQueuedRunGenerally(run),
             })),
         );
         return unheld.length > 0;
@@ -4628,10 +4638,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       item.type === "user_message" && isUnreadSteer(item) ? [item.messageId] : [],
     );
     const messages = yield* projectionStore.getMessagesById(threadId, [
+      completed.userMessageId,
       ...held.map((run) => run.userMessageId),
       ...pendingOrActiveRuns.map((run) => run.userMessageId),
       ...unreadSteerMessageIds,
     ]);
+    const completedIsQuestionAnswer =
+      messages.get(completed.userMessageId)?.answersQuestionRequestId !== undefined;
     const questionBlocksMcpRelease =
       pendingMessageQuestionRequestIds(projection).length > 0 ||
       pendingOrActiveRuns.some(
@@ -4654,8 +4667,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? []
         : yield* runsHeldByCompactionRestart(threadId, completed);
     const now = yield* DateTime.now;
-    const released = held.filter(
-      (run) => unattended.has(run.userMessageId) || heldByRestart.includes(run.id),
+    const released = held.filter((run) =>
+      completedIsQuestionAnswer
+        ? !questionBlocksMcpRelease &&
+          run.questionHeld === true &&
+          unattended.has(run.userMessageId)
+        : (unattended.has(run.userMessageId) &&
+            (!questionBlocksMcpRelease || run.questionHeld !== true)) ||
+          heldByRestart.includes(run.id),
     );
     if (released.length === 0) return;
     yield* writeSystemEvents(
@@ -4665,7 +4684,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: { ...run, queueHeld: false },
+        payload: releaseQueuedRunHold(run),
+      })),
+    );
+  });
+
+  const clearQuestionOnlyHoldsOnFailureOrStop = Effect.fn(
+    "Orchestrator.clearQuestionOnlyHoldsOnFailureOrStop",
+  )(function* (threadId: ThreadId, ended: OrchestrationV2Run) {
+    const held = yield* projectionStore.getHeldQueuedRuns(threadId);
+    const questionHeld = held.filter((run) => run.questionHeld === true);
+    if (questionHeld.length === 0) return;
+    let upgradesHold = ended.status === "interrupted";
+    if (!upgradesHold && ended.status === "failed") {
+      const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["error"],
+        turnItemStatuses: ["failed"],
+        turnItemRunIds: [ended.id],
+      });
+      upgradesHold = hasNonValidationProviderFailure(ended, turnItems);
+    }
+    if (!upgradesHold) return;
+    const now = yield* DateTime.now;
+    yield* writeSystemEvents(
+      questionHeld.map((run) => ({
+        type: "run.updated" as const,
+        threadId,
+        runId: run.id,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: holdQueuedRunGenerally(run),
       })),
     );
   });
@@ -4738,7 +4786,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .filter((message) => message.createdBy !== "user" || message.scheduledTaskId !== undefined)
         .map((message) => message.id),
     );
-    const released = held.filter((run) => unattended.has(run.userMessageId));
+    const released = held.filter(
+      (run) => run.questionHeld === true && unattended.has(run.userMessageId),
+    );
     if (released.length === 0) return;
     const now = yield* DateTime.now;
     yield* writeSystemEvents(
@@ -4748,7 +4798,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: { ...run, queueHeld: false },
+        payload: releaseQueuedRunHold(run),
       })),
     );
   });
@@ -10840,8 +10890,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: held.id,
         providerInstanceId: held.providerInstanceId,
         occurredAt: releasedAt,
-        payload: { ...held, queueHeld: false },
+        payload: releaseQueuedRunHold(held),
       });
+    }
+    if (userReleasesGeneralHold && pendingMessageQuestionIds.length > 0) {
+      for (const held of heldQueuedRuns) {
+        if (held.questionHeld === true || heldRunsToRelease.includes(held)) continue;
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: held.id,
+          providerInstanceId: held.providerInstanceId,
+          occurredAt: releasedAt,
+          payload: { ...held, queueHeld: true, questionHeld: true as const },
+        });
+      }
     }
     if (shouldQueue) {
       if (pendingMergeBackTransfers.length > 0) {
@@ -10971,20 +11037,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }),
               ),
             );
-      const hasNonQuestionHeldRun =
-        heldQueuedRuns.length > 0 &&
-        (pendingMessageQuestionIds.length === 0 ||
-          heldQueuedRuns.some(
-            (candidate) =>
-              !isDirectMcpMessage(
-                heldMessages?.get(candidate.userMessageId) ??
-                  projection.messages.find((message) => message.id === candidate.userMessageId),
-              ),
-          ));
-      const hasGeneralStopOrFailureHold =
-        heldQueuedRuns.length > 0 &&
-        pendingMessageQuestionIds.length > 0 &&
-        !hasNonQuestionHeldRun &&
+      const queueIsHeld = heldQueuedRuns.some((candidate) => candidate.questionHeld !== true);
+      // Compute Stop/failure/worktree holds independently of pending-question state so a direct
+      // MCP queue run only receives a question-only tag when no general hold is already active.
+      const hasActiveStopOrFailureHold =
+        heldForPendingMessageQuestion &&
         (worktreeSetupUnresolved ||
           (activeRun !== undefined &&
             (yield* stopReachedRun(command, command.threadId, activeRun.id))) ||
@@ -10993,7 +11050,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (yield* stopReachedRun(command, command.threadId, latestRun.id)) ||
               (latestRun.status === "failed" &&
                 hasNonValidationProviderFailure(latestRun, projection.turnItems)))));
-      const queueIsHeld = hasNonQuestionHeldRun || hasGeneralStopOrFailureHold;
       const isQuestionAnswer =
         options?.preserveQueueHold === true || answersQuestionRequestId !== undefined;
       // Card answers (including agent-provided answers and unread steer fallbacks) and fresh task
@@ -11043,17 +11099,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
-        ...(worktreeMissingRun !== undefined ||
-        heldForPendingMessageQuestion ||
-        stoppedFollowUp ||
-        steerFollowUpSource?.status === "cancelled" ||
-        (!userReleasesGeneralHold &&
-          heldRunsToRelease.length === 0 &&
-          queueIsHeld &&
-          !skipsInheritedHold &&
-          queuedRunStop?.skipsHeldQueue !== true)
-          ? { queueHeld: true }
-          : {}),
+        ...(heldForPendingMessageQuestion &&
+        worktreeMissingRun === undefined &&
+        !stoppedFollowUp &&
+        steerFollowUpSource?.status !== "cancelled" &&
+        !hasActiveStopOrFailureHold &&
+        !queueIsHeld
+          ? { queueHeld: true, questionHeld: true as const }
+          : worktreeMissingRun !== undefined ||
+              heldForPendingMessageQuestion ||
+              stoppedFollowUp ||
+              steerFollowUpSource?.status === "cancelled" ||
+              (!userReleasesGeneralHold &&
+                heldRunsToRelease.length === 0 &&
+                queueIsHeld &&
+                !skipsInheritedHold &&
+                queuedRunStop?.skipsHeldQueue !== true)
+            ? { queueHeld: true }
+            : {}),
         queuePosition:
           promotedRun?.queuePosition ??
           (command.steerFollowUpAfterRunOrdinal === undefined
@@ -15194,28 +15257,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command));
         yield* refuseMovedThread(command, thread.handoff);
-        if (command.modelSelection !== undefined) {
-          if (runs.length === 0) {
-            answerModel = command.modelSelection;
-          } else if (runs.every((run) => run.status === "queued" && run.queueHeld === true)) {
-            const heldMessages = yield* projectionStore
-              .getMessagesById(
-                command.threadId,
-                runs.map((run) => run.userMessageId),
-              )
-              .pipe(mapDispatchError(command));
-            if (
-              runs.every((run) => {
-                const message = heldMessages.get(run.userMessageId);
-                return (
-                  message !== undefined &&
-                  (message.createdBy !== "user" || message.scheduledTaskId !== undefined)
-                );
-              })
-            ) {
-              answerModel = command.modelSelection;
-            }
-          }
+        if (
+          command.modelSelection !== undefined &&
+          runs.every((run) => run.status === "queued" && run.questionHeld === true)
+        ) {
+          answerModel = command.modelSelection;
         }
         const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
         if (
@@ -15830,7 +15876,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Retry worktree setup or choose a workspace before resuming the queue.",
         });
       }
-      return { ...queuedRun, queueHeld: false };
+      return releaseQueuedRunHold(queuedRun);
     });
     // The ended turn's reaction already skipped this message, so nothing else would start it.
     const startsReleased =
@@ -16908,17 +16954,47 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       type: "run.updated",
       payload: { ...state.run, status: "preparing", completedAt: null },
     });
-    // Messages held by this preparation follow the run again. A later run's hold stays in place.
+    // Messages held by this preparation follow the run again. A later run's hold stays in place,
+    // and direct-MCP messages stay held behind any open message-backed question.
     const preparationOwnsQueue = latestExecutedRun(projection.runs)?.id === state.run.id;
-    for (const run of projection.runs) {
-      if (!preparationOwnsQueue || run.status !== "queued" || run.queueHeld !== true) continue;
+    const heldQueued = preparationOwnsQueue
+      ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
+      : [];
+    const hasPendingMessageQuestion =
+      heldQueued.length > 0 &&
+      pendingMessageQuestionRequestIds(
+        yield* loadProjectionForCommand(command, ["runtimeRequests"], {
+          runtimeRequestStatuses: ["pending"],
+        }),
+      ).length > 0;
+    const heldMessages = hasPendingMessageQuestion
+      ? yield* projectionStore
+          .getMessagesById(
+            command.threadId,
+            heldQueued.map((run) => run.userMessageId),
+          )
+          .pipe(mapDispatchError(command))
+      : undefined;
+    for (const run of heldQueued) {
+      if (hasPendingMessageQuestion && isDirectMcpMessage(heldMessages?.get(run.userMessageId))) {
+        if (run.questionHeld === true) continue;
+        yield* emitEvent({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: run.id,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: { ...run, queueHeld: true, questionHeld: true as const },
+        });
+        continue;
+      }
       yield* emitEvent({
         type: "run.updated",
         threadId: command.threadId,
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: { ...run, queueHeld: false },
+        payload: releaseQueuedRunHold(run),
       });
     }
   });
@@ -17603,14 +17679,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         continue;
       }
-      if (run.queueHeld === true) continue;
+      if (run.queueHeld === true && run.questionHeld !== true) continue;
       yield* emitEvent({
         type: "run.updated",
         threadId: thread.id,
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: input.now,
-        payload: { ...run, queueHeld: true },
+        payload: holdQueuedRunGenerally(run),
       });
     }
     const pullRequests = thread.pullRequests ?? [];
@@ -19322,7 +19398,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: { ...run, queueHeld: false },
+          payload: releaseQueuedRunHold(run),
         });
       }
     },
@@ -21341,7 +21417,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             runId: run.id,
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
-            payload: { ...(moved.find(({ id }) => id === run.id) ?? run), queueHeld: false },
+            payload: releaseQueuedRunHold(moved.find(({ id }) => id === run.id) ?? run),
           });
         }
         if (queued.length === 0) {
@@ -22523,7 +22599,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId,
             (run.status === "completed"
               ? releaseCompletedRunHolds(threadId, run)
-              : Effect.void
+              : run.status === "failed" || run.status === "interrupted"
+                ? clearQuestionOnlyHoldsOnFailureOrStop(threadId, run)
+                : Effect.void
             ).pipe(
               Effect.andThen(
                 requeueUnreadSteers(threadId, [run.id]).pipe(

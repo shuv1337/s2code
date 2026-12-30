@@ -10084,16 +10084,23 @@ describe("OrchestratorMcpService pending question send queue (#765)", () => {
             providerThreadId: idleProjection.runs.at(-1)!.providerThreadId,
           });
 
-          for (const mode of ["auto", "steer"] as const) {
+          for (const sendInput of [
+            { mode: "auto" as const },
+            { mode: "steer" as const },
+            { mode: "restart" as const },
+            { mode: "steer" as const, freshContext: true },
+            { mode: "restart" as const, outputSchema: { type: "object" } },
+          ]) {
             const refused = yield* service
               .sendToThread(childScope, {
                 threadId: parentThreadId,
                 message: "Persisted child update",
-                mode,
+                ...sendInput,
                 clientRequestId: msgKey,
               })
               .pipe(Effect.flip);
             assert.equal(refused.code, "thread_not_sendable");
+            assert.include(refused.message, 'mode "queue"');
           }
 
           const held = yield* service.sendToThread(childScope, {
@@ -10694,6 +10701,262 @@ describe("OrchestratorMcpService pending question send queue (#765)", () => {
             )?.queueHeld,
             true,
           );
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "preserves prior Stop and provider-failure holds when answering a question, and keeps MCP runs held across worktree preparation retry",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-question-r1-holds");
+        const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId,
+          driver,
+          model: modelSelection.model,
+          cwd,
+          capabilities: CodexProviderCapabilities,
+          turns,
+        });
+        const layerTest = OrchestratorMcpService.layer.pipe(
+          Layer.provideMerge(
+            McpToolkitSupport.makeMcpTestBaseLayer({
+              name: "q765-r1-holds",
+              adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
+              environmentDescriptor: defaultEnvDescriptor,
+            }),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const childId = ThreadId.make("thread:q765-r1-child");
+          const stoppedParentId = ThreadId.make("thread:q765-r1-stopped");
+          const failedParentId = ThreadId.make("thread:q765-r1-failed");
+          const worktreeParentId = ThreadId.make("thread:q765-r1-worktree");
+
+          for (const [id, worktreePath] of [
+            [childId, cwd],
+            [stoppedParentId, cwd],
+            [failedParentId, cwd],
+            [worktreeParentId, null],
+          ] as const) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`create:${id}`),
+              threadId: id,
+              projectId,
+              title: id,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath,
+              createdBy: "user",
+              creationSource: "web",
+            });
+          }
+          const childScope = yield* startLiveCallerScope(childId);
+
+          const finishFirstTurn = (targetId: ThreadId, outcome: "completed" | "failed") =>
+            Effect.gen(function* () {
+              const turnIndex = turns.length;
+              const started = yield* orchestrator.streamDomainEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "provider-turn.updated" &&
+                    event.threadId === targetId &&
+                    event.payload.status === "running",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.forkScoped,
+              );
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`first:${targetId}`),
+                threadId: targetId,
+                messageId: MessageId.make(`msg:first:${targetId}`),
+                text: "Initial turn",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+              yield* worker.drain();
+              yield* Fiber.join(started);
+              yield* completeTurn(targetId, turns[turnIndex]!, outcome);
+              yield* worker.drain();
+            });
+
+          // 1. Completed run + pending question + MCP queue -> Stop -> answer -> MCP stays held.
+          yield* finishFirstTurn(stoppedParentId, "completed");
+          const stopReqId = RuntimeRequestId.make("req:r1-stopped");
+          yield* seedQuestion({
+            threadId: stoppedParentId,
+            requestId: stopReqId,
+            capability: { type: "message" },
+          });
+          const stoppedQueued = yield* service.sendToThread(childScope, {
+            threadId: stoppedParentId,
+            message: "Should stay held after Stop + answer",
+            mode: "queue",
+            clientRequestId: "k-r1-stopped",
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make("stop:r1-stopped"),
+            threadId: stoppedParentId,
+          });
+          const stopAnswerIndex = turns.length;
+          const stopAnswerRunning = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" &&
+                event.threadId === stoppedParentId &&
+                event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("answer:r1-stopped"),
+            threadId: stoppedParentId,
+            requestId: stopReqId,
+            answers: { choice: "Ship" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(stopAnswerRunning);
+          yield* completeTurn(stoppedParentId, turns[stopAnswerIndex]!);
+          yield* worker.drain();
+          assert.lengthOf(turns, stopAnswerIndex + 1);
+          const stoppedRunAfterAnswer = (yield* orchestrator.getThreadProjection(
+            stoppedParentId,
+          )).runs.find((run) => run.id === stoppedQueued.runId);
+          assert.equal(stoppedRunAfterAnswer?.status, "queued");
+          assert.equal(stoppedRunAfterAnswer?.queueHeld, true);
+          assert.equal(stoppedRunAfterAnswer?.questionHeld, undefined);
+
+          // 2. Non-validation provider failure + pending question + MCP queue -> answer -> MCP stays held.
+          yield* finishFirstTurn(failedParentId, "failed");
+          const failReqId = RuntimeRequestId.make("req:r1-failed");
+          yield* seedQuestion({
+            threadId: failedParentId,
+            requestId: failReqId,
+            capability: { type: "message" },
+          });
+          const failedQueued = yield* service.sendToThread(childScope, {
+            threadId: failedParentId,
+            message: "Should stay held after failure + answer",
+            mode: "queue",
+            clientRequestId: "k-r1-failed",
+          });
+          const failAnswerIndex = turns.length;
+          const failAnswerRunning = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" &&
+                event.threadId === failedParentId &&
+                event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("answer:r1-failed"),
+            threadId: failedParentId,
+            requestId: failReqId,
+            answers: { choice: "Ship" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(failAnswerRunning);
+          yield* completeTurn(failedParentId, turns[failAnswerIndex]!);
+          yield* worker.drain();
+          assert.lengthOf(turns, failAnswerIndex + 1);
+          const failedRunAfterAnswer = (yield* orchestrator.getThreadProjection(
+            failedParentId,
+          )).runs.find((run) => run.id === failedQueued.runId);
+          assert.equal(failedRunAfterAnswer?.status, "queued");
+          assert.equal(failedRunAfterAnswer?.queueHeld, true);
+          assert.equal(failedRunAfterAnswer?.questionHeld, undefined);
+
+          // 3. Worktree preparation retry clears user hold while keeping MCP question hold intact.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("prep:start"),
+            threadId: worktreeParentId,
+            messageId: MessageId.make("msg:prep:start"),
+            text: "Prepare worktree",
+            attachments: [],
+            dispatchMode: {
+              type: "defer_start",
+              workspaceStrategy: { type: "worktree", baseRef: "main", branch: "main" },
+            },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const prepRun = (yield* orchestrator.getThreadProjection(worktreeParentId)).runs[0]!;
+          yield* orchestrator.dispatch({
+            type: "prepared-run.fail",
+            commandId: CommandId.make("prep:fail"),
+            threadId: worktreeParentId,
+            runId: prepRun.id,
+            failure: {
+              class: "provider_error",
+              message: "worktree create failed",
+              code: "workspace_preparation_failed",
+              retryable: true,
+            },
+          });
+          yield* seedQuestion({
+            threadId: worktreeParentId,
+            requestId: RuntimeRequestId.make("req:r1-worktree"),
+            capability: { type: "message" },
+          });
+          const mcpDuringWorktreeFail = yield* service.sendToThread(childScope, {
+            threadId: worktreeParentId,
+            message: "MCP held behind question and worktree",
+            mode: "queue",
+            clientRequestId: "k-r1-worktree",
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("prep:user-queued"),
+            threadId: worktreeParentId,
+            messageId: MessageId.make("msg:prep:user-queued"),
+            text: "User follow-up behind worktree",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* orchestrator.dispatch({
+            type: "prepared-run.retry",
+            commandId: CommandId.make("prep:retry"),
+            threadId: worktreeParentId,
+            runId: prepRun.id,
+          });
+          const afterRetry = yield* orchestrator.getThreadProjection(worktreeParentId);
+          const mcpAfterRetry = afterRetry.runs.find(
+            (run) => run.id === mcpDuringWorktreeFail.runId,
+          );
+          const userAfterRetry = afterRetry.runs.find(
+            (run) => run.userMessageId === MessageId.make("msg:prep:user-queued"),
+          );
+          assert.equal(mcpAfterRetry?.queueHeld, true);
+          assert.equal(mcpAfterRetry?.questionHeld, true);
+          assert.equal(userAfterRetry?.queueHeld, false);
         }).pipe(Effect.provide(layerTest));
       }),
   );

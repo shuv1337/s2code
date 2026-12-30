@@ -1299,6 +1299,25 @@ const make = Effect.gen(function* () {
     const replaysWithoutTarget =
       explicitSteer && steerableRun === undefined && (yield* hasReceipt(input.commandId));
     if (mode === "restart" && steerableRun === undefined && !replaysWithoutTarget) {
+      if (input.creationSource === "mcp" && input.scheduledTaskId === undefined) {
+        const { runtimeRequests } = yield* getProjectThreadRecords(input, ["runtimeRequests"], {
+          runtimeRequestStatuses: ["pending"],
+        });
+        const requestIds = runtimeRequests.flatMap((request) =>
+          request.status === "pending" &&
+          request.kind === "user_input" &&
+          request.responseCapability.type === "message"
+            ? [request.id]
+            : [],
+        );
+        if (requestIds.length > 0) {
+          return yield* new Orchestrator.OrchestratorSteerBlockedByQuestionError({
+            commandId: input.commandId,
+            threadId: input.threadId,
+            requestIds,
+          });
+        }
+      }
       return yield* new ThreadManagementNoSteerableRunError({ threadId: input.threadId });
     }
     // With nothing to steer, a steer starts or queues a turn as `auto` does. The intent lets
@@ -1366,7 +1385,7 @@ const make = Effect.gen(function* () {
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       dispatchMode,
       ...(deliveryIntent === "auto" || deliveryIntent === "steer" ? { deliveryIntent } : {}),
-      ...(mode === "queue" ? { explicitQueue: true as const } : {}),
+      ...(input.mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
     });
