@@ -12,15 +12,19 @@ import type {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as LeadSupervision from "./LeadSupervision.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as SupervisorDelivery from "./SupervisorDelivery.ts";
 import {
   delegatedTaskRuns,
   isQuietFollowup,
@@ -38,12 +42,31 @@ export class DelegatedTaskQuestionReactor extends Context.Service<
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const leadSupervision = yield* Effect.serviceOption(LeadSupervision.LeadSupervision);
+  const supervisorDelivery = yield* Effect.serviceOption(SupervisorDelivery.SupervisorDelivery);
+  const environmentIdentity = yield* Effect.serviceOption(
+    ServerEnvironment.ServerEnvironmentIdentity,
+  );
+  const hereId = Option.isSome(environmentIdentity)
+    ? yield* environmentIdentity.value.getEnvironmentId
+    : undefined;
+
+  const isSupervisedChild = Effect.fnUntraced(function* (childThreadId: ThreadId) {
+    if (Option.isNone(leadSupervision) || hereId === undefined) return false;
+    const match = yield* leadSupervision.value.getSupervisorForThread({
+      environmentId: hereId,
+      threadId: childThreadId,
+    });
+    return match !== null;
+  });
 
   const wakeParent = Effect.fnUntraced(function* (
     task: OrchestrationV2Subagent,
     request: OrchestrationV2RuntimeRequest,
   ) {
     if (task.childThreadId === null) return;
+    // Supervised children route question wakes through SupervisorDelivery -> logical LeadRef.
+    if (yield* isSupervisedChild(task.childThreadId)) return;
     const key = `${task.threadId}:${request.id}`;
     const label = reportLabel(task.title?.trim() || task.prompt);
     const situation =
@@ -199,6 +222,14 @@ const make = Effect.gen(function* () {
       const request = yield* projections.getRuntimeRequest(event.threadId, event.payload.id);
       if (event.payload.status !== "pending" || request?.status !== "pending") {
         yield* cancelQueuedWakes(parentThreadId, [event.payload.id]);
+        if (Option.isSome(supervisorDelivery) && hereId !== undefined) {
+          yield* supervisorDelivery.value
+            .cancelPendingWakesForRequest(
+              { environmentId: hereId, threadId: event.threadId },
+              event.payload.id,
+            )
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
         return;
       }
       const {

@@ -326,6 +326,108 @@ describe("runMigrations", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect(
+    "upgrades fork ledger from 0011 to 0012 for supervisor deliveries while preserving upstream ledger",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        const upstreamBefore = yield* history;
+
+        // Simulate a database at fork ledger 0011 before 0012_SupervisorDelivery ran.
+        yield* sql`DROP TABLE shuv_supervisor_deliveries`;
+        yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 12`;
+
+        yield* runMigrations();
+        // Repeat startup is idempotent and leaves the upstream ledger untouched.
+        assert.deepStrictEqual(yield* runMigrations(), []);
+        assert.deepStrictEqual(yield* history, upstreamBefore);
+
+        const forkRows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+          SELECT migration_id, name FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id = 12
+        `;
+        assert.deepStrictEqual(forkRows, [{ migration_id: 12, name: "SupervisorDelivery" }]);
+
+        // Valid insert succeeds; invalid event_kind or generation fail CHECK constraints.
+        yield* sql`
+          INSERT INTO shuv_supervisor_deliveries (
+            event_key, recipient_home_environment_id, recipient_lead_id,
+            source_environment_id, source_thread_id, event_kind,
+            payload_fingerprint, payload_json, state,
+            claimed_generation, attempt_count, created_at, updated_at
+          ) VALUES (
+            'evt-1', 'env-1', 'lead-a',
+            'env-1', 'thread-w1', 'completion',
+            'fp-1', '{}', 'pending',
+            NULL, 0, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+          )
+        `;
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_deliveries (
+                event_key, recipient_home_environment_id, recipient_lead_id,
+                source_environment_id, source_thread_id, event_kind,
+                payload_fingerprint, payload_json, state,
+                attempt_count, created_at, updated_at
+              ) VALUES (
+                'evt-bad-kind', 'env-1', 'lead-a',
+                'env-1', 'thread-w1', 'unknown',
+                'fp-2', '{}', 'pending',
+                0, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_deliveries (
+                event_key, recipient_home_environment_id, recipient_lead_id,
+                source_environment_id, source_thread_id, event_kind,
+                payload_fingerprint, payload_json, state,
+                claimed_generation, attempt_count, created_at, updated_at
+              ) VALUES (
+                'evt-bad-gen', 'env-1', 'lead-a',
+                'env-1', 'thread-w1', 'question',
+                'fp-3', '{}', 'dispatched',
+                0, 0, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+
+        // Partial indexes serve local pending retry drains and local dispatched rotation reconciliation.
+        const pendingPlan = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT event_key FROM shuv_supervisor_deliveries
+          WHERE state = 'pending'
+            AND (next_retry_at IS NULL OR next_retry_at <= '2026-12-30T00:01:00.000Z')
+          ORDER BY created_at
+        `;
+        assert.isTrue(
+          pendingPlan.some((row) =>
+            row.detail.includes("shuv_supervisor_deliveries_pending_retry_idx"),
+          ),
+          pendingPlan.map((row) => row.detail).join("\n"),
+        );
+
+        const dispatchedPlan = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT event_key FROM shuv_supervisor_deliveries
+          WHERE state = 'dispatched'
+            AND recipient_home_environment_id = 'env-1'
+            AND recipient_lead_id = 'lead-a'
+        `;
+        assert.isTrue(
+          dispatchedPlan.some((row) =>
+            row.detail.includes("shuv_supervisor_deliveries_dispatched_lead_idx"),
+          ),
+          dispatchedPlan.map((row) => row.detail).join("\n"),
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("builds the authored and resuming message indexes past a malformed user message", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

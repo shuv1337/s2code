@@ -1266,6 +1266,13 @@ const make = Effect.gen(function* () {
     const { thread, task } = yield* readTask(parentThreadId, taskId);
     const remote = task?.remoteChild;
     if (remote === undefined || task?.result !== null) return;
+    if (remote.environmentId === hereId && Option.isSome(leadSupervision)) {
+      const sup = yield* leadSupervision.value.getSupervisorForThread({
+        environmentId: hereId,
+        threadId: remote.threadId,
+      });
+      if (sup !== null) return;
+    }
     for (const id of pending) {
       if (known.has(id)) continue;
       if (thread.archivedAt !== null || thread.deletedAt !== null) {

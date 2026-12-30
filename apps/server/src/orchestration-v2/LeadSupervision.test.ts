@@ -21,7 +21,7 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -36,6 +36,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -104,6 +105,7 @@ const createThread = (
   options?: {
     readonly projectId?: ProjectId;
     readonly runtimeMode?: RuntimeMode;
+    readonly interactionMode?: ProviderInteractionMode;
     readonly linkOrigin?: OrchestrationV2LinkOrigin;
   },
 ) =>
@@ -119,7 +121,7 @@ const createThread = (
       title: `Thread ${threadId}`,
       modelSelection,
       runtimeMode: options?.runtimeMode ?? "full-access",
-      interactionMode: "default",
+      interactionMode: options?.interactionMode ?? "default",
       branch: null,
       worktreePath: null,
       ...(options?.linkOrigin ? { linkOrigin: options.linkOrigin } : {}),
@@ -886,5 +888,289 @@ describe("LeadSupervision", () => {
           expect(exactDepth.edge?.parent).toEqual(chainRefs[29]);
         }),
       ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "enforces interactionMode ceilings, caller-scoped receipts with pre-replay auth, and retired-lead rebind mode checks",
+    () =>
+      Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+
+        const defaultThread = ThreadId.make("thread:im-default");
+        const planThread = ThreadId.make("thread:im-plan");
+        const workerDefault = ThreadId.make("thread:im-worker-default");
+        const leadNextPlan = ThreadId.make("thread:im-next-plan");
+        const parentPlanThread = ThreadId.make("thread:im-parent-plan");
+        yield* createThread(defaultThread, { interactionMode: "default" });
+        yield* createThread(planThread, { interactionMode: "plan" });
+        yield* createThread(workerDefault, { interactionMode: "default" });
+        yield* createThread(leadNextPlan, { interactionMode: "plan" });
+        yield* createThread(parentPlanThread, { interactionMode: "plan" });
+
+        const leadA = leadRef("lead:im-a");
+        const leadParent = leadRef("lead:im-parent");
+        const leadChild = leadRef("lead:im-child");
+
+        // A plan-ceiling caller cannot bind a default-interactionMode thread.
+        const deniedPlanCaller = yield* Effect.flip(
+          supervision.dispatch(bindCmd("cmd:im-1", leadA, "lead", defaultThread), {
+            callerMaxRuntimeMode: "full-access",
+            callerMaxInteractionMode: "plan",
+            callerNamespace: "client:narrow",
+          }),
+        );
+        expect(deniedPlanCaller.reason).toBe("capability_denied");
+
+        // Two independent MCP namespaces using the exact same commandId do not collide or leak receipts.
+        const firstController = yield* supervision.dispatch(
+          bindCmd("cmd:shared-id", leadA, "lead", defaultThread),
+          {
+            callerMaxRuntimeMode: "full-access",
+            callerMaxInteractionMode: "default",
+            callerNamespace: "client:controller-a",
+          },
+        );
+        expect(firstController.replayed).toBe(false);
+
+        const secondController = yield* supervision.dispatch(
+          bindCmd("cmd:shared-id", leadParent, "lead", parentPlanThread),
+          {
+            callerMaxRuntimeMode: "full-access",
+            callerMaxInteractionMode: "plan",
+            callerNamespace: "client:controller-b",
+          },
+        );
+        expect(secondController.replayed).toBe(false);
+        expect(secondController.binding?.lead).toEqual(leadParent);
+
+        // Replaying controller-a's commandId after narrowing its ceiling fails authorization BEFORE replay.
+        const replayDeniedAfterNarrow = yield* Effect.flip(
+          supervision.dispatch(bindCmd("cmd:shared-id", leadA, "lead", defaultThread), {
+            callerMaxRuntimeMode: "full-access",
+            callerMaxInteractionMode: "plan",
+            callerNamespace: "client:controller-a",
+          }),
+        );
+        expect(replayDeniedAfterNarrow.reason).toBe("capability_denied");
+
+        // Same controller with matching ceiling still replays cleanly.
+        const replayOk = yield* supervision.dispatch(
+          bindCmd("cmd:shared-id", leadA, "lead", defaultThread),
+          {
+            callerMaxRuntimeMode: "full-access",
+            callerMaxInteractionMode: "default",
+            callerNamespace: "client:controller-a",
+          },
+        );
+        expect(replayOk.replayed).toBe(true);
+
+        // Retired-lead rebind enforces parent non-increasing mode checks.
+        yield* supervision.dispatch(bindCmd("cmd:im-child-bind", leadChild, "lead", planThread));
+        yield* supervision.dispatch(
+          reparentCmd("cmd:im-link-child", { kind: "lead", lead: leadChild }, null, 0, leadParent),
+        );
+        yield* supervision.dispatch({
+          type: "lead.retire",
+          commandId: CommandId.make("cmd:im-child-retire"),
+          lead: leadChild,
+          expectedGeneration: PositiveInt.make(1),
+        });
+        // Rebinding retired leadChild onto a default-interactionMode thread while parent is plan must fail.
+        const rebindAboveParent = yield* Effect.flip(
+          supervision.dispatch(
+            bindCmd("cmd:im-child-rebind-bad", leadChild, "lead", workerDefault, {
+              expectedGeneration: 1,
+              expectedThread: null,
+            }),
+          ),
+        );
+        expect(rebindAboveParent.reason).toBe("capability_denied");
+
+        // Rebinding onto a plan thread under plan parent succeeds.
+        const rebindOk = yield* supervision.dispatch(
+          bindCmd("cmd:im-child-rebind-ok", leadChild, "lead", leadNextPlan, {
+            expectedGeneration: 1,
+            expectedThread: null,
+          }),
+        );
+        expect(rebindOk.binding?.generation).toBe(2);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "revalidates runtime/interaction mode changes and syncs project moves via lifecycle events and startup reconciliation",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const engine = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const supervision = yield* LeadSupervision.LeadSupervision;
+
+          const leadThread = ThreadId.make("thread:reval-lead");
+          const workerThread = ThreadId.make("thread:reval-worker");
+          yield* createThread(leadThread, { runtimeMode: "auto", interactionMode: "default" });
+          yield* createThread(workerThread, {
+            runtimeMode: "approval-required",
+            interactionMode: "plan",
+          });
+
+          const lead = leadRef("lead:reval");
+          const worker = workerSubject(workerThread);
+          yield* supervision.dispatch(bindCmd("cmd:reval-bind", lead, "lead", leadThread));
+          yield* supervision.dispatch(reparentCmd("cmd:reval-adopt", worker, null, 0, lead));
+
+          yield* supervision.start();
+
+          const waitForSnapshot = (
+            predicate: (snap: {
+              readonly bindings: ReadonlyArray<{
+                readonly lead: LeadRef;
+                readonly state: string;
+                readonly target: { readonly projectId: ProjectId };
+              }>;
+              readonly edges: ReadonlyArray<{
+                readonly child: SupervisedSubject;
+                readonly parent: LeadRef | null;
+              }>;
+            }) => boolean,
+          ) =>
+            Stream.runHead(supervision.changes.pipe(Stream.filter(predicate))).pipe(
+              Effect.forkScoped,
+            );
+
+          // Move worker and lead to PROJECT_B via thread.metadata-updated events.
+          const movedFiber = yield* waitForSnapshot((snap) => {
+            const binding = snap.bindings.find(
+              (b) => b.lead.leadId === lead.leadId && b.state === "active",
+            );
+            const edge = snap.edges.find(
+              (e) => e.child.kind === "worker" && e.child.threadId === workerThread,
+            );
+            return (
+              binding?.target.projectId === PROJECT_B &&
+              edge?.child.kind === "worker" &&
+              edge.child.projectId === PROJECT_B
+            );
+          });
+          const now = yield* DateTime.now;
+          const workerProj = yield* projections.getThread(workerThread);
+          const leadProj = yield* projections.getThread(leadThread);
+          yield* eventSink.write({
+            events: [
+              {
+                id: "ev:reval-move-worker" as never,
+                type: "thread.metadata-updated",
+                threadId: workerThread,
+                occurredAt: now,
+                payload: { ...workerProj, projectId: PROJECT_B, updatedAt: now },
+              },
+              {
+                id: "ev:reval-move-lead" as never,
+                type: "thread.metadata-updated",
+                threadId: leadThread,
+                occurredAt: now,
+                payload: { ...leadProj, projectId: PROJECT_B, updatedAt: now },
+              },
+            ],
+          });
+          yield* Fiber.join(movedFiber);
+          expect((yield* supervision.getActiveBinding(lead))?.target.projectId).toBe(PROJECT_B);
+          const movedEdge = yield* supervision.getEdgeForSubject(worker);
+          expect(movedEdge?.child.kind === "worker" ? movedEdge.child.projectId : null).toBe(
+            PROJECT_B,
+          );
+
+          // Promoting worker runtimeMode above lead's "auto" automatically detaches the invalid edge.
+          const detachedAfterPromote = yield* waitForSnapshot((snap) =>
+            snap.edges.some(
+              (e) =>
+                e.child.kind === "worker" && e.child.threadId === workerThread && e.parent === null,
+            ),
+          );
+          yield* engine.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make("cmd:reval-promote-worker"),
+            threadId: workerThread,
+            runtimeMode: "full-access",
+          });
+          yield* Fiber.join(detachedAfterPromote);
+          expect((yield* supervision.getEdgeForSubject(worker))?.parent).toBeNull();
+
+          // Re-adopt after lowering worker back to auto, then narrow lead interactionMode to plan -> detaches!
+          yield* engine.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make("cmd:reval-lower-worker"),
+            threadId: workerThread,
+            runtimeMode: "auto",
+          });
+          yield* engine.dispatch({
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make("cmd:reval-worker-default-im"),
+            threadId: workerThread,
+            interactionMode: "default",
+          });
+          const rev = (yield* supervision.getEdgeForSubject(worker))!.revision;
+          yield* supervision.dispatch(
+            reparentCmd(
+              "cmd:reval-readopt",
+              workerSubject(workerThread, PROJECT_B),
+              null,
+              rev,
+              lead,
+            ),
+          );
+          const detachedAfterNarrow = yield* waitForSnapshot((snap) =>
+            snap.edges.some(
+              (e) =>
+                e.child.kind === "worker" && e.child.threadId === workerThread && e.parent === null,
+            ),
+          );
+          yield* engine.dispatch({
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make("cmd:reval-narrow-lead-im"),
+            threadId: leadThread,
+            interactionMode: "plan",
+          });
+          yield* Fiber.join(detachedAfterNarrow);
+          expect((yield* supervision.getEdgeForSubject(worker))?.parent).toBeNull();
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "enforces full affected-thread auth on detach and retire replays after caller narrowing",
+    () => {
+      return Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+
+        // Full affected-thread replay auth: detach/retire replays re-check previousParent / previously detached children.
+        const fullLeadThread = ThreadId.make("thread:replay-full-lead");
+        const autoWorkerThread = ThreadId.make("thread:replay-auto-worker");
+        yield* createThread(fullLeadThread, { runtimeMode: "full-access" });
+        yield* createThread(autoWorkerThread, { runtimeMode: "auto" });
+        const fullLead = leadRef("lead:replay-full");
+        const autoWorker = workerSubject(autoWorkerThread);
+        yield* supervision.dispatch(bindCmd("cmd:rep-bind", fullLead, "lead", fullLeadThread));
+        yield* supervision.dispatch(reparentCmd("cmd:rep-adopt", autoWorker, null, 0, fullLead));
+
+        // Detach by full-access controller succeeds.
+        const detachCmd = reparentCmd("cmd:rep-detach", autoWorker, fullLead, 1, null);
+        const detached = yield* supervision.dispatch(detachCmd, {
+          callerMaxRuntimeMode: "full-access",
+          callerNamespace: "client:replay-auth",
+        });
+        expect(detached.replayed).toBe(false);
+
+        // Replaying that detach after narrowing caller to "auto" must fail because previousParent is full-access!
+        const detachReplayDenied = yield* Effect.flip(
+          supervision.dispatch(detachCmd, {
+            callerMaxRuntimeMode: "auto",
+            callerNamespace: "client:replay-auth",
+          }),
+        );
+        expect(detachReplayDenied.reason).toBe("capability_denied");
+      }).pipe(Effect.provide(makeTestLayer()));
+    },
   );
 });

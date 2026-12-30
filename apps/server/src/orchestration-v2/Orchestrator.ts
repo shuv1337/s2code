@@ -9,6 +9,8 @@ import {
   type ProviderSessionId,
   type ProviderThreadId,
   CommandId,
+  EnvironmentId,
+  IsoDateTime,
   MessageId,
   RunId,
   RuntimeRequestId,
@@ -235,6 +237,17 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
+import {
+  buildTaskCompletionSupervisorWake,
+  canonicalWakePayloadFingerprint,
+  LeadId,
+  leadRefKey,
+  SupervisorWakePayload,
+} from "@t3tools/contracts/leadSupervision";
+import { reportLabel } from "@t3tools/provider-core/server/notification";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
@@ -831,6 +844,7 @@ export interface OrchestratorV2Shape {
   readonly getThreadEventSequence: (
     threadId: ThreadId,
   ) => Effect.Effect<number, OrchestratorV2Error>;
+  readonly getLatestEventSequence: () => Effect.Effect<number, OrchestratorV2Error>;
   readonly streamStoredEvents: Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   /** Events arrive projected for the wire and shared by every subscriber; never mutate them. */
   readonly streamStoredEventsFrom: (input?: {
@@ -849,6 +863,11 @@ export interface OrchestratorV2Shape {
     reactor: ReactorEventStream,
     afterSequence?: number,
   ) => Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
+  /** Stored events (with monotonic sequence) for background reactors needing checkpoint replay. */
+  readonly streamReactorStoredEvents: (
+    reactor: ReactorEventStream,
+    afterSequence?: number,
+  ) => Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
 }
 
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
@@ -2309,6 +2328,160 @@ export const OpeningProjectOrchestrator = Context.Reference<boolean>(
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const identity = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironmentIdentity));
   const localEnvironmentId = yield* identity?.getEnvironmentId ?? Effect.undefined;
+  const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const encodeSupervisorWakeJson = Schema.encodeEffect(
+    Schema.fromJsonString(SupervisorWakePayload),
+  );
+  const PendingSupervisorAdmissions = Context.Reference<
+    Array<Effect.Effect<void, SqlError.SqlError>> | undefined
+  >("t3/orchestration-v2/Orchestrator/PendingSupervisorAdmissions", {
+    defaultValue: () => undefined,
+  });
+  const admissionBeforeCommit = (writes: ReadonlyArray<Effect.Effect<void, SqlError.SqlError>>) =>
+    writes.length === 0
+      ? {}
+      : { inTransactionBeforeCommit: Effect.forEach(writes, (w) => w, { discard: true }) };
+  /**
+   * Resolves the logical supervisor for a delegated task child and durably admits the
+   * completion wake into `shuv_supervisor_deliveries` synchronously BEFORE physical-parent
+   * completion delivery is disposed, so a detach/retire/crash cannot lose the completion.
+   */
+  const admitSupervisedCompletionBeforeDispose = Effect.fnUntraced(function* (
+    task: OrchestrationV2Subagent,
+    now: DateTime.Utc,
+  ): Effect.fn.Return<boolean, never> {
+    if (Option.isNone(sqlOption)) return false;
+    const childRef =
+      task.remoteChild !== undefined
+        ? { environmentId: task.remoteChild.environmentId, threadId: task.remoteChild.threadId }
+        : task.childThreadId !== null && localEnvironmentId !== undefined
+          ? { environmentId: localEnvironmentId, threadId: task.childThreadId }
+          : null;
+    if (childRef === null) return false;
+    const sql = sqlOption.value;
+
+    const workerRows = yield* sql<{
+      readonly parent_home_environment_id: string;
+      readonly parent_lead_id: string;
+    }>`
+      SELECT parent_home_environment_id, parent_lead_id
+      FROM shuv_supervision_edges
+      WHERE child_kind = 'worker'
+        AND child_environment_id = ${childRef.environmentId}
+        AND child_thread_id = ${childRef.threadId}
+        AND parent_home_environment_id IS NOT NULL
+        AND parent_lead_id IS NOT NULL
+      LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.orElseSucceed(() => []),
+    );
+    let parentRow = workerRows[0];
+    if (parentRow === undefined) {
+      const activeLeads = yield* sql<{
+        readonly home_environment_id: string;
+        readonly lead_id: string;
+      }>`
+        SELECT home_environment_id, lead_id
+        FROM shuv_lead_bindings
+        WHERE target_environment_id = ${childRef.environmentId}
+          AND target_thread_id = ${childRef.threadId}
+          AND state = 'active'
+        LIMIT 1
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.orElseSucceed(() => []),
+      );
+      const activeLead = activeLeads[0];
+      if (activeLead === undefined) return false;
+      const key = leadRefKey({
+        homeEnvironmentId: EnvironmentId.make(activeLead.home_environment_id),
+        leadId: LeadId.make(activeLead.lead_id),
+      });
+      const leadEdges = yield* sql<{
+        readonly parent_home_environment_id: string;
+        readonly parent_lead_id: string;
+      }>`
+        SELECT parent_home_environment_id, parent_lead_id
+        FROM shuv_supervision_edges
+        WHERE child_key = ${key}
+          AND parent_home_environment_id IS NOT NULL
+          AND parent_lead_id IS NOT NULL
+        LIMIT 1
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.orElseSucceed(() => []),
+      );
+      parentRow = leadEdges[0];
+    }
+    if (parentRow === undefined) return false;
+
+    // Parent-cancelled task requires no wake; suppress physical delivery cleanly.
+    if (task.cancelledRunId !== undefined && task.status === "interrupted") return true;
+    if (
+      task.status !== "completed" &&
+      task.status !== "failed" &&
+      task.status !== "cancelled" &&
+      task.status !== "interrupted"
+    ) {
+      return false;
+    }
+
+    const recipient = {
+      homeEnvironmentId: EnvironmentId.make(parentRow.parent_home_environment_id),
+      leadId: LeadId.make(parentRow.parent_lead_id),
+    };
+    const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+    const wakeBody = buildTaskCompletionSupervisorWake({
+      recipient,
+      source: childRef,
+      taskId: task.id,
+      runId: task.runId,
+      status: task.status,
+      label: reportLabel(task.title?.trim() || task.prompt),
+      result: task.result,
+    });
+    const fingerprint = canonicalWakePayloadFingerprint(wakeBody);
+    const payload: SupervisorWakePayload = { ...wakeBody, createdAt: nowIso };
+    const encoded = yield* encodeSupervisorWakeJson(payload).pipe(
+      Effect.asSome,
+      Effect.catchCause(() => Effect.succeedNone),
+    );
+    if (Option.isNone(encoded)) return false;
+
+    // Persist durable delivery intent before disposing physical delivery; on failure, keep physical path.
+    const insertWake = sql`
+      INSERT OR IGNORE INTO shuv_supervisor_deliveries (
+        event_key, recipient_home_environment_id, recipient_lead_id,
+        source_environment_id, source_thread_id, event_kind,
+        payload_fingerprint, payload_json, state,
+        claimed_generation, claimed_target_environment_id, claimed_target_thread_id,
+        delivery_receipt_id, attempt_count, next_retry_at, last_error,
+        created_at, updated_at
+      ) VALUES (
+        ${wakeBody.eventKey}, ${recipient.homeEnvironmentId}, ${recipient.leadId},
+        ${childRef.environmentId}, ${childRef.threadId}, 'completion',
+        ${fingerprint}, ${encoded.value}, 'pending',
+        NULL, NULL, NULL,
+        NULL, 0, NULL, NULL,
+        ${nowIso}, ${nowIso}
+      )
+    `.pipe(Effect.asVoid);
+    const pendingAdmissions = yield* PendingSupervisorAdmissions;
+    if (pendingAdmissions !== undefined) {
+      pendingAdmissions.push(insertWake);
+      return true;
+    }
+    return yield* insertWake.pipe(
+      Effect.as(true),
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          "failed to durably admit supervised completion before physical disposal; falling back",
+          { taskId: task.id, cause },
+        ).pipe(Effect.as(false)),
+      ),
+    );
+  });
   const managementId =
     localEnvironmentId === undefined ? undefined : projectOrchestratorThreadId(localEnvironmentId);
   const delegatedCompletionWakeDetail = formatDelegatedCompletionWakeDetail.bind(
@@ -2798,7 +2971,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.fnUntraced(function* (
       events: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>,
       effects: ReadonlyArray<PendingOrchestrationEffectV2> = [],
-      options: { readonly updateDelegatedCompletionOnly?: boolean } = {},
+      options: {
+        readonly updateDelegatedCompletionOnly?: boolean;
+        readonly inTransactionBeforeCommit?: Effect.Effect<void, SqlError.SqlError>;
+      } = {},
     ) {
       const withIds = yield* Effect.forEach(events, (event) => makeSystemEvent(event));
       yield* eventSink.writeWithEffects({ events: withIds, effects, ...options });
@@ -19603,6 +19779,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
     }
 
+    // Supervised work routes completion wakes through SupervisorDelivery -> logical LeadRef.
+    // Durably admit the logical delivery BEFORE disposing physical delivery so a detach/retire cannot drop it.
+    if (yield* admitSupervisedCompletionBeforeDispose(input.updatedTask, input.now)) {
+      return {
+        task: {
+          ...input.updatedTask,
+          completionDelivery: {
+            state: "disposed" as const,
+            observedByRunId: null,
+          },
+        },
+        parentRun: undefined,
+        message: undefined,
+        offer: false,
+      };
+    }
+
     const delivery = cohort?.delivery ?? null;
     const deliveryRun = completionDeliveryRun(input.parentProjection, delivery);
     if (delivery !== null) {
@@ -20134,13 +20327,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? { completionDelivery: { state: "disposed" as const, observedByRunId: null } }
           : {}),
       };
+      const finalizeSupervisorAdmissions: Array<Effect.Effect<void, SqlError.SqlError>> = [];
       const completionPlan = yield* planDelegatedCompletionDelivery({
         parentProjection,
         parentRun,
         task,
         updatedTask,
         now,
-      });
+      }).pipe(Effect.provideService(PendingSupervisorAdmissions, finalizeSupervisorAdmissions));
       const resultTransferId = yield* idAllocator.allocate.contextTransfer({
         sourceThreadId: childThreadId,
         targetThreadId: parentThreadId,
@@ -20231,7 +20425,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: resultTransfer,
         },
       ];
-      yield* writeSystemEvents(completionEvents, [], { updateDelegatedCompletionOnly: true });
+      yield* writeSystemEvents(completionEvents, [], {
+        updateDelegatedCompletionOnly: true,
+        ...admissionBeforeCommit(finalizeSupervisorAdmissions),
+      });
       yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id);
 
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
@@ -21709,6 +21906,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    const commandSupervisorAdmissions: Array<Effect.Effect<void, SqlError.SqlError>> = [];
     const plan = yield* Effect.gen(function* () {
       if (command.type === "message.dispatch" && command.admission !== undefined) {
         const admission = command.admission;
@@ -21763,7 +21961,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
       }
-      const planned = yield* dispatchOnce(command, cascadeIds, pendingRestartStop, launcher);
+      const planned = yield* dispatchOnce(command, cascadeIds, pendingRestartStop, launcher).pipe(
+        Effect.provideService(PendingSupervisorAdmissions, commandSupervisorAdmissions),
+      );
       // Check the resolved plan too: completed-turn conversion and selection changes
       // must never turn a strict steer into a new or interrupted turn.
       if (
@@ -21970,6 +22170,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...admissionBeforeCommit(commandSupervisorAdmissions),
       })
       .pipe(
         Effect.mapError(
@@ -23211,21 +23412,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const shellProjectionError = (cause: unknown) =>
     new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause });
 
+  const storedEventsFrom = (afterSequence: number, reactor?: ReactorEventStream) =>
+    eventSink
+      .stream(reactor === undefined ? { afterSequence } : { afterSequence, reactor })
+      .pipe(Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })));
   const domainEventsFrom = (afterSequence: number, reactor?: ReactorEventStream) =>
-    eventSink.stream(reactor === undefined ? { afterSequence } : { afterSequence, reactor }).pipe(
-      Stream.map((stored) => stored.event),
-      Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
-    );
+    storedEventsFrom(afterSequence, reactor).pipe(Stream.map((stored) => stored.event));
   const streamDomainEventsFrom: OrchestratorV2Shape["streamDomainEventsFrom"] = (afterSequence) =>
     domainEventsFrom(afterSequence);
   // Start at the latest sequence; reactors need no historical replay.
-  const domainEventsFromLatest = (reactor?: ReactorEventStream) =>
+  const storedEventsFromLatest = (reactor?: ReactorEventStream) =>
     Stream.unwrap(
       eventSink.latestSequence().pipe(
-        Effect.map((afterSequence) => domainEventsFrom(afterSequence, reactor)),
+        Effect.map((afterSequence) => storedEventsFrom(afterSequence, reactor)),
         Effect.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
       ),
     );
+  const domainEventsFromLatest = (reactor?: ReactorEventStream) =>
+    storedEventsFromLatest(reactor).pipe(Stream.map((stored) => stored.event));
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
@@ -23613,6 +23817,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .latestSequence({ threadId })
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
     }),
+    getLatestEventSequence: Effect.fn("OrchestratorV2.getLatestEventSequence")(function () {
+      return eventSink
+        .latestSequence()
+        .pipe(Effect.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })));
+    }),
     streamStoredEvents: eventSink.stream().pipe(
       Stream.mapError(
         (cause) =>
@@ -23636,6 +23845,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       afterSequence === undefined
         ? domainEventsFromLatest(reactor)
         : domainEventsFrom(afterSequence, reactor),
+    streamReactorStoredEvents: (reactor, afterSequence) =>
+      afterSequence === undefined
+        ? storedEventsFromLatest(reactor)
+        : storedEventsFrom(afterSequence, reactor),
   });
 });
 

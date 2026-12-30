@@ -459,7 +459,11 @@ const handlers = {
       }
       const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
       const result = yield* supervisionOption.value
-        .dispatch(input.command, { callerMaxRuntimeMode: ceiling.runtimeMode })
+        .dispatch(input.command, {
+          callerMaxRuntimeMode: ceiling.runtimeMode,
+          callerMaxInteractionMode: ceiling.interactionMode,
+          callerNamespace: scope.requestNamespace,
+        })
         .pipe(Effect.mapError(mapLeadSupervisionError));
       return { result };
     }),

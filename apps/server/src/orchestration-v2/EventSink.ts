@@ -165,6 +165,7 @@ export interface EventSinkV2Shape {
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+    readonly inTransactionBeforeCommit?: Effect.Effect<void, SqlError.SqlError>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (input: {
     readonly cancelPendingRunRequests?: boolean;
@@ -267,6 +268,7 @@ export interface EventSinkV2Shape {
     readonly cancelUnsettledEffects?: EffectCancellation;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    readonly inTransactionBeforeCommit?: Effect.Effect<void, SqlError.SqlError>;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -1139,6 +1141,9 @@ const layerBase: Layer.Layer<
           }
           const outcomes = yield* applyStoredEvents(committed);
           yield* effectOutbox.enqueue(input.effects);
+          if (input.inTransactionBeforeCommit !== undefined) {
+            yield* input.inTransactionBeforeCommit;
+          }
           return { committed, outcomes };
         }).pipe(Effect.withTracerEnabled(false)),
         ({ committed, outcomes }) =>
@@ -1623,6 +1628,9 @@ const layerBase: Layer.Layer<
             input.cancelUnsettledEffects,
           );
           yield* effectOutbox.enqueue(input.effects);
+          if (input.inTransactionBeforeCommit !== undefined) {
+            yield* input.inTransactionBeforeCommit;
+          }
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             payloadFingerprint: input.payloadFingerprint ?? null,
             principal: input.principal ?? null,
