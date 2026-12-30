@@ -372,6 +372,7 @@ export function deriveLeadWorkersProjection(
     }
   }
 
+  const excludeNative = input.includeNativeRows === false;
   const consumedThreadKeys = new Set<string>([threadKey(input.currentRef)]);
   const supervisedNodeByThreadKey = new Map<string, MutableWorkerTreeNode>();
   const visitedLeadKeys = new Set<string>();
@@ -401,11 +402,15 @@ export function deriveLeadWorkersProjection(
         if (scopedKey !== null && input.hiddenThreadKeys?.has(scopedKey) === true) {
           continue;
         }
-        hasSupervisedEdges = true;
         if (scopedKey !== null) {
           if (consumedThreadKeys.has(scopedKey)) continue;
           consumedThreadKeys.add(scopedKey);
         }
+        if (excludeNative && scopedKey !== null && nativeRowByScopedKey.has(scopedKey)) {
+          nodes.push(...buildSupervisedChildren(childLead, depth));
+          continue;
+        }
+        hasSupervisedEdges = true;
         const shell = scopedKey === null ? null : (input.shellsByKey.get(scopedKey) ?? null);
         const nativeRow = scopedKey === null ? null : (nativeRowByScopedKey.get(scopedKey) ?? null);
         const freshness = resolveFreshnessForEnvironment(
@@ -456,9 +461,10 @@ export function deriveLeadWorkersProjection(
       };
       const scopedKey = threadKey(ref);
       if (input.hiddenThreadKeys?.has(scopedKey) === true) continue;
-      hasSupervisedEdges = true;
       if (consumedThreadKeys.has(scopedKey)) continue;
       consumedThreadKeys.add(scopedKey);
+      if (excludeNative && nativeRowByScopedKey.has(scopedKey)) continue;
+      hasSupervisedEdges = true;
 
       const shell = input.shellsByKey.get(scopedKey) ?? null;
       const nativeRow = nativeRowByScopedKey.get(scopedKey) ?? null;
@@ -510,7 +516,7 @@ export function deriveLeadWorkersProjection(
   // parents for their native descendants instead of grafting descendants onto a prior sibling.
   const nativeStack: Array<{ readonly nativeDepth: number; readonly node: MutableWorkerTreeNode }> =
     [];
-  const remainingNativeRows = input.includeNativeRows === false ? [] : nativeRows;
+  const remainingNativeRows = excludeNative ? [] : nativeRows;
   for (const nativeRow of remainingNativeRows) {
     while (
       nativeStack.length > 0 &&

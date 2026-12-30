@@ -748,9 +748,11 @@ describe("deriveLeadWorkersProjection", () => {
 
     const supervisedOnly = deriveLeadWorkersProjection({
       ...projectionInput,
+      hiddenThreadKeys: undefined,
       includeNativeRows: false,
     });
-    expect(supervisedOnly.rows.map((r) => r.ref?.threadId)).toEqual([WORKER_1]);
+    expect(supervisedOnly.rows.map((r) => r.ref?.threadId)).toEqual([WORKER_2]);
+    expect(supervisedOnly.totalCount).toBe(1);
   });
 });
 

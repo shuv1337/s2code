@@ -1122,7 +1122,7 @@ function EnabledThreadSubagentsPanel({
               }
               className="flex flex-col p-1.5"
             >
-              {leadWorkers.hasSupervisedEdges ? (
+              {supervisedWorkers.hasSupervisedEdges ? (
                 <div className="mb-2 border-b border-border/60 pb-2">
                   <OrchestratorWorkers
                     projection={supervisedWorkers}
