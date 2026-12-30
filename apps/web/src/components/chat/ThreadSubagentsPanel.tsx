@@ -960,7 +960,7 @@ function EnabledThreadSubagentsPanel({
       (pendingCountByThreadKey.get(cardThreadKey) ?? 0) + 1,
     );
   }
-  const leadWorkers = deriveLeadWorkersProjection({
+  const leadWorkersInput = {
     currentRef: threadRef,
     snapshot: leadSnapshot,
     shellsByKey,
@@ -969,7 +969,12 @@ function EnabledThreadSubagentsPanel({
     pendingCountByThreadKey,
     hiddenThreadKeys: hiddenKeys,
     resolve: m,
-  });
+  };
+  const leadWorkers = deriveLeadWorkersProjection(leadWorkersInput);
+  const supervisedWorkers =
+    leadWorkers.hasSupervisedEdges && overview.rows.length > 0
+      ? deriveLeadWorkersProjection({ ...leadWorkersInput, includeNativeRows: false })
+      : leadWorkers;
   const environmentLabels = new Map<EnvironmentId, string>();
   for (const env of environments) {
     environmentLabels.set(env.entry.target.environmentId, env.entry.target.label);
@@ -1120,7 +1125,7 @@ function EnabledThreadSubagentsPanel({
               {leadWorkers.hasSupervisedEdges ? (
                 <div className="mb-2 border-b border-border/60 pb-2">
                   <OrchestratorWorkers
-                    projection={leadWorkers}
+                    projection={supervisedWorkers}
                     parentThreadRef={threadRef}
                     environmentLabels={environmentLabels}
                     projects={allProjects.map((project) => ({

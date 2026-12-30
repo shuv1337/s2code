@@ -608,7 +608,10 @@ export function PendingUserInputCard(props: {
               fullWidth
               tone={answers ? "primary" : "secondary"}
               disabled={!props.canOperate || disabled || answers === null}
-              onPress={() => void submitUserInput(props.threadRef, request)}
+              onPress={() => {
+                props.onInteract?.();
+                void submitUserInput(props.threadRef, request);
+              }}
             />
           </View>
           {stop}
@@ -619,7 +622,10 @@ export function PendingUserInputCard(props: {
             tone="text"
             fullWidth
             disabled={responding}
-            onPress={() => void dismissUserInput(props.threadRef, request)}
+            onPress={() => {
+              props.onInteract?.();
+              void dismissUserInput(props.threadRef, request);
+            }}
           />
         ) : null}
         {props.canOperate ? null : (

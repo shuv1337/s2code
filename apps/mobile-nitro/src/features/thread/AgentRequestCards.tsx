@@ -427,7 +427,10 @@ function PendingSecretRequest(props: {
           tone="primary"
           fullWidth
           disabled={submitting || reference.trim().length === 0}
-          onPress={() => void saveReference()}
+          onPress={() => {
+            props.onInteract?.();
+            void saveReference();
+          }}
         />
       )}
       <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -450,7 +453,10 @@ function PendingSecretRequest(props: {
           tone="text"
           compact
           disabled={submitting}
-          onPress={() => void guarded(() => send({ type: "decline" }))}
+          onPress={() => {
+            props.onInteract?.();
+            void guarded(() => send({ type: "decline" }));
+          }}
         />
       </View>
     </Card>

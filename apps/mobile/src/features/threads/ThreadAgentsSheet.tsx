@@ -32,7 +32,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Haptics from "expo-haptics";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react-native";
 import { use, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -342,7 +342,6 @@ function LeadWorkersGroupsList(props: {
   readonly groups: ReadonlyArray<LeadWorkerGroupBucket>;
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly projectsByKey: ReadonlyMap<string, string>;
-  readonly paddingBottom: number;
   readonly onOpen: (child: SubagentThreadTarget, title: string | null) => void;
 }) {
   const m = useMessages();
@@ -368,22 +367,11 @@ function LeadWorkersGroupsList(props: {
     }
   }
   return (
-    <LegendList
-      renderScrollComponent={NativeScrollView}
-      nestedScrollEnabled
-      data={items}
-      keyExtractor={(item) => item.key}
-      estimatedItemSize={56}
-      contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{
-        paddingHorizontal: 20,
-        paddingTop: 8,
-        paddingBottom: props.paddingBottom,
-      }}
-      renderItem={({ item }) => {
+    <View className="mb-3">
+      {items.map((item) => {
         if (item.kind === "header") {
           return (
-            <View className="mt-3 mb-1 flex-row items-center justify-between px-1">
+            <View key={item.key} className="mt-3 mb-1 flex-row items-center justify-between px-1">
               <Text className="font-t3-medium text-xs text-foreground-muted">{item.label}</Text>
               <Text className="text-xs text-foreground-muted">{String(item.count)}</Text>
             </View>
@@ -408,12 +396,13 @@ function LeadWorkersGroupsList(props: {
         ];
         return (
           <View
+            key={item.key}
             className="mb-1.5 rounded-xl border border-border bg-grouped-card px-3 py-2.5"
             style={row.depth > 0 ? { marginLeft: Math.min(row.depth, 4) * 14 } : undefined}
           >
-            <View
+            <Pressable
               className="flex-row items-center gap-2.5"
-              onTouchEnd={() => {
+              onPress={() => {
                 if (row.remoteChild !== null) {
                   const resolved = subagentThreadTarget(
                     { childThreadId: null, remoteChild: row.remoteChild },
@@ -440,11 +429,11 @@ function LeadWorkersGroupsList(props: {
                   {metaParts.join(" · ")}
                 </Text>
               </View>
-            </View>
+            </Pressable>
           </View>
         );
-      }}
-    />
+      })}
+    </View>
   );
 }
 
@@ -519,6 +508,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     snapshot: leadSnapshot,
     shellsByKey,
     nativeRows: overview.rows,
+    includeNativeRows: false,
     freshnessByEnvironment,
     pendingCountByThreadKey,
     hiddenThreadKeys,
@@ -603,25 +593,29 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const listItems: AgentsListItem[] = flattenOverviewToListItems(overview.rows, false);
 
-  const content = leadWorkers.hasSupervisedEdges ? (
+  const supervisedHeader = leadWorkers.hasSupervisedEdges ? (
     <LeadWorkersGroupsList
       environmentId={target.environmentId}
       reach={reach}
       groups={leadWorkers.groups}
       environmentLabels={environmentLabels}
       projectsByKey={projectsByKey}
-      paddingBottom={Math.max(insets.bottom, 16) + 8}
       onOpen={openChildThread}
     />
-  ) : (
+  ) : undefined;
+
+  const content = (
     <LegendList
       renderScrollComponent={NativeScrollView}
       nestedScrollEnabled
       data={listItems}
+      ListHeaderComponent={supervisedHeader}
       ListEmptyComponent={
-        <Text className="pt-6 text-center text-sm text-foreground-muted">
-          <T>No agents yet</T>
-        </Text>
+        leadWorkers.hasSupervisedEdges ? null : (
+          <Text className="pt-6 text-center text-sm text-foreground-muted">
+            <T>No agents yet</T>
+          </Text>
+        )
       }
       extraData={{ tree, selectedPhaseByWorkflow }}
       keyExtractor={(item) => item.key}

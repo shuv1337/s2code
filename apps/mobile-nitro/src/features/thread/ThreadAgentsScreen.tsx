@@ -705,6 +705,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       snapshot: leadSnapshot,
       shellsByKey,
       nativeRows: overview.rows,
+      includeNativeRows: false,
       freshnessByEnvironment,
       pendingCountByThreadKey,
       hiddenThreadKeys,
@@ -843,7 +844,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
             projectsByKey={projectsByKey}
             onOpen={open}
           />
-        ) : sections.length === 0 ? (
+        ) : null}
+        {sections.length === 0 && !leadWorkers.hasSupervisedEdges ? (
           <Text
             key="empty"
             fontSize={14}

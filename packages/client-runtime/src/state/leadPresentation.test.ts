@@ -713,7 +713,7 @@ describe("deriveLeadWorkersProjection", () => {
     };
 
     const hiddenKeys = new Set([threadKey({ environmentId: ENV_A, threadId: WORKER_2 })]);
-    const projection = deriveLeadWorkersProjection({
+    const projectionInput = {
       currentRef: { environmentId: ENV_A, threadId: LEAD_THREAD_G1 },
       snapshot,
       shellsByKey: new Map([
@@ -726,7 +726,8 @@ describe("deriveLeadWorkersProjection", () => {
         [ENV_B, "current"],
       ]),
       hiddenThreadKeys: hiddenKeys,
-    });
+    } satisfies Parameters<typeof deriveLeadWorkersProjection>[0];
+    const projection = deriveLeadWorkersProjection(projectionInput);
 
     // WORKER_2 is hidden and must not be recreated from graph IDs.
     expect(projection.rows.some((r) => r.ref?.threadId === WORKER_2)).toBe(false);
@@ -744,6 +745,12 @@ describe("deriveLeadWorkersProjection", () => {
       threadId: WORKER_4,
       label: "shuvbot",
     });
+
+    const supervisedOnly = deriveLeadWorkersProjection({
+      ...projectionInput,
+      includeNativeRows: false,
+    });
+    expect(supervisedOnly.rows.map((r) => r.ref?.threadId)).toEqual([WORKER_1]);
   });
 });
 
@@ -860,6 +867,26 @@ describe("selectLeadConversation", () => {
       } as never,
       5,
     );
+    const userTools = (
+      [
+        [
+          "html-render-tool",
+          "mcp__t3-code__html_render",
+          { htmlRender: { attachmentId: "a1", title: "C", height: 320 } },
+        ],
+        ["home-widget-tool", "mcp__t3-code__t3_widget_set", { homeWidgetId: "w1" }],
+        [
+          "mcp-app-tool",
+          "d.p",
+          { t3McpApp: { attachmentId: "a2", server: "d", tool: "p", resourceUri: "ui://d/p" } },
+        ],
+      ] as const
+    ).map(([id, toolName, output], i) =>
+      makeRow(
+        { ...sendToUserTool.item, id: TurnItemId.make(id), toolName, output } as never,
+        6 + i,
+      ),
+    );
     const failedNotification = makeRow(
       {
         ...base,
@@ -915,6 +942,7 @@ describe("selectLeadConversation", () => {
       noisyTool,
       ordinaryDynamicTool,
       sendToUserTool,
+      ...userTools,
       failedNotification,
       legacyNotice,
       finalAnswer,
@@ -928,6 +956,9 @@ describe("selectLeadConversation", () => {
       "pre-tool",
       "human-msg",
       "send-to-user",
+      "html-render-tool",
+      "home-widget-tool",
+      "mcp-app-tool",
       "failed-notif",
       "legacy-notice",
       "final-reply",

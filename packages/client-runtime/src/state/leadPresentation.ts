@@ -23,7 +23,12 @@ import type { ServerSettings } from "@t3tools/contracts/settings";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  homeWidgetIdFromToolItem,
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
@@ -322,6 +327,7 @@ export interface DeriveLeadWorkersProjectionInput {
   readonly snapshot: LeadSupervisionSnapshot;
   readonly shellsByKey: ReadonlyMap<string, EnvironmentThreadShell>;
   readonly nativeRows?: ReadonlyArray<ThreadSubagentOverviewRow> | undefined;
+  readonly includeNativeRows?: boolean | undefined;
   readonly freshnessByEnvironment?: ReadonlyMap<EnvironmentId, LeadWorkerFreshness> | undefined;
   readonly pendingCountByThreadKey?: ReadonlyMap<string, number> | undefined;
   readonly hiddenThreadKeys?: ReadonlySet<string> | undefined;
@@ -504,7 +510,8 @@ export function deriveLeadWorkersProjection(
   // parents for their native descendants instead of grafting descendants onto a prior sibling.
   const nativeStack: Array<{ readonly nativeDepth: number; readonly node: MutableWorkerTreeNode }> =
     [];
-  for (const nativeRow of nativeRows) {
+  const remainingNativeRows = input.includeNativeRows === false ? [] : nativeRows;
+  for (const nativeRow of remainingNativeRows) {
     while (
       nativeStack.length > 0 &&
       nativeStack[nativeStack.length - 1]!.nativeDepth >= nativeRow.depth
@@ -723,7 +730,13 @@ function shouldKeepPostBoundLeadItem(
       return lastAssistantIndexByRun.get(item.runId) === index && item.phase !== "commentary";
     }
     case "dynamic_tool":
-      return sentMessageFromToolItem(item) !== undefined;
+      return (
+        (item.status === "completed" &&
+          (sentMessageFromToolItem(item) !== undefined ||
+            htmlRenderFromToolItem(item) !== undefined ||
+            homeWidgetIdFromToolItem(item) !== undefined)) ||
+        mcpAppFromToolItem(item) !== undefined
+      );
     case "notification":
       return (
         item.outcome === "failed" ||
