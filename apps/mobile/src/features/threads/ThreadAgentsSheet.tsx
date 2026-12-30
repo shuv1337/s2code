@@ -32,7 +32,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Haptics from "expo-haptics";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react-native";
 import { use, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -46,10 +46,23 @@ import { LIST_SECTION_RADIUS } from "../../components/ui/ListSection";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useEnvironmentServerConfig, useProjects, useQuietThreadShell } from "../../state/entities";
 import {
+  deriveLeadWorkersProjection,
+  leadWorkerFreshnessLabel,
+  leadWorkerHealthLabel,
+  type LeadWorkerGroupBucket,
+  type LeadWorkerHealth,
+  type LeadWorkerRow,
+} from "@t3tools/client-runtime/state/lead-presentation";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import {
   environmentThreadDetails,
   environmentThreadShells,
+  leadPendingCardsAtom,
+  leadSupervision,
+  leadWorkersAtom,
   threadFamilies,
 } from "../../state/threads";
+import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import {
@@ -293,14 +306,135 @@ export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
       : environmentThreadShells.quietThreadShellAtom(target),
     (shell) => (shell?.runningSubagentCount ?? 0) > 0,
   );
+  const leadWorkers = useAtomValue(leadWorkersAtom(target));
   if (target === null) return false;
-  if (hasRunningSubagent) return true;
+  if (hasRunningSubagent || leadWorkers.hasSupervisedEdges || leadWorkers.totalCount > 0) {
+    return true;
+  }
   return hasAnyThreadSubagents({
     currentThreadId: target.threadId,
     projection: subagentsSource,
     shells: descendantShells,
     childShellsComplete: familySettled,
   });
+}
+
+function mobileWorkerHealthDotClass(health: LeadWorkerHealth): string {
+  switch (health) {
+    case "needs-user":
+      return "bg-info";
+    case "working":
+      return "bg-foreground";
+    case "waiting":
+      return "bg-warning";
+    case "failed":
+      return "bg-danger";
+    case "done":
+      return "bg-success";
+    case "stopped":
+      return "bg-foreground-muted";
+  }
+}
+
+function LeadWorkersGroupsList(props: {
+  readonly environmentId: EnvironmentId;
+  readonly reach: ReturnType<typeof useLinkedThreadReach>;
+  readonly groups: ReadonlyArray<LeadWorkerGroupBucket>;
+  readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+  readonly projectsByKey: ReadonlyMap<string, string>;
+  readonly onOpen: (child: SubagentThreadTarget, title: string | null) => void;
+}) {
+  const m = useMessages();
+  const showHost = props.environmentLabels.size > 1;
+  type GroupListItem =
+    | {
+        readonly kind: "header";
+        readonly key: string;
+        readonly label: string;
+        readonly count: number;
+      }
+    | { readonly kind: "row"; readonly key: string; readonly row: LeadWorkerRow };
+  const items: GroupListItem[] = [];
+  for (const bucket of props.groups) {
+    items.push({
+      kind: "header",
+      key: `header:${bucket.health}`,
+      label: bucket.label,
+      count: bucket.rows.length,
+    });
+    for (const row of bucket.rows) {
+      items.push({ kind: "row", key: row.key, row });
+    }
+  }
+  return (
+    <View className="mb-3">
+      {items.map((item) => {
+        if (item.kind === "header") {
+          return (
+            <View key={item.key} className="mt-3 mb-1 flex-row items-center justify-between px-1">
+              <Text className="font-t3-medium text-xs text-foreground-muted">{item.label}</Text>
+              <Text className="text-xs text-foreground-muted">{String(item.count)}</Text>
+            </View>
+          );
+        }
+        const { row } = item;
+        const host =
+          showHost && row.ref !== null
+            ? (props.environmentLabels.get(row.ref.environmentId) ?? null)
+            : null;
+        const project =
+          row.ref !== null && row.projectId !== null
+            ? (props.projectsByKey.get(`${row.ref.environmentId}:${row.projectId}`) ?? null)
+            : null;
+        const freshness = leadWorkerFreshnessLabel(row.freshness, m);
+        const metaParts = [
+          leadWorkerHealthLabel(row.health, m),
+          ...(host ? [host] : []),
+          ...(project ? [project] : []),
+          ...(row.modelLabel ? [row.modelLabel] : []),
+          ...(freshness ? [freshness] : []),
+        ];
+        return (
+          <View
+            key={item.key}
+            className="mb-1.5 rounded-xl border border-border bg-grouped-card px-3 py-2.5"
+            style={row.depth > 0 ? { marginLeft: Math.min(row.depth, 4) * 14 } : undefined}
+          >
+            <Pressable
+              className="flex-row items-center gap-2.5"
+              onPress={() => {
+                if (row.remoteChild !== null) {
+                  const resolved = subagentThreadTarget(
+                    { childThreadId: null, remoteChild: row.remoteChild },
+                    props.environmentId,
+                    props.reach.ownConnection,
+                    props.reach.isLinked,
+                  );
+                  if (resolved !== null) {
+                    props.onOpen(resolved, row.title);
+                    return;
+                  }
+                }
+                if (row.ref !== null) props.onOpen(row.ref, row.title);
+              }}
+            >
+              <View
+                className={cn("h-2 w-2 rounded-full", mobileWorkerHealthDotClass(row.health))}
+              />
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text className="font-t3-medium text-sm text-foreground" numberOfLines={1}>
+                  {row.title}
+                </Text>
+                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                  {metaParts.join(" · ")}
+                </Text>
+              </View>
+            </Pressable>
+          </View>
+        );
+      })}
+    </View>
+  );
 }
 
 export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
@@ -325,6 +459,12 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const parentShell = useQuietThreadShell(target)?.source ?? null;
   const serverConfig = useEnvironmentServerConfig(target.environmentId);
   const allProjects = useProjects();
+  const environmentLabels = useSavedEnvironmentLabels();
+  const leadSnapshot = useAtomValue(leadSupervision.mergedSnapshotAtom);
+  const freshnessByEnvironment = useAtomValue(leadSupervision.freshnessByEnvironmentAtom);
+  const allShells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
+  const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const leadPendingCards = useAtomValue(leadPendingCardsAtom(target));
 
   const providerLookup = buildSubagentProviderLookup(serverConfig);
   const projectsById = new Map<ProjectId, OrchestrationProjectShell>();
@@ -344,6 +484,34 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     projection: subagentsSource,
     shells: descendantShells,
     childShellsComplete: familyReadState === "settled",
+    resolve: messages,
+  });
+
+  const shellsByKey = new Map<string, (typeof allShells)[number]>();
+  for (const shell of allShells) {
+    shellsByKey.set(threadKey({ environmentId: shell.environmentId, threadId: shell.id }), shell);
+  }
+  const projectsByKey = new Map<string, string>();
+  for (const project of allProjects) {
+    projectsByKey.set(`${project.environmentId}:${project.id}`, project.title);
+  }
+  const pendingCountByThreadKey = new Map<string, number>();
+  for (const card of leadPendingCards) {
+    const cardKey = threadKey({
+      environmentId: card.target.environmentId,
+      threadId: card.target.threadId,
+    });
+    pendingCountByThreadKey.set(cardKey, (pendingCountByThreadKey.get(cardKey) ?? 0) + 1);
+  }
+  const leadWorkers = deriveLeadWorkersProjection({
+    currentRef: target,
+    snapshot: leadSnapshot,
+    shellsByKey,
+    nativeRows: overview.rows,
+    includeNativeRows: false,
+    freshnessByEnvironment,
+    pendingCountByThreadKey,
+    hiddenThreadKeys,
     resolve: messages,
   });
   const reachSubagents = [
@@ -425,15 +593,29 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const listItems: AgentsListItem[] = flattenOverviewToListItems(overview.rows, false);
 
+  const supervisedHeader = leadWorkers.hasSupervisedEdges ? (
+    <LeadWorkersGroupsList
+      environmentId={target.environmentId}
+      reach={reach}
+      groups={leadWorkers.groups}
+      environmentLabels={environmentLabels}
+      projectsByKey={projectsByKey}
+      onOpen={openChildThread}
+    />
+  ) : undefined;
+
   const content = (
     <LegendList
       renderScrollComponent={NativeScrollView}
       nestedScrollEnabled
       data={listItems}
+      ListHeaderComponent={supervisedHeader}
       ListEmptyComponent={
-        <Text className="pt-6 text-center text-sm text-foreground-muted">
-          <T>No agents yet</T>
-        </Text>
+        leadWorkers.hasSupervisedEdges ? null : (
+          <Text className="pt-6 text-center text-sm text-foreground-muted">
+            <T>No agents yet</T>
+          </Text>
+        )
       }
       extraData={{ tree, selectedPhaseByWorkflow }}
       keyExtractor={(item) => item.key}

@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { deriveLeadStatus } from "@t3tools/client-runtime/state/lead-presentation";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -82,7 +84,12 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadList.ts";
-import { environmentThreadShells, warmThread } from "../../state/threads.ts";
+import {
+  environmentThreadShells,
+  leadSupervision,
+  leadWorkersAtom,
+  warmThread,
+} from "../../state/threads.ts";
 import { type MenuEntry, ContextMenu } from "../../ui/ContextMenu.tsx";
 import { Icon, preloadIcons } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
@@ -646,6 +653,35 @@ function Duration(props: {
   );
 }
 
+function NitroThreadRowLeadStatus(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: EnvironmentThreadShell["id"];
+  readonly tone: ThreadRowTone;
+  readonly inset: boolean;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const ref = { environmentId: props.environmentId, threadId: props.threadId };
+  const binding = useAtomValue(leadSupervision.activeLeadBindingAtom(ref));
+  const workers = useAtomValue(leadWorkersAtom(binding === null ? null : ref));
+  if (binding === null) return null;
+  const status = deriveLeadStatus(workers, m);
+  if (status === null) return null;
+  return (
+    <View layout={props.inset ? SEARCH_INSET_LAYOUT : SEARCH_FLUSH_LAYOUT}>
+      <Text
+        fontSize={12}
+        fontWeight={status.needsUser ? "medium" : undefined}
+        color={status.needsUser ? (props.tone.status ?? theme.primary) : props.tone.muted}
+        numberOfLines={1}
+        iosRenderer="label"
+      >
+        {status.label}
+      </Text>
+    </View>
+  );
+}
+
 /** apps/mobile's ThreadSearchMatchExcerpt: who wrote it, then the snippet with matches bold. */
 function SearchMatchExcerpt(props: {
   readonly match: EnvironmentThreadSearchMatch;
@@ -957,7 +993,14 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
       }
       error={threadCardError(thread, card.status, theme, tone)}
       belowTitle={
-        context.searchMatch === undefined ? undefined : (
+        context.searchMatch === undefined ? (
+          <NitroThreadRowLeadStatus
+            environmentId={thread.environmentId}
+            threadId={thread.id}
+            tone={tone}
+            inset={project !== null}
+          />
+        ) : (
           <View layout={project === null ? SEARCH_FLUSH_LAYOUT : SEARCH_INSET_LAYOUT}>
             <SearchMatchExcerpt
               match={context.searchMatch}

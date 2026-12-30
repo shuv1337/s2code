@@ -134,11 +134,14 @@ import {
   AppState,
   Keyboard,
   Platform,
+  Pressable,
   useWindowDimensions,
   View,
   type GestureResponderEvent,
   type LayoutChangeEvent,
 } from "react-native";
+import { AppText as Text } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
 import {
   KeyboardController,
   KeyboardStickyView,
@@ -203,8 +206,15 @@ import {
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
 import {
+  deriveLeadStatus,
+  selectLeadConversation,
+} from "@t3tools/client-runtime/state/lead-presentation";
+import {
   environmentThreadDetails,
   environmentThreadShells,
+  leadFullActivityStore,
+  leadSupervision,
+  leadWorkersAtom,
   threadEnvironment,
 } from "../../state/threads";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -498,6 +508,64 @@ const selectHasCompactableMessage = (rows: ReadonlyArray<ThreadStructureVisibleT
  * its header, or `ThreadComposer`, while streamed assistant and reasoning deltas stay inside
  * their individual rows.
  */
+function MobileLeadStatusBar(props: {
+  readonly threadRef: ScopedThreadRef | null;
+  readonly threadKey: string;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const binding = useAtomValue(leadSupervision.activeLeadBindingAtom(props.threadRef));
+  const workers = useAtomValue(leadWorkersAtom(props.threadRef));
+  const showFullActivity = useAtomValue(leadFullActivityStore.atomForKey(props.threadKey));
+  const visibleTurnItems = useTimelineVisibleTurnItems(props.threadRef);
+
+  if (binding === null) return null;
+  const status = deriveLeadStatus(workers, m);
+  const quiet = selectLeadConversation(visibleTurnItems, binding, showFullActivity);
+  const collapsed = !showFullActivity && quiet.hiddenCount > 0;
+  if (status === null && !collapsed && !showFullActivity) return null;
+
+  const hiddenCount = quiet.hiddenCount;
+  const toggleLabel = showFullActivity
+    ? gt`Hide activity`
+    : collapsed
+      ? gt`${plural(
+          { count: hiddenCount },
+          {
+            one: part`Show full activity (${{ count: hiddenCount }} hidden)`,
+            other: part`Show full activity (${{ count: hiddenCount }} hidden)`,
+          },
+        )}`
+      : gt`Show full activity`;
+
+  return (
+    <View className="mx-3.5 mb-1.5 flex-row items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-1.5">
+      <Text
+        className={cn(
+          "flex-1 text-xs",
+          status?.needsUser ? "font-t3-medium text-accent-foreground" : "text-foreground-muted",
+        )}
+        numberOfLines={1}
+      >
+        {status?.label ?? gt`Quiet lead view`}
+      </Text>
+      {collapsed || showFullActivity ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() =>
+            appAtomRegistry.update(leadFullActivityStore.mapAtom, (current) =>
+              leadFullActivityStore.toggle(current, props.threadKey),
+            )
+          }
+          className="px-1.5 py-0.5"
+        >
+          <Text className="font-t3-medium text-xs text-foreground">{toggleLabel}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 function ThreadTimelineFeed(
   props: Omit<ComponentProps<typeof ThreadFeed>, "feed"> & {
     readonly pendingCreationMessage: QueuedThreadMessage | null;
@@ -506,10 +574,19 @@ function ThreadTimelineFeed(
   const { pendingCreationMessage, ...feedProps } = props;
   const resolve = useMessages();
   const locale = useLocale();
-  const timelineVisibleTurnItems = useTimelineVisibleTurnItems(feedProps.detailRef);
+  const rawTimelineVisibleTurnItems = useTimelineVisibleTurnItems(feedProps.detailRef);
+  const threadKey = scopedThreadKey(feedProps.environmentId, feedProps.threadId);
+  const activeLeadBinding = useAtomValue(
+    leadSupervision.activeLeadBindingAtom(feedProps.detailRef),
+  );
+  const showFullActivity = useAtomValue(leadFullActivityStore.atomForKey(threadKey));
+  const timelineVisibleTurnItems = selectLeadConversation(
+    rawTimelineVisibleTurnItems,
+    activeLeadBinding,
+    showFullActivity,
+  ).items;
   const structure = useQuietThreadStructure(feedProps.detailRef);
   const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
-  const threadKey = scopedThreadKey(feedProps.environmentId, feedProps.threadId);
   const hasAcknowledgedForThread = acknowledgedMessages.some(
     (entry) =>
       entry.environmentId === feedProps.environmentId && entry.threadId === feedProps.threadId,
@@ -2154,9 +2231,14 @@ function ThreadDetailBody(
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
                     />
+                    <MobileLeadStatusBar
+                      threadRef={props.selectedThreadDetailRef}
+                      threadKey={selectedThreadKey}
+                    />
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
+                      iconColor={themeVariables["--color-icon-subtle"]}
                     />
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}

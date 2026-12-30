@@ -185,6 +185,8 @@
     "./state/pull-requests": "./src/state/pullRequests.ts",
     "./state/project-grouping": "./src/state/projectGrouping.ts",
     "./state/project-orchestration": "./src/state/projectOrchestration.ts",
+    "./state/lead-supervision": "./src/state/leadSupervision.ts",
+    "./state/lead-presentation": "./src/state/leadPresentation.ts",
     "./state/orchestrator-weights": "./src/state/orchestratorWeights.ts",
     "./state/scratch-project-title": "./src/state/scratchProjectTitle.ts",
     "./state/relay": "./src/state/relayDiscovery.ts",

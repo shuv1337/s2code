@@ -22,6 +22,10 @@ import {
   type RuntimeSubagent,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
+  deriveLeadWorkersProjection,
+  deriveLeadStatus,
+} from "@t3tools/client-runtime/state/lead-presentation";
+import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
@@ -69,12 +73,19 @@ import {
 import {
   useEnvironmentConnected,
   useEnvironmentProvidersIgnoringCheckedAt,
+  useEnvironments,
 } from "~/state/environments";
 import { useLinkedThreadOpener } from "~/state/linkedThreadView";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
-import { threadEnvironment, threadFamilies } from "~/state/threads";
+import {
+  environmentThreadShells,
+  leadPendingCardsAtom,
+  leadSupervision,
+  threadEnvironment,
+  threadFamilies,
+} from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
@@ -89,6 +100,7 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { AgentElapsed, WorkflowMemberElapsed } from "./AgentElapsed";
+import { OrchestratorWorkers } from "./OrchestratorWorkers";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { phaseElapsed } from "./ThreadLineageWorkflowRow";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
@@ -897,6 +909,11 @@ function EnabledThreadSubagentsPanel({
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const hiddenKeys = useHiddenThreadKeys();
   const allProjects = useProjects();
+  const { environments } = useEnvironments();
+  const leadSnapshot = useAtomValue(leadSupervision.mergedSnapshotAtom);
+  const freshnessByEnvironment = useAtomValue(leadSupervision.freshnessByEnvironmentAtom);
+  const allShells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
+  const leadPendingCards = useAtomValue(leadPendingCardsAtom(threadRef));
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);
   const openSurfaces = useRightPanelStore(
     (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces,
@@ -928,6 +945,42 @@ function EnabledThreadSubagentsPanel({
     resolve: m,
   });
 
+  const shellsByKey = new Map<string, (typeof allShells)[number]>();
+  for (const shell of allShells) {
+    shellsByKey.set(threadKey({ environmentId: shell.environmentId, threadId: shell.id }), shell);
+  }
+  const pendingCountByThreadKey = new Map<string, number>();
+  for (const card of leadPendingCards) {
+    const cardThreadKey = threadKey({
+      environmentId: card.target.environmentId,
+      threadId: card.target.threadId,
+    });
+    pendingCountByThreadKey.set(
+      cardThreadKey,
+      (pendingCountByThreadKey.get(cardThreadKey) ?? 0) + 1,
+    );
+  }
+  const leadWorkersInput = {
+    currentRef: threadRef,
+    snapshot: leadSnapshot,
+    shellsByKey,
+    nativeRows: overview.rows,
+    freshnessByEnvironment,
+    pendingCountByThreadKey,
+    hiddenThreadKeys: hiddenKeys,
+    resolve: m,
+  };
+  const leadWorkers = deriveLeadWorkersProjection(leadWorkersInput);
+  const supervisedWorkers =
+    leadWorkers.hasSupervisedEdges && overview.rows.length > 0
+      ? deriveLeadWorkersProjection({ ...leadWorkersInput, includeNativeRows: false })
+      : leadWorkers;
+  const environmentLabels = new Map<EnvironmentId, string>();
+  for (const env of environments) {
+    environmentLabels.set(env.entry.target.environmentId, env.entry.target.label);
+  }
+  const leadStatus = deriveLeadStatus(leadWorkers, m);
+
   // A workflow starts expanded when it is active as its row first appears, and stays as it is
   // from then on, whether or not its row has been scrolled into view yet.
   const newWorkflowRows = overview.rows.filter(
@@ -948,11 +1001,12 @@ function EnabledThreadSubagentsPanel({
   for (const provider of providers ?? []) {
     providersByInstanceId.set(provider.instanceId, provider);
   }
-  const openInMain = (targetThreadId: ThreadId) => {
-    if (targetThreadId === threadId) return;
+  const openInMain = (targetThreadId: ThreadId, targetEnvironmentId?: EnvironmentId) => {
+    const resolvedEnv = targetEnvironmentId ?? environmentId;
+    if (resolvedEnv === environmentId && targetThreadId === threadId) return;
     void navigate({
       to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(scopeThreadRef(environmentId, targetThreadId)),
+      params: buildThreadRouteParams(scopeThreadRef(resolvedEnv, targetThreadId)),
     });
   };
   const stopTarget = async (stopKey: string, target: PanelSubagentStopTarget) => {
@@ -972,7 +1026,7 @@ function EnabledThreadSubagentsPanel({
     }
   };
 
-  if (overview.rows.length === 0) {
+  if (overview.rows.length === 0 && !leadWorkers.hasSupervisedEdges) {
     const loadingEmpty =
       familyReadState === "pending" ||
       (familyReadState !== "failed" &&
@@ -1068,18 +1122,37 @@ function EnabledThreadSubagentsPanel({
               }
               className="flex flex-col p-1.5"
             >
-              {/* A long-running thread keeps every agent it ever started; only the rows in view
-                are mounted. */}
-              <LegendList<ThreadSubagentOverviewRow>
-                role="list"
-                aria-label={gt`Subagents`}
-                scrollElement={scrollElement}
-                data={overview.rows}
-                keyExtractor={(row) => row.key}
-                renderItem={({ item: row }) => <SubagentRowItem row={row} />}
-                estimatedItemSize={48}
-                drawDistance={480}
-              />
+              {supervisedWorkers.hasSupervisedEdges ? (
+                <div className="mb-2 border-b border-border/60 pb-2">
+                  <OrchestratorWorkers
+                    projection={supervisedWorkers}
+                    parentThreadRef={threadRef}
+                    environmentLabels={environmentLabels}
+                    projects={allProjects.map((project) => ({
+                      environmentId: project.environmentId,
+                      id: project.id,
+                      name: project.title,
+                    }))}
+                    onOpenThread={(targetThreadId, targetEnvId) =>
+                      openInMain(targetThreadId, targetEnvId)
+                    }
+                  />
+                </div>
+              ) : null}
+              {overview.rows.length > 0 ? (
+                /* A long-running thread keeps every agent it ever started; only the rows in view
+                  are mounted. */
+                <LegendList<ThreadSubagentOverviewRow>
+                  role="list"
+                  aria-label={gt`Subagents`}
+                  scrollElement={scrollElement}
+                  data={overview.rows}
+                  keyExtractor={(row) => row.key}
+                  renderItem={({ item: row }) => <SubagentRowItem row={row} />}
+                  estimatedItemSize={48}
+                  drawDistance={480}
+                />
+              ) : null}
               {familyReadState === "failed" ? (
                 <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/60 px-2 pt-2 text-xs text-muted-foreground">
                   <span className="min-w-0 truncate">
@@ -1099,15 +1172,30 @@ function EnabledThreadSubagentsPanel({
 
           <footer className="flex items-center justify-between border-t border-border/60 px-2.5 py-1.5 text-2xs text-muted-foreground">
             <span className="min-w-0 truncate tabular-nums">
-              {summarizeSubagentStatuses(overview.statuses, m)}
-              {" · "}
-              {gt`${plural(
-                { count: overview.totalCount },
-                {
-                  one: part`${{ count: overview.totalCount }} subagent`,
-                  other: part`${{ count: overview.totalCount }} subagents`,
-                },
-              )}`}
+              {leadWorkers.hasSupervisedEdges ? (
+                <>
+                  {leadStatus !== null ? `${leadStatus.label} · ` : ""}
+                  {gt`${plural(
+                    { count: leadWorkers.totalCount },
+                    {
+                      one: part`${{ count: leadWorkers.totalCount }} worker`,
+                      other: part`${{ count: leadWorkers.totalCount }} workers`,
+                    },
+                  )}`}
+                </>
+              ) : (
+                <>
+                  {summarizeSubagentStatuses(overview.statuses, m)}
+                  {" · "}
+                  {gt`${plural(
+                    { count: overview.totalCount },
+                    {
+                      one: part`${{ count: overview.totalCount }} subagent`,
+                      other: part`${{ count: overview.totalCount }} subagents`,
+                    },
+                  )}`}
+                </>
+              )}
             </span>
           </footer>
         </div>

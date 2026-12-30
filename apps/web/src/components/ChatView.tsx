@@ -8,6 +8,7 @@ import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
 import { useThreadTitle } from "../state/threadTitles";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { LeadStatusLine } from "./chat/LeadStatusLine";
 import {
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
@@ -348,7 +349,7 @@ import {
 import { holdBrowserTraceUploads } from "../state/browserTraceUpload";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
-import { environmentThreadDetails, threadEnvironment } from "../state/threads";
+import { environmentThreadDetails, leadWorkersAtom, threadEnvironment } from "../state/threads";
 import {
   resolveProviderMentionSkillsForCwd,
   resolveProvidersForCwd,
@@ -2435,10 +2436,12 @@ export default function ChatView(props: ChatViewProps) {
     childSubagentShells,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
   });
+  const leadWorkers = useAtomValue(leadWorkersAtom(subagentsOwnerRef));
   const subagentsSurfaceAvailable =
     isServerThread &&
     activeThreadId !== null &&
-    (pendingSubagentTasks.length > 0 ||
+    (leadWorkers.hasSupervisedEdges ||
+      pendingSubagentTasks.length > 0 ||
       (activeThreadShell?.runningSubagentCount ?? 0) > 0 ||
       hasAnyThreadSubagents({
         currentThreadId: activeThreadId,
@@ -2462,13 +2465,14 @@ export default function ChatView(props: ChatViewProps) {
     }
     if (next.size > 0) subagentRequests = next;
   }
-  const subagentsTabStatus = [...(subagentRequests?.values() ?? [])].includes("approval")
-    ? ("approval" as const)
-    : subagentRequests !== undefined
-      ? ("user_input" as const)
-      : hasActiveSubagents
-        ? ("running" as const)
-        : null;
+  const subagentsTabStatus =
+    [...(subagentRequests?.values() ?? [])].includes("approval") || leadWorkers.needsUserCount > 0
+      ? ("approval" as const)
+      : subagentRequests !== undefined
+        ? ("user_input" as const)
+        : hasActiveSubagents || leadWorkers.activeCount > 0
+          ? ("running" as const)
+          : null;
   const proactiveSubagents =
     isServerThread && !embedded
       ? deriveProactiveSubagentsKey({
@@ -4602,6 +4606,13 @@ export default function ChatView(props: ChatViewProps) {
                         "in-data-[mobile-composer-route-transition=true]:[view-transition-name:t3-mobile-composer]",
                     )}
                   >
+                    <LeadStatusLine
+                      threadRef={routeThreadDetailRef}
+                      threadKey={activeThreadKey}
+                      onOpenWorkers={
+                        subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined
+                      }
+                    />
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}
                       onOpenThread={onOpenRelatedThreadStable}
@@ -5141,6 +5152,7 @@ export default function ChatView(props: ChatViewProps) {
           runtimeMode={storedRuntimeMode}
           pendingRuntimeMode={pendingRuntimeMode}
           onDraftComparison={draftOrchestratorComparisonStable}
+          onOpenThread={onOpenRelatedThreadStable}
         />
       ) : null}
       {/* A side chat's files open over its parent. A workflow step's thread has no parent chat. */}

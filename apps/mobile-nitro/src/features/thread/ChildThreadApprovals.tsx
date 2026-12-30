@@ -1,46 +1,59 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import {
+  scopedPendingCardKey,
+  type ScopedLeadPendingCard,
+} from "@t3tools/client-runtime/state/lead-presentation";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { msg } from "gt-i18n";
-import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
+import { ScrollView, ScrollViewContent } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
-import { useEnvironmentScope } from "../../state/server.ts";
-import { childThreadApprovalsAtom } from "../../state/threads.ts";
-import { useTheme } from "../../ui/theme.ts";
-import { PendingApprovalCard } from "./RequestCards.tsx";
-
-function ChildApproval(props: { readonly entry: ChildThreadApproval }) {
-  const theme = useTheme();
-  const m = useMessages();
-  const { entry } = props;
-  const canOperate = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
-  return (
-    <View layout={{ gap: 6 }}>
-      <Text fontSize={13} fontWeight="bold" color={theme.foreground} layout={{ paddingLeft: 4 }}>
-        {m(msg`Approval from ${{ title: entry.title }}`)}
-      </Text>
-      <PendingApprovalCard
-        threadRef={entry.thread}
-        approval={entry.approval}
-        canOperate={canOperate}
-      />
-    </View>
-  );
-}
+import { childThreadApprovalsAtom, leadPendingCardsAtom } from "../../state/threads.ts";
+import { LeadPendingRequests } from "./LeadPendingRequests.tsx";
 
 /**
- * apps/mobile's ChildThreadApprovals: bubbles pending approval requests from child/subagent
- * threads into the parent thread above its composer.
+ * apps/mobile's ChildThreadApprovals: bubbles pending approval, question, secret, and sign-in
+ * requests from child/supervised threads into the parent thread above its composer.
  */
 export function ChildThreadApprovals(props: { readonly threadRef: ScopedThreadRef }) {
+  const leadCards = useAtomValue(leadPendingCardsAtom(props.threadRef));
   const approvals = useAtomValue(childThreadApprovalsAtom(props.threadRef));
-  if (approvals.length === 0) return null;
-  if (approvals.length === 1) {
-    const only = approvals[0]!;
-    return <ChildApproval entry={only} />;
+  if (leadCards.length === 0 && approvals.length === 0) return null;
+
+  const cards: ScopedLeadPendingCard[] = [...leadCards];
+  const seenKeys = new Set(cards.map((card) => card.key));
+  for (const entry of approvals) {
+    const key = scopedPendingCardKey(
+      entry.thread.environmentId,
+      entry.thread.threadId,
+      "approval",
+      entry.approval.requestId,
+    );
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    cards.push({
+      kind: "approval",
+      key,
+      target: {
+        environmentId: entry.thread.environmentId,
+        projectId: "" as ProjectId,
+        threadId: entry.thread.threadId,
+        kind: "approval",
+        requestId: entry.approval.requestId,
+        revision: entry.approval.createdAt,
+      },
+      thread: {
+        environmentId: entry.thread.environmentId,
+        id: entry.thread.threadId,
+        title: entry.title,
+      } as EnvironmentThreadShell,
+      title: entry.title,
+      approval: entry.approval,
+      createdAt: entry.approval.createdAt,
+    });
   }
+
+  // Keep one stable ScrollView hierarchy across 1 -> N cards so arriving cards never remount an active form.
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="never"
@@ -48,12 +61,7 @@ export function ChildThreadApprovals(props: { readonly threadRef: ScopedThreadRe
       layout={{ maxHeight: 280 }}
     >
       <ScrollViewContent layout={{ gap: 10 }}>
-        {approvals.map((entry) => (
-          <ChildApproval
-            key={`${entry.thread.environmentId}:${entry.thread.threadId}:${entry.approval.requestId}`}
-            entry={entry}
-          />
-        ))}
+        <LeadPendingRequests cards={cards} />
       </ScrollViewContent>
     </ScrollView>
   );

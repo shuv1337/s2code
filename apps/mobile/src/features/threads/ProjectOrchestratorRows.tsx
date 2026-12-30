@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { deriveLeadRowSubtitle } from "@t3tools/client-runtime/state/lead-presentation";
 import { projectOrchestratorTitle } from "@t3tools/client-runtime/state/project-orchestration";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
@@ -11,6 +13,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { leadWorkersAtom } from "../../state/threads";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import type { OpenThread } from "../home/HostPressurePill";
 import {
@@ -69,6 +72,10 @@ function ProjectOrchestratorRow(props: {
   const { selected, environmentId, environmentLabel } = props;
   const openOrchestrator = useOpenProjectOrchestrator(props.onOpenThread);
   const [opening, setOpening] = useState(false);
+  const leadWorkers = useAtomValue(
+    leadWorkersAtom({ environmentId, threadId: projectOrchestratorThreadId(environmentId) }),
+  );
+  const leadSubtitle = deriveLeadRowSubtitle(leadWorkers, m);
   const title = m(projectOrchestratorTitle);
   const open = () => {
     setOpening(true);
@@ -105,6 +112,19 @@ function ProjectOrchestratorRow(props: {
         {environmentLabel === null ? null : (
           <Text className={cn("text-xs", mutedForeground)} numberOfLines={1}>
             {environmentLabel}
+          </Text>
+        )}
+        {leadSubtitle === null ? null : (
+          <Text
+            className={cn(
+              "text-xs",
+              leadWorkers.needsUserCount > 0 && !selected
+                ? "font-t3-medium text-accent-foreground"
+                : mutedForeground,
+            )}
+            numberOfLines={1}
+          >
+            {leadSubtitle}
           </Text>
         )}
       </View>

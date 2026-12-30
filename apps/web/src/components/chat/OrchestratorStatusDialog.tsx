@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { deriveLeadStatus } from "@t3tools/client-runtime/state/lead-presentation";
 import {
   ORCHESTRATOR_SLASH_COMMANDS,
   orchestratorAccessSummary,
@@ -15,16 +16,21 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import type { OrchestratorTrial } from "@t3tools/contracts/orchestratorWeights";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { Trash2Icon } from "lucide-react";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 
+import { useProjects } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
 import { useOrchestratorWeights } from "../../state/orchestratorWeights";
 import { serverEnvironment } from "../../state/server";
+import { leadWorkersAtom } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { OrchestratorWorkers } from "./OrchestratorWorkers";
 import { RelativeTime } from "../RelativeTime";
 import {
   AlertDialog,
@@ -60,6 +66,7 @@ interface OrchestratorStatusProps {
   /** The composer's mode is not the thread's yet; the next message applies it. */
   readonly pendingRuntimeMode: RuntimeMode | null;
   readonly onDraftComparison: () => void;
+  readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
 }
 
 /** `/orchestrator` opens at the top, where Access is. */
@@ -148,8 +155,52 @@ function OrchestratorStatusSections(
   const { environmentId, headings, runtimeMode } = props;
   const { snapshot, indicator, headline, detail, refresh } = useOrchestratorWeights(environmentId);
   const models = snapshot?.models ?? [];
+  const workers = useAtomValue(
+    leadWorkersAtom({
+      environmentId,
+      threadId: projectOrchestratorThreadId(environmentId),
+    }),
+  );
+  const workersStatus = deriveLeadStatus(workers, m);
+  const { environments } = useEnvironments();
+  const projects = useProjects();
+  const environmentLabels = new Map<EnvironmentId, string>();
+  for (const env of environments) {
+    environmentLabels.set(env.entry.target.environmentId, env.entry.target.label);
+  }
   return (
     <>
+      {workers.hasSupervisedEdges ? (
+        <Section
+          title={<T context="heading, supervised worker threads">Workers</T>}
+          aside={
+            workersStatus !== null ? <Badge variant="outline">{workersStatus.label}</Badge> : null
+          }
+        >
+          <OrchestratorWorkers
+            projection={workers}
+            parentThreadRef={{
+              environmentId,
+              threadId: projectOrchestratorThreadId(environmentId),
+            }}
+            environmentLabels={environmentLabels}
+            projects={projects.map((project) => ({
+              environmentId: project.environmentId,
+              id: project.id,
+              name: project.title,
+            }))}
+            onOpenThread={
+              props.onOpenThread === undefined
+                ? undefined
+                : (threadId, targetEnvId) => {
+                    closeOrchestratorStatusDialog();
+                    props.onOpenThread?.(threadId, targetEnvId);
+                  }
+            }
+          />
+        </Section>
+      ) : null}
+
       <Section
         title={<T context="heading, what agents may do without asking">Access</T>}
         headingRef={headings.orchestrator}
