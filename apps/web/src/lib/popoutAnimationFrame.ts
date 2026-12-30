@@ -10,15 +10,15 @@ export interface PopoutAnimationFrameBridge {
 }
 
 interface PendingFrame {
-  readonly id: number;
+  id: number;
   readonly callback: FrameRequestCallback;
   settled: boolean;
   mainHandle: number | null;
   readonly popoutHandles: Map<AnimationFrameWindow, number>;
 }
 
-const SYNTHETIC_ID_START = 0x4000_0000;
-const SYNTHETIC_ID_MAX = 0x7fff_ffff;
+const FALLBACK_ID_START = 0x4000_0000;
+const FALLBACK_ID_MAX = 0x7fff_ffff;
 
 function isPopoutClosed(popoutWindow: AnimationFrameWindow): boolean {
   try {
@@ -48,21 +48,22 @@ export function createPopoutAnimationFrameBridge(
 ): PopoutAnimationFrameBridge {
   const popouts = new Set<AnimationFrameWindow>();
   const pending = new Map<number, PendingFrame>();
-  let nextSyntheticId = SYNTHETIC_ID_START;
+  let nextFallbackId = FALLBACK_ID_START;
   let installed = false;
   let nativeRequestAnimationFrame: AnimationFrameWindow["requestAnimationFrame"] | null = null;
   let nativeCancelAnimationFrame: AnimationFrameWindow["cancelAnimationFrame"] | null = null;
 
-  const allocateId = (): number => {
-    const id = nextSyntheticId;
-    nextSyntheticId =
-      nextSyntheticId >= SYNTHETIC_ID_MAX ? SYNTHETIC_ID_START : nextSyntheticId + 1;
+  const allocateFallbackId = (): number => {
+    const id = nextFallbackId;
+    nextFallbackId = nextFallbackId >= FALLBACK_ID_MAX ? FALLBACK_ID_START : nextFallbackId + 1;
     return id;
   };
 
   const restoreNative = () => {
     if (!installed) return;
     installed = false;
+    // Clear tracked entries so post-restore native cancellations cannot be re-attached to a future pop-out.
+    pending.clear();
     if (nativeRequestAnimationFrame !== null) {
       mainWindow.requestAnimationFrame = nativeRequestAnimationFrame;
       nativeRequestAnimationFrame = null;
@@ -130,15 +131,13 @@ export function createPopoutAnimationFrameBridge(
   };
 
   const bridgedRequestAnimationFrame = (callback: FrameRequestCallback): number => {
-    const id = allocateId();
     const entry: PendingFrame = {
-      id,
+      id: 0,
       callback,
       settled: false,
       mainHandle: null,
       popoutHandles: new Map(),
     };
-    pending.set(id, entry);
 
     const nativeRaf = nativeRequestAnimationFrame;
     if (nativeRaf !== null) {
@@ -146,15 +145,21 @@ export function createPopoutAnimationFrameBridge(
         const handle = nativeRaf.call(mainWindow, (timestamp) => {
           invoke(entry, "main", timestamp);
         });
-        if (!entry.settled) {
-          entry.mainHandle = handle;
-        }
+        entry.mainHandle = handle;
       } catch {
         entry.mainHandle = null;
       }
     }
 
+    // Reuse the native main-window handle so native cancelAnimationFrame still works after restore.
+    const id =
+      entry.mainHandle !== null && !pending.has(entry.mainHandle)
+        ? entry.mainHandle
+        : allocateFallbackId();
+    entry.id = id;
+
     if (!entry.settled) {
+      pending.set(id, entry);
       for (const popoutWindow of Array.from(popouts)) {
         if (entry.settled) break;
         scheduleOnPopout(entry, popoutWindow);

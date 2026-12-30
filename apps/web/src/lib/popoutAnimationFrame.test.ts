@@ -230,4 +230,34 @@ describe("createPopoutAnimationFrameBridge", () => {
 
     unregisterHealthy();
   });
+
+  it("allows cancelling a pending frame via native cancelAnimationFrame after the last popout closes", () => {
+    const main = createFakeWindow(50_000);
+    const nativeRaf = main.requestAnimationFrame;
+    const nativeCaf = main.cancelAnimationFrame;
+    const firstPopout = createFakeWindow(10);
+    const secondPopout = createFakeWindow(20);
+    const bridge = createPopoutAnimationFrameBridge(main);
+
+    const unregisterFirst = bridge.registerPopout(firstPopout);
+    const callback = vi.fn<FrameRequestCallback>();
+    const id = main.requestAnimationFrame(callback);
+
+    unregisterFirst();
+    expect(main.requestAnimationFrame).toBe(nativeRaf);
+    expect(main.cancelAnimationFrame).toBe(nativeCaf);
+
+    main.cancelAnimationFrame(id);
+    main.flushAll(50_016);
+    expect(callback).not.toHaveBeenCalled();
+
+    const unregisterSecond = bridge.registerPopout(secondPopout);
+    expect(secondPopout.pending.size).toBe(0);
+    secondPopout.flushAll(20);
+    expect(callback).not.toHaveBeenCalled();
+
+    unregisterSecond();
+    expect(main.requestAnimationFrame).toBe(nativeRaf);
+    expect(main.cancelAnimationFrame).toBe(nativeCaf);
+  });
 });
