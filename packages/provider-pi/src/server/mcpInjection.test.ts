@@ -7,6 +7,7 @@ import {
   T3_MCP_BROWSER_TOOLS_ENV,
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
+  T3_PI_S2CODE_ATTRIBUTION_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
 import * as Effect from "effect/Effect";
@@ -46,6 +47,7 @@ describe("pi T3 MCP injection", () => {
       mcpSession,
       extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
       runtimeMode: "approval-required",
+      s2codeAttributionEnabled: true,
     });
     assert.deepEqual(launch.args, [
       "--mode",
@@ -79,6 +81,7 @@ describe("pi T3 MCP injection", () => {
       assert.equal(gated.env[T3_MCP_BROWSER_TOOLS_ENV], preview ? "1" : "0");
     }
     assert.equal(launch.env[T3_PI_RUNTIME_MODE_ENV], "approval-required");
+    assert.equal(launch.env[T3_PI_S2CODE_ATTRIBUTION_ENV], "1");
     assert.equal(launch.env[T3_PI_MCP_EXTENSION_PATH_ENV], "/tmp/cache/pi-t3-mcp-extension.ts");
 
     const permissionOnly = buildPiRpcLaunch({
@@ -88,6 +91,7 @@ describe("pi T3 MCP injection", () => {
         [T3_MCP_BEARER_ENV]: "stale-token",
         [T3_MCP_BROWSER_TOOLS_ENV]: "1",
         [T3_PI_MCP_EXTENSION_PATH_ENV]: "/stale/extension.ts",
+        [T3_PI_S2CODE_ATTRIBUTION_ENV]: "1",
       },
       mcpSession: undefined,
       extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
@@ -102,6 +106,7 @@ describe("pi T3 MCP injection", () => {
     assert.isUndefined(permissionOnly.env[T3_MCP_URL_ENV]);
     assert.isUndefined(permissionOnly.env[T3_MCP_BEARER_ENV]);
     assert.isUndefined(permissionOnly.env[T3_MCP_BROWSER_TOOLS_ENV]);
+    assert.isUndefined(permissionOnly.env[T3_PI_S2CODE_ATTRIBUTION_ENV]);
     assert.equal(permissionOnly.env[T3_PI_RUNTIME_MODE_ENV], "auto-accept-edits");
     assert.equal(
       permissionOnly.env[T3_PI_MCP_EXTENSION_PATH_ENV],

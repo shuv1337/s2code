@@ -7890,6 +7890,8 @@
   "06d19c09eb54854c": "Uppdatera S2Code för att transkribera i en miljö.",
   "06ec830f6cafe56f": "Parkoppla med en miljö för att ställa in direkta notiser.",
   "08251d6ba595b553": ["Förbered kontexten medan agenten arbetar med ", ["providers"], ". För ", ["openCode"], " börjar ändringarna gälla nästa gång S2Code startar servern. I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur."],
+  "988e9de3f49500ff": "Ange s2code som källa",
+  "1febec1d55a32f13": "Ange s2code i stället för AI-modellen som källa i committar, pull requests och ärenden. Källhänvisningen länkar till s2codes kodförråd.",
   "085b439e5fea499c": "Fungerar där den här miljöns adress kan nås, till exempel via Tailscale eller din egen proxy. Länka S2 Connect för en publik URL.",
   "08a23512f8fe4ff5": "Bara den här datorn kan anropa den här adressen. Länka S2 Connect för en publik URL.",
   "09599f85afde52fd": "Den här miljösessionen är inte längre giltig (invalid_credential). Uppdatera sidan eller avsluta och öppna S2Code igen.",

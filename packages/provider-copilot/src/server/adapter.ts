@@ -26,7 +26,11 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_RESET,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -285,6 +289,9 @@ interface ThreadState {
     /** Null until known: a resumed session keeps the agent it last ran as. */
     agent: string | undefined | null;
   };
+  userCoauthor: boolean;
+  appliedCoauthor: boolean;
+  transcriptAttribution: boolean;
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   turn: ActiveTurn | null;
   wake: CopilotWake | null;
@@ -2246,7 +2253,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               ...(config.mcp?.tools?.disabledSkills ?? []),
             ],
           },
-          git: { coauthorEnabled: config.user.coauthor },
+          git: { coauthorEnabled: config.user.coauthor && !state.policy.s2codeAttributionEnabled },
           state: { memory: { enabled: config.user.memory } },
           tools: {
             imageGeneration: { enabled: config.user.imageGeneration },
@@ -2305,14 +2312,16 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           Effect.map((settings) => settings.agentFeedback.mode),
           Effect.orElseSucceed(() => "off" as const),
         );
+        const user = copilotUserSettings(
+          yield* copilotCall("user.settings.get", () => client.settings()),
+        );
+        state.userCoauthor = user.coauthor;
         const config: SessionConfig = {
           cwd: threadCwd,
           trusted: policy.runtimeMode === "full-access",
           extraRoots: policy.workspace?.extraRoots ?? [],
           mcp,
-          user: copilotUserSettings(
-            yield* copilotCall("user.settings.get", () => client.settings()),
-          ),
+          user,
           systemMessage: [
             t3OrchestrationSystemPrompt(
               mcp !== undefined,
@@ -2418,6 +2427,8 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         state.session = session;
         state.choseTier ||= copilotAutoTier(selection) !== undefined;
         state.configKey = configKey;
+        state.appliedCoauthor = config.user.coauthor && !policy.s2codeAttributionEnabled;
+        state.transcriptAttribution ||= policy.s2codeAttributionEnabled === true;
         state.applied = {
           model: modelKey(selection, copilotInference(selection, models)),
           permissionMode: "",
@@ -2514,6 +2525,13 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           yield* copilotCall("mode.set", () => session.setAgentMode(agentMode));
           state.applied.agentMode = agentMode;
         }
+        const coauthorEnabled = state.userCoauthor && !policy.s2codeAttributionEnabled;
+        if (state.appliedCoauthor !== coauthorEnabled) {
+          yield* copilotCall("git.coauthorEnabled", () =>
+            session.setGitCoauthorEnabled(coauthorEnabled),
+          );
+          state.appliedCoauthor = coauthorEnabled;
+        }
       });
 
       const register = (
@@ -2551,6 +2569,9 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             choseTier: false,
             companyRules: Deferred.makeUnsafe(),
             applied: { model: "", permissionMode: "", agentMode: "", agent: null },
+            userCoauthor: false,
+            appliedCoauthor: false,
+            transcriptAttribution: providerThread.nativeMetadata?.s2codeAttributionEnabled === true,
             policy: input.runtimePolicy,
             turn: null,
             wake: null,
@@ -2671,7 +2692,14 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         }
         const session = yield* load(state, turnInput.modelSelection, turnInput.runtimePolicy);
         yield* applySettings(state, session, turnInput.modelSelection, turnInput.runtimePolicy);
-        const prompt =
+        const attributionEnabled = turnInput.runtimePolicy.s2codeAttributionEnabled === true;
+        const attributionNotice =
+          state.transcriptAttribution === attributionEnabled
+            ? undefined
+            : attributionEnabled
+              ? S2CODE_ATTRIBUTION_INSTRUCTIONS
+              : S2CODE_ATTRIBUTION_RESET;
+        const basePrompt =
           adopts || compacting || suppressInit
             ? undefined
             : yield* resolveMessage(
@@ -2679,6 +2707,16 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 turnInput.resume === true ? { ...message, text: RESUME_PROMPT } : message,
                 turnInput.inlineContextLength,
               );
+        const prompt =
+          basePrompt === undefined || attributionNotice === undefined
+            ? basePrompt
+            : {
+                ...basePrompt,
+                prompt:
+                  basePrompt.prompt.length === 0
+                    ? attributionNotice
+                    : `${basePrompt.prompt}\n\n${attributionNotice}`,
+              };
         const { wake } = state;
         // Only stored events can be rewound to, so an ephemeral one cannot name the turn.
         const wakeEvent = wake?.held.find(
@@ -2749,12 +2787,18 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               }),
             ),
           );
+          state.transcriptAttribution = attributionEnabled;
         } else {
           turn.prompted = true;
         }
         yield* publishTurn(state, turn, "running");
+        const { nativeMetadata } = state.providerThread;
+        const s2codeAttributionEnabled = state.transcriptAttribution;
         state.providerThread = {
           ...state.providerThread,
+          ...(s2codeAttributionEnabled || nativeMetadata?.s2codeAttributionEnabled
+            ? { nativeMetadata: { ...nativeMetadata, s2codeAttributionEnabled } }
+            : {}),
           providerSessionId: input.providerSessionId,
           status: "active",
         };

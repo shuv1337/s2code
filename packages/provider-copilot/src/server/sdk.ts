@@ -292,6 +292,7 @@ export interface CopilotSessionHandle {
     },
   ) => Promise<CopilotPermissionMode>;
   readonly setAgentMode: (mode: "interactive" | "plan") => Promise<void>;
+  readonly setGitCoauthorEnabled: (enabled: boolean) => Promise<void>;
   /** Whether the user has trusted the repository around `cwd` in Copilot. */
   readonly trustsProject: (cwd: string) => Promise<boolean>;
   /** Lets a trusted project's own hooks, language servers and these MCP servers run. */
@@ -676,6 +677,9 @@ function sessionHandle(
     },
     setAgentMode: async (mode) => {
       await session.rpc.mode.set({ mode });
+    },
+    setGitCoauthorEnabled: async (enabled) => {
+      await session.rpc.options.update({ git: { coauthorEnabled: enabled } });
     },
     selectAgent: async (id) => {
       if (id === undefined) {

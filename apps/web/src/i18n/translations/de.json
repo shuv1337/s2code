@@ -12835,6 +12835,8 @@
     ["openCode"],
     " werden Änderungen beim nächsten Start des Servers durch S2Code wirksam. In Codex-Tests sanken Pausen von 7–8 Sekunden auf etwa 20 ms. Codex benötigt Remote-Kompaktierung v2 und übernimmt Änderungen im nächsten Zug."
   ],
+  "988e9de3f49500ff": "s2code als Quelle",
+  "1febec1d55a32f13": "s2code statt des KI-Modells in Commits, Pull Requests und Issues als Quelle nennen. Der Hinweis verlinkt auf das s2code-Repository.",
   "085b439e5fea499c": "Funktioniert überall, wo die Adresse dieser Umgebung erreichbar ist, zum Beispiel über Tailscale oder deinen eigenen Proxy. Verknüpfe S2 Connect für eine öffentliche URL.",
   "08a23512f8fe4ff5": "Nur dieser Computer kann diese Adresse aufrufen. Verknüpfe S2 Connect für eine öffentliche URL.",
   "0923f2e7d9335be6": "Deine Sitzung hat keine Berechtigung, den S2-Connect-Zugriff zu verwalten.",
@@ -13035,6 +13037,7 @@
   "6b1cfeb08abdd105": "Die S2-Connect-Sitzung ist nicht verfügbar.",
   "6b5fc2fbba63222f": ["Aktualisiere S2Code auf ", ["host"], " manuell; es kann sich nicht selbst aktualisieren."],
   "6bcc7157ec7002df": "beta teilen gast einladen link teammitglied zuschauen s2 connect tunnel",
+  "9105a7a9e2fdbd9b": "Quellenangabe Trailer Co-authored-by Modell Commit Pull Request Issue Quelle GitHub Repository",
   "a60bae1cb292615d": "Beta Orchestrierung Projekte verknüpfte Aufgaben Worktree Abstammung Unteragenten delegieren",
   "1bbad5c2fc6405b5": "Orchestrator konnte nicht geöffnet werden",
   "6c5b986f3f8cfd37": [["count", "plural", { "one": ["Thread-Einstellungen gesetzt · ", ["count"], " Mal"], "other": ["Thread-Einstellungen gesetzt · ", ["count"], " Mal"] }]],

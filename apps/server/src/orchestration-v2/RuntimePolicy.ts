@@ -301,22 +301,25 @@ export const layerFromProjectStore: Layer.Layer<
             ),
           );
         // A GitHub token set on the provider instance itself names who that agent is.
-        const readEnvironment = serverSettings.getSettings.pipe(
-          Effect.map((settings) =>
-            (settings.providerInstances[input.modelSelection.instanceId]?.environment ?? []).some(
-              (variable) => variable.name === "GH_TOKEN" || variable.name === "GITHUB_TOKEN",
-            ),
-          ),
-          Effect.orElseSucceed(() => false),
-          Effect.flatMap((instanceSetsToken) =>
-            instanceSetsToken ? Effect.succeed({}) : agentEnvironment.forCheckout(cwd),
-          ),
-        );
-        const [workspace, environment] = yield* Effect.all([readWorkspace, readEnvironment], {
-          concurrency: 2,
+        const readEnvironment = Effect.gen(function* () {
+          const settings = yield* serverSettings.getSettings.pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
+          const instanceSetsToken = (
+            settings?.providerInstances[input.modelSelection.instanceId]?.environment ?? []
+          ).some((variable) => variable.name === "GH_TOKEN" || variable.name === "GITHUB_TOKEN");
+          const environment = instanceSetsToken ? {} : yield* agentEnvironment.forCheckout(cwd);
+          return { environment, s2codeAttributionEnabled: settings?.s2codeAttributionEnabled };
         });
+        const [workspace, { environment, s2codeAttributionEnabled }] = yield* Effect.all(
+          [readWorkspace, readEnvironment],
+          {
+            concurrency: 2,
+          },
+        );
         return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
+          ...(s2codeAttributionEnabled ? { s2codeAttributionEnabled } : {}),
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
           ...(Object.keys(environment).length === 0 ? {} : { environment }),
         });

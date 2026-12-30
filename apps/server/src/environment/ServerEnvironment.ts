@@ -332,6 +332,7 @@ export const make = Effect.gen(function* () {
       threadHandoffBlocked: true,
       threadGroups: true,
       projectOrchestration: true,
+      s2codeAttribution: true,
       mcpModeLimitHeader: true,
       linkFence: true,
       providerAccountSync: true,

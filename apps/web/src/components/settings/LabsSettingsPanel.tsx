@@ -1,11 +1,9 @@
 import {
   backgroundCompactionDescription,
   managedCapabilityDenial,
+  s2codeAttributionDescription,
 } from "@t3tools/client-runtime/contract-labels";
-import {
-  projectOrchestrationDescription,
-  projectOrchestrationTitle,
-} from "@t3tools/client-runtime/state/project-orchestration";
+import { projectOrchestrationDescription } from "@t3tools/client-runtime/state/project-orchestration";
 import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import { TriangleAlertIcon, XIcon } from "lucide-react";
@@ -63,7 +61,8 @@ export function LabsSettingsPanel() {
         <FoldBackgroundUpdatesRow />
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
-        <ProjectOrchestrationRow />
+        <EnvironmentLabRow feature="projectOrchestration" />
+        <EnvironmentLabRow feature="s2codeAttribution" />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <ModelAliasesSettings />
@@ -546,7 +545,21 @@ function DeleteOldToolCallsRow() {
   );
 }
 
-function ProjectOrchestrationRow() {
+const environmentLabs = {
+  projectOrchestration: {
+    id: "project-orchestration",
+    setting: "projectOrchestrationEnabled",
+    description: projectOrchestrationDescription,
+  },
+  s2codeAttribution: {
+    id: "s2code-attribution",
+    setting: "s2codeAttributionEnabled",
+    description: s2codeAttributionDescription,
+  },
+} as const;
+
+function EnvironmentLabRow({ feature }: { feature: keyof typeof environmentLabs }) {
+  const { id, setting, description } = environmentLabs[feature];
   const searchableSetting = useSearchableSetting();
   const { scope, connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
@@ -557,25 +570,23 @@ function ProjectOrchestrationRow() {
     scope.kind === "checkout" ||
     connectedEnvironments.length === 0 ||
     connectedEnvironments.some(
-      (environment) =>
-        environment.serverConfig?.environment.capabilities.projectOrchestration !== true,
+      (environment) => environment.serverConfig?.environment.capabilities[feature] !== true,
     )
   )
     return null;
+  const searchable = searchableSetting(id);
   return (
     <SettingsRow
       serverScoped
-      {...searchableSetting("project-orchestration")}
-      settingKeys={["projectOrchestrationEnabled"]}
-      description={m(projectOrchestrationDescription)}
+      {...searchable}
+      settingKeys={[setting]}
+      description={m(description)}
       control={
         <ScopedSwitch
-          settingKeys={["projectOrchestrationEnabled"]}
-          checked={settings.projectOrchestrationEnabled}
-          onCheckedChange={(checked) =>
-            updateSettings({ projectOrchestrationEnabled: Boolean(checked) })
-          }
-          aria-label={m(projectOrchestrationTitle)}
+          settingKeys={[setting]}
+          checked={settings[setting]}
+          onCheckedChange={(checked) => updateSettings({ [setting]: Boolean(checked) })}
+          aria-label={searchable.title}
         />
       }
     />

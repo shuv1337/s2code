@@ -213,6 +213,7 @@ describe("T3 device instructions", () => {
       harness: "acpRegistry",
       agentFeedback: "auto",
       runtimePolicy: {
+        s2codeAttributionEnabled: true,
         cwd: "/repo/a",
         workspace: {
           folders: [{ name: "a", path: "/repo/a", isGitRepository: true }],
@@ -220,6 +221,8 @@ describe("T3 device instructions", () => {
         },
       },
     });
+    assert.include(fullRuntimeBlock, "Created with [s2code](https://github.com/shuv1337/s2code).");
+    assert.notInclude(runtimeBlock, "Created with [s2code]");
     assert.equal(stripT3PromptInstructions(`Continue.${fullRuntimeBlock}`), "Continue.");
     assert.equal(stripT3PromptInstructions(`Continue.\n${fullRuntimeBlock}`), "Continue.");
     const quotedRuntimeBlock = `${fullRuntimeBlock}\nWhy is this in my prompt?`;

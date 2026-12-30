@@ -1,6 +1,7 @@
 import type { InteractionUpdate, RunResult } from "@cursor/sdk";
 import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -132,6 +133,7 @@ export const openCursorHarness = Effect.fn("CursorTest.openHarness")(function* (
     readonly cwd?: string;
     readonly environment?: Record<string, string>;
     readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
+    readonly existingProviderThread?: OrchestrationV2ProviderThread;
     readonly continuationRequests?: ReturnType<
       typeof ProviderContinuationRequests.ProviderContinuationRequests.defaultValue
     >;
@@ -179,6 +181,9 @@ export const openCursorHarness = Effect.fn("CursorTest.openHarness")(function* (
     threadId,
     modelSelection,
     runtimePolicy,
+    ...(options.existingProviderThread === undefined
+      ? {}
+      : { existingProviderThread: options.existingProviderThread }),
   });
   return { workspace, instanceId, threadId, modelSelection, adapter, harness, thread };
 });

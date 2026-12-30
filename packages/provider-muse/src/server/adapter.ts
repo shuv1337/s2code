@@ -39,7 +39,10 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  runtimeInstructionsForHistory,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalog.ts";
 import {
   MuseApproval,
@@ -145,6 +148,7 @@ interface ActiveTurn {
   flushScheduled: boolean;
   interruptRequested: boolean;
   compact: boolean;
+  clearsAttribution: boolean;
 }
 
 interface MuseRetryRow {
@@ -266,6 +270,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       // Only idle host failures can be retried on this runtime.
       let relaunchable = false;
       let nativeSessionId: string | undefined;
+      let attributedSessionId: string | undefined;
       let thread: OrchestrationV2ProviderThread | undefined;
       let hasT3Mcp = false;
       let pullRequestWatchTools = true;
@@ -375,6 +380,18 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           type: "provider_thread.updated",
           driver: MUSE_PROVIDER,
           providerThread: thread,
+        });
+      });
+      const setS2codeAttributionEnabled = Effect.fnUntraced(function* (enabled: boolean) {
+        const sessionId = nativeSessionId;
+        attributedSessionId = enabled ? sessionId : undefined;
+        if (!thread || !sessionId) return;
+        const current = thread.nativeMetadata?.s2codeAttributionEnabled === true;
+        if (current === enabled) return;
+        const { s2codeAttributionEnabled: _previous, ...metadata } = thread.nativeMetadata ?? {};
+        const nextMetadata = enabled ? { ...metadata, s2codeAttributionEnabled: true } : metadata;
+        yield* updateThread({
+          nativeMetadata: Object.keys(nextMetadata).length === 0 ? null : nextMetadata,
         });
       });
       const itemIdentity = (turn: ActiveTurn, nativeId: string) =>
@@ -1002,6 +1019,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           threadId: turn.input.threadId,
           providerTurn: turn.providerTurn,
         });
+        if (turn.clearsAttribution && status === "completed" && disposition === "reusable") {
+          yield* setS2codeAttributionEnabled(false);
+        }
         yield* updateThread({
           status: disposition === "broken" ? "error" : "idle",
           ...(!turn.compact && status === "completed"
@@ -2010,6 +2030,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           pullRequestWatchTools =
             McpProviderSession.shouldIncludePullRequestWatchInstructions(mcpSession);
           hasBrowserTools = mcpSession?.capabilities?.has("preview") === true;
+          attributedSessionId =
+            thread.nativeMetadata?.s2codeAttributionEnabled === true ? nativeSessionId : undefined;
           session = {
             ...session,
             model: result.session.modelId ?? args.modelSelection.model,
@@ -2102,6 +2124,14 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           session = { ...session, model: targetModel };
         }
         const nativeId = adopted?.nativeId ?? host.connection.mintCommandId();
+        const wasAttributed =
+          attributedSessionId === nativeSessionId ||
+          thread?.nativeMetadata?.s2codeAttributionEnabled === true;
+        const clearsAttribution =
+          !compact &&
+          !continuation &&
+          wasAttributed &&
+          !turnInput.runtimePolicy.s2codeAttributionEnabled;
         const startedAt = yield* DateTime.now;
         const providerTurn: OrchestrationV2ProviderTurn = {
           id: idAllocator.derive.providerTurn({
@@ -2139,6 +2169,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           flushScheduled: false,
           interruptRequested: false,
           compact,
+          clearsAttribution,
         };
         yield* Effect.gen(function* () {
           thread = turnInput.providerThread;
@@ -2193,14 +2224,17 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                   {
                     type: "text",
                     text:
-                      buildRuntimeInstructions({
-                        agentFeedback: hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
-                        harness: "Muse Code",
-                        model: session.model ?? undefined,
-                        pullRequestWatchTools,
-                        reasoningEffort: effort,
-                        runtimePolicy: turnInput.runtimePolicy,
-                      }) +
+                      runtimeInstructionsForHistory(
+                        buildRuntimeInstructions({
+                          agentFeedback: hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
+                          harness: "Muse Code",
+                          model: session.model ?? undefined,
+                          pullRequestWatchTools,
+                          reasoningEffort: effort,
+                          runtimePolicy: turnInput.runtimePolicy,
+                        }),
+                        wasAttributed,
+                      ) +
                       (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
                   },
                   ...parts,
@@ -2220,6 +2254,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 failHost(new Error("Muse admitted an unowned turn")),
               );
               return yield* protocolError("Muse admitted the turn under an unexpected identity");
+            }
+            if (turnInput.runtimePolicy.s2codeAttributionEnabled) {
+              yield* setS2codeAttributionEnabled(true);
             }
           }
         }).pipe(

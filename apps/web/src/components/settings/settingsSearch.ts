@@ -3,6 +3,10 @@ import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts/keybindings";
+import {
+  s2codeAttributionDescription,
+  s2codeAttributionTitle,
+} from "@t3tools/client-runtime/contract-labels";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
 import {
   projectOrchestratorTitle,
@@ -88,6 +92,7 @@ export interface SettingsSearchItem {
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly deleteOldToolCallsOnly?: boolean;
   readonly projectOrchestrationOnly?: boolean;
+  readonly s2codeAttributionOnly?: boolean;
   readonly agentFeedbackOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
@@ -108,6 +113,7 @@ export interface SettingsSearchAvailability {
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasDeleteOldToolCallsEnvironment?: boolean;
   readonly hasProjectOrchestrationEnvironment?: boolean;
+  readonly s2codeAttributionAvailable?: boolean;
   readonly hasAgentFeedbackEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
@@ -707,6 +713,17 @@ const SETTINGS_ROWS = [
       projectOrchestrationDescription,
       projectOrchestratorTitle,
       projectOrchestrationKeywords,
+    ],
+  },
+  {
+    id: "s2code-attribution",
+    title: s2codeAttributionTitle,
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    s2codeAttributionOnly: true,
+    searchTerms: [
+      s2codeAttributionDescription,
+      msg("credit trailer co-authored-by model commit pull request issue source github repository"),
     ],
   },
   {
@@ -2090,6 +2107,7 @@ const SETTINGS_SUBSECTIONS = {
       "thread-popout-windows",
       "fold-background-updates",
       "guest-links",
+      "s2code-attribution",
       "workflows-beta",
       "workflow-skipped-runs",
       "background-compaction-beta",
@@ -2195,6 +2213,7 @@ export function getSettingsSearchTargetScope(targetId: string) {
         ...(item.requiresThreadAutoSettlement ? { requiresThreadAutoSettlement: true } : {}),
         ...(item.agentFeedbackOnly ? { agentFeedbackOnly: true } : {}),
         ...(item.projectOrchestrationOnly ? { projectOrchestrationOnly: true } : {}),
+        ...(item.s2codeAttributionOnly ? { s2codeAttributionOnly: true } : {}),
       }
     : null;
 }
@@ -2291,6 +2310,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
       (!item.projectOrchestrationOnly ||
         availability.hasProjectOrchestrationEnvironment === true) &&
+      (!item.s2codeAttributionOnly || availability.s2codeAttributionAvailable === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true),

@@ -13394,6 +13394,8 @@
     ["openCode"],
     " zmiany zaczną obowiązywać przy następnym uruchomieniu serwera przez S2Code. W testach Codex przerwy skróciły się z 7–8 sekund do około 20 ms. Codex wymaga zdalnej kompakcji v2 i stosuje zmiany od następnej tury."
   ],
+  "988e9de3f49500ff": "s2code jako źródło",
+  "1febec1d55a32f13": "Wskazuj s2code zamiast modelu AI jako źródło w commitach, pull requestach i zgłoszeniach. Informacja zawiera link do repozytorium s2code.",
   "085b439e5fea499c": "Działa wszędzie tam, gdzie dostępny jest adres tego środowiska, na przykład przez Tailscale lub własne proxy. Powiąż środowisko z S2 Connect, aby uzyskać publiczny adres URL.",
   "08a23512f8fe4ff5": "Tylko ten komputer może wywołać ten adres. Powiąż środowisko z S2 Connect, aby uzyskać publiczny adres URL.",
   "0923f2e7d9335be6": "Twoja sesja nie ma uprawnień do zarządzania dostępem S2 Connect.",
@@ -13594,6 +13596,7 @@
   "6b1cfeb08abdd105": "Sesja S2 Connect jest niedostępna.",
   "6b5fc2fbba63222f": ["Zaktualizuj S2Code na ", ["host"], " ręcznie; nie może zaktualizować się samodzielnie."],
   "6bcc7157ec7002df": "beta share guest invite link teammate watch s2 connect tunnel",
+  "9105a7a9e2fdbd9b": "autorstwo źródło stopka współautor co-authored-by model commit pull request zgłoszenie GitHub repozytorium",
   "a60bae1cb292615d": "beta koordynacja projektów powiązane zadania katalog roboczy pochodzenie podagenci delegowanie",
   "1bbad5c2fc6405b5": "Nie udało się otworzyć Koordynatora",
   "6c5b986f3f8cfd37": [["count", "plural", { "one": ["Set thread settings ", ["count"], " time"], "other": ["Set thread settings ", ["count"], " times"] }]],

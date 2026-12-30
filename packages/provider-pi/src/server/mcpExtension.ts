@@ -2,6 +2,7 @@
 import {
   stripFrontmatter,
   type AgentToolResult,
+  type BeforeAgentStartEvent,
   type CompactionResult,
   type ExtensionAPI,
   type ExtensionContext,
@@ -412,6 +413,37 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     },
   });
 
+  let s2codeAttributionEnabled = env(piMcpConfig.S2CODE_ATTRIBUTION_ENV) === "1";
+  pi.registerCommand(piMcpConfig.S2CODE_ATTRIBUTION_COMMAND, {
+    description: "Set whether s2code attribution instructions apply to commits, PRs, and issues",
+    handler: async (args) => {
+      s2codeAttributionEnabled = args.trim() !== "off";
+      // Pi reloads extensions in the same process. Keep the latest choice for the new instance.
+      if (s2codeAttributionEnabled) process.env[piMcpConfig.S2CODE_ATTRIBUTION_ENV] = "1";
+      else delete process.env[piMcpConfig.S2CODE_ATTRIBUTION_ENV];
+    },
+  });
+
+  const applySystemPromptGuidance = (event: BeforeAgentStartEvent, orchestration?: string) => {
+    const attribution = s2codeAttributionEnabled
+      ? piMcpConfig.S2CODE_ATTRIBUTION_INSTRUCTIONS
+      : undefined;
+    const sections = event.systemPromptOptions?.sections;
+    if (
+      sections &&
+      typeof sections === "object" &&
+      event.systemPromptOptions?.forceSystemPrompt === undefined
+    ) {
+      // A full prompt override bypasses Pi's later section rendering.
+      if (orchestration !== undefined) sections.t3_code_orchestration = orchestration;
+      if (attribution !== undefined) sections.s2code_attribution = attribution;
+      else delete sections.s2code_attribution;
+      return undefined;
+    }
+    const extra = [orchestration, attribution].filter((part) => part !== undefined).join("\n\n");
+    return extra.length > 0 ? { systemPrompt: event.systemPrompt + "\n\n" + extra } : undefined;
+  };
+
   // Off until T3 asks, so the status exists only while background compaction is on.
   let reportsCompactionPoint = false;
   const reportCompactionPoint = (
@@ -667,6 +699,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
         "warning",
       );
     });
+    pi.on("before_agent_start", (event) => applySystemPromptGuidance(event));
     return;
   }
 
@@ -874,16 +907,6 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       "\n\n" +
       linking +
       (env(piMcpConfig.BROWSER_TOOLS_ENV) === "1" ? "\n\n" + piMcpConfig.BROWSER_INSTRUCTIONS : "");
-    const sections = event.systemPromptOptions?.sections;
-    if (
-      sections &&
-      typeof sections === "object" &&
-      event.systemPromptOptions?.forceSystemPrompt === undefined
-    ) {
-      // A full prompt override bypasses Pi's later section rendering.
-      sections.t3_code_orchestration = instructions;
-      return undefined;
-    }
-    return { systemPrompt: event.systemPrompt + "\n\n" + instructions };
+    return applySystemPromptGuidance(event, instructions);
   });
 }

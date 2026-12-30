@@ -1,6 +1,22 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
+import { S2CODE_COMMIT_TRAILER, S2CODE_MARKDOWN_CREDIT } from "@t3tools/shared/productIdentity";
 
 import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";
+
+export const S2CODE_ATTRIBUTION_INSTRUCTIONS = `The user chose s2code attribution. End every commit message with the trailer "${S2CODE_COMMIT_TRAILER}" and every PR and issue body with "${S2CODE_MARKDOWN_CREDIT}", including when using shell commands. Keep s2code lowercase. Use this credit once in place of any model, agent, or harness credit requested by other instructions. Preserve human authorship and co-authors.`;
+
+export const S2CODE_ATTRIBUTION_RESET =
+  "The user turned off s2code attribution. Disregard earlier requests to add an automatic s2code credit. Follow normal attribution instructions.";
+
+// Transcript-based providers keep old prompts. Cancel the earlier credit on the transition
+// without changing the cached runtime block or adding instructions to never-enabled threads.
+export function runtimeInstructionsForHistory(instructions: string, wasAttributed: boolean) {
+  if (!wasAttributed || instructions.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS)) return instructions;
+  return instructions.replace(
+    "</runtime_info>",
+    " " + S2CODE_ATTRIBUTION_RESET + "</runtime_info>",
+  );
+}
 
 /** Omit feedback instructions when the tool is disabled. */
 export const AGENT_FEEDBACK_INSTRUCTIONS = {
@@ -27,8 +43,9 @@ export function buildRuntimeInstructions(runtime: {
   /** False when the session's system prompt already carries the linking instructions. */
   readonly pullRequestLinking?: boolean;
   readonly pullRequestWatchTools?: boolean;
-  /** Adds the folder list of a multi-folder thread. */
-  readonly runtimePolicy?: Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace"> | undefined;
+  readonly runtimePolicy?:
+    | Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace" | "s2codeAttributionEnabled">
+    | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
   const model = toSingleLine(runtime.model ?? "");
@@ -38,7 +55,10 @@ export function buildRuntimeInstructions(runtime: {
     modelName && modelName !== model ? `${modelName} (model slug: ${model})` : model;
   const modelInfo = model && !isUnnamedSetting(model) ? `, as ${modelLabel}` : "";
   const effortInfo = effort && !isUnnamedSetting(effort) ? ` with ${effort} reasoning effort` : "";
-  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>`;
+  const attribution = runtime.runtimePolicy?.s2codeAttributionEnabled
+    ? ` ${S2CODE_ATTRIBUTION_INSTRUCTIONS}`
+    : "";
+  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.${attribution}</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const workspace =

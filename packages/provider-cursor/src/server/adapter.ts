@@ -71,7 +71,11 @@ import {
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  runtimeInstructionsForHistory,
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
@@ -223,6 +227,15 @@ function makeProviderThread(input: {
     createdAt: input.now,
     updatedAt: input.now,
   };
+}
+
+function withS2codeAttributionMetadata(
+  metadata: OrchestrationV2ProviderThread["nativeMetadata"] | undefined,
+  enabled: boolean,
+): OrchestrationV2ProviderThread["nativeMetadata"] {
+  const { s2codeAttributionEnabled: _previous, ...rest } = metadata ?? {};
+  if (enabled) return { ...rest, s2codeAttributionEnabled: true };
+  return Object.keys(rest).length === 0 ? null : rest;
 }
 
 function nativeThreadId(providerThread: OrchestrationV2ProviderThread): string {
@@ -2903,12 +2916,23 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             }),
           });
           const threadDisposition = input.threadDisposition ?? "reusable";
+          const providerThread = input.context.input.providerThread;
+          const updatesAttribution =
+            input.status === "completed" &&
+            !input.context.compacted &&
+            input.context.runtimeInstructions !== undefined;
+          const nativeMetadata = updatesAttribution
+            ? withS2codeAttributionMetadata(
+                providerThread.nativeMetadata,
+                input.context.runtimeInstructions.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS),
+              )
+            : providerThread.nativeMetadata;
           yield* emitProviderThread({
-            ...input.context.input.providerThread,
+            ...providerThread,
+            ...(nativeMetadata === providerThread.nativeMetadata ? {} : { nativeMetadata }),
             providerSessionId: session.id,
             status: threadDisposition === "broken" ? "error" : "active",
-            firstRunOrdinal:
-              input.context.input.providerThread.firstRunOrdinal ?? input.context.input.runOrdinal,
+            firstRunOrdinal: providerThread.firstRunOrdinal ?? input.context.input.runOrdinal,
             lastRunOrdinal: input.context.input.runOrdinal,
             updatedAt: completedAt,
           });
@@ -3237,10 +3261,17 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           });
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
+          const wasAttributed =
+            delivered.runtime?.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS) === true ||
+            turnInput.providerThread.nativeMetadata?.s2codeAttributionEnabled === true;
+          const promptInstructions = runtimeInstructionsForHistory(
+            runtimeInstructions,
+            wasAttributed,
+          );
           const text = sendRuntimeInstructions
             ? userText.length === 0
-              ? runtimeInstructions
-              : `${userText}\n\n${runtimeInstructions}`
+              ? promptInstructions
+              : `${userText}\n\n${promptInstructions}`
             : userText;
           return {
             message: images.length === 0 ? text : ({ text, images } satisfies SDKUserMessage),
@@ -3470,8 +3501,17 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               driver: CursorAgentSdk.CURSOR_PROVIDER,
               nativeTurnId: sdkRun.runId,
             });
+            const providerThread = runtimeInstructions?.includes(S2CODE_ATTRIBUTION_INSTRUCTIONS)
+              ? {
+                  ...turnInput.providerThread,
+                  nativeMetadata: withS2codeAttributionMetadata(
+                    turnInput.providerThread.nativeMetadata,
+                    true,
+                  ),
+                }
+              : turnInput.providerThread;
             context = {
-              input: turnInput,
+              input: { ...turnInput, providerThread },
               run: sdkRun,
               providerTurnId,
               startedAt,
@@ -3514,7 +3554,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               }),
             });
             yield* emitProviderThread({
-              ...turnInput.providerThread,
+              ...providerThread,
               providerSessionId: session.id,
               status: "active",
               updatedAt: startedAt,
@@ -3701,6 +3741,30 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             ),
           ensureThread: Effect.fn("CursorAdapter.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput) {
+              const existing = threadInput.existingProviderThread;
+              if (existing?.nativeThreadRef != null && !threadInput.forceNewNativeThread) {
+                const agentId = nativeThreadId(existing);
+                const opened = yield* openAgent({
+                  operation: "resume",
+                  agentId,
+                  storeCwd: existing.nativeMetadata?.cursorStoreCwd,
+                  threadId: threadInput.threadId,
+                  modelSelection: threadInput.modelSelection,
+                  runtimePolicy: threadInput.runtimePolicy,
+                  reportLaunch: true,
+                });
+                const now = yield* DateTime.now;
+                return {
+                  ...existing,
+                  providerSessionId: input.providerSessionId,
+                  nativeMetadata: {
+                    ...existing.nativeMetadata,
+                    cursorStoreCwd: opened.storeCwd,
+                  },
+                  status: "idle" as const,
+                  updatedAt: now,
+                };
+              }
               const opened = yield* openAgent({
                 operation: "create",
                 threadId: threadInput.threadId,
@@ -3709,7 +3773,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 reportLaunch: true,
               });
               const now = yield* DateTime.now;
-              return makeProviderThread({
+              const created = makeProviderThread({
                 idAllocator,
                 providerInstanceId: adapterOptions.instanceId,
                 appThreadId: threadInput.threadId,
@@ -3718,6 +3782,17 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 storeCwd: opened.storeCwd,
                 now,
               });
+              return existing === undefined
+                ? created
+                : {
+                    ...existing,
+                    providerSessionId: created.providerSessionId,
+                    nativeThreadRef: created.nativeThreadRef,
+                    nativeConversationHeadRef: null,
+                    nativeMetadata: created.nativeMetadata,
+                    status: created.status,
+                    updatedAt: now,
+                  };
             },
             (effect, threadInput) =>
               effect.pipe(

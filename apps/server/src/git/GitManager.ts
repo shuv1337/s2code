@@ -107,6 +107,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isAliasOfUpstreamHead } from "../vcs/GitVcsDriverCore.ts";
+import { withProductAttribution } from "@t3tools/source-control-core/server/mergeMessage";
+import { makeBodyAttribution } from "../sourceControl/attribution.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -144,6 +146,7 @@ export type GitBranchPullRequest = NonNullable<VcsStatusResult["pr"]> & {
 };
 
 interface SourceControlTextGenerationSettings {
+  readonly s2codeAttributionEnabled: boolean;
   readonly modelSelection: ModelSelection;
   readonly projectId: ProjectId | null;
   readonly style: SourceControlWritingStyleSettings;
@@ -1027,6 +1030,7 @@ export const make = Effect.gen(function* () {
     );
   });
   const serverSettingsService = yield* ServerSettings.ServerSettingsService;
+  const attributeBody = yield* makeBodyAttribution;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
@@ -1055,7 +1059,7 @@ export const make = Effect.gen(function* () {
     return { settings: resolveProjectSettings(settings, projectId).settings, projectId };
   });
   const readThreadContext = Effect.fnUntraced(
-    function* (threadId: ThreadId | undefined) {
+    function* (threadId: ThreadId | undefined, omitAgentAttribution: boolean) {
       if (threadId === undefined) return NO_THREAD_CONTEXT;
       const { thread, runs, visibleItems, history, unreadItems } =
         yield* threads.getPullRequestThreadContext(threadId);
@@ -1065,6 +1069,11 @@ export const make = Effect.gen(function* () {
         omittedItems: unreadItems,
         budget: PR_THREAD_CONTEXT_BYTES,
       });
+      const threadHistory =
+        selected.messages.length === 0
+          ? undefined
+          : renderHistory(selected.messages, selected.context);
+      if (omitAgentAttribution) return { history: threadHistory, producedBy: undefined };
       // A thread can switch models mid-way, and a fork inherits its ancestors' history; credit
       // every model behind a turn still visible here. Ancestor runs are best-effort.
       const visibleRunIds = new Set(visibleItems.flatMap((item) => item.runId ?? []));
@@ -1097,13 +1106,7 @@ export const make = Effect.gen(function* () {
         ),
         (left, right) => left.model === right.model && left.harness === right.harness,
       );
-      return {
-        producedBy,
-        history:
-          selected.messages.length === 0
-            ? undefined
-            : renderHistory(selected.messages, selected.context),
-      };
+      return { producedBy, history: threadHistory };
     },
     (effect, threadId) =>
       effect.pipe(
@@ -1290,56 +1293,59 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => []),
       );
 
-  const resolveStylePolicy = Effect.fn("GitManager.resolveStylePolicy")(function* (
-    cwd: string,
-    settings: SourceControlTextGenerationSettings,
-  ) {
-    switch (settings.style.mode) {
-      case "conventional_commits":
-        return conventionalCommitsTextGenerationPolicy;
-      case "custom":
-        return customTextGenerationPolicy(
-          settings.style.customInstructions
-            ? {
-                commitInstructions: settings.style.customInstructions,
-                changeRequestInstructions: settings.style.customInstructions,
-              }
-            : {},
-        );
-      case "repo_conventions": {
-        const subjects = yield* readRecentCommitSubjects(cwd);
-        const agentInstructions = yield* readRepositoryInstructions(cwd, "AGENTS.md");
-        const isClaudeWriter =
-          settings.modelSelection.instanceId === "claudeAgent" ||
-          (yield* providerRegistry.getProviders).some(
-            (provider) =>
-              provider.instanceId === settings.modelSelection.instanceId &&
-              provider.driver === "claudeAgent",
+  const resolveStylePolicy = Effect.fn("GitManager.resolveStylePolicy")(
+    function* (cwd: string, settings: SourceControlTextGenerationSettings) {
+      switch (settings.style.mode) {
+        case "conventional_commits":
+          return conventionalCommitsTextGenerationPolicy;
+        case "custom":
+          return customTextGenerationPolicy(
+            settings.style.customInstructions
+              ? {
+                  commitInstructions: settings.style.customInstructions,
+                  changeRequestInstructions: settings.style.customInstructions,
+                }
+              : {},
           );
-        const claudeInstructions = isClaudeWriter
-          ? yield* readRepositoryInstructions(cwd, "CLAUDE.md")
-          : "";
-        const examples = [
-          ...(agentInstructions ? [`Local AGENTS.md:\n${agentInstructions}`] : []),
-          // CLAUDE.md is often a symlink or copy of AGENTS.md; skip the duplicate.
-          ...(claudeInstructions && claudeInstructions !== agentInstructions
-            ? [`Local CLAUDE.md:\n${claudeInstructions}`]
-            : []),
-          ...(subjects.length > 0
-            ? [["Recent commit subjects from this repository:", ...subjects].join("\n")]
-            : []),
-        ].join("\n\n");
-        if (!examples) {
-          return repositoryConventionsTextGenerationPolicy;
+        case "repo_conventions": {
+          const subjects = yield* readRecentCommitSubjects(cwd);
+          const agentInstructions = yield* readRepositoryInstructions(cwd, "AGENTS.md");
+          const isClaudeWriter =
+            settings.modelSelection.instanceId === "claudeAgent" ||
+            (yield* providerRegistry.getProviders).some(
+              (provider) =>
+                provider.instanceId === settings.modelSelection.instanceId &&
+                provider.driver === "claudeAgent",
+            );
+          const claudeInstructions = isClaudeWriter
+            ? yield* readRepositoryInstructions(cwd, "CLAUDE.md")
+            : "";
+          const examples = [
+            ...(agentInstructions ? [`Local AGENTS.md:\n${agentInstructions}`] : []),
+            // CLAUDE.md is often a symlink or copy of AGENTS.md; skip the duplicate.
+            ...(claudeInstructions && claudeInstructions !== agentInstructions
+              ? [`Local CLAUDE.md:\n${claudeInstructions}`]
+              : []),
+            ...(subjects.length > 0
+              ? [["Recent commit subjects from this repository:", ...subjects].join("\n")]
+              : []),
+          ].join("\n\n");
+          if (!examples) {
+            return repositoryConventionsTextGenerationPolicy;
+          }
+          return {
+            ...repositoryConventionsTextGenerationPolicy,
+            commitInstructions: `${repositoryConventionsTextGenerationPolicy.commitInstructions}\n\n${examples}`,
+            changeRequestInstructions: `${repositoryConventionsTextGenerationPolicy.changeRequestInstructions}\n\n${examples}`,
+          };
         }
-        return {
-          ...repositoryConventionsTextGenerationPolicy,
-          commitInstructions: `${repositoryConventionsTextGenerationPolicy.commitInstructions}\n\n${examples}`,
-          changeRequestInstructions: `${repositoryConventionsTextGenerationPolicy.changeRequestInstructions}\n\n${examples}`,
-        };
       }
-    }
-  });
+    },
+    (effect, _cwd, settings) =>
+      settings.s2codeAttributionEnabled
+        ? effect.pipe(Effect.map((policy) => ({ ...policy, omitAgentAttribution: true })))
+        : effect,
+  );
   const randomUUIDv4 = (cwd: string) =>
     random.uuidV4().pipe(
       Effect.mapError(
@@ -3176,8 +3182,11 @@ export const make = Effect.gen(function* () {
             },
           }
         : null;
+    const body = settings.s2codeAttributionEnabled
+      ? withProductAttribution(suggestion.body, "commit-body")
+      : suggestion.body;
     const committed = yield* gitCore
-      .commit(cwd, suggestion.subject, suggestion.body, {
+      .commit(cwd, suggestion.subject, body, {
         timeoutMs: COMMIT_TIMEOUT_MS,
         ...(expectedBranch !== undefined ? { expectedBranch } : {}),
         stage: {
@@ -3523,13 +3532,13 @@ export const make = Effect.gen(function* () {
                       .readChangeRequestTemplate({ cwd, treeish: baseRangeRef })
                       .pipe(Effect.map(Option.getOrUndefined))
                   : Effect.undefined,
-              thread: readThreadContext(threadId),
+              thread: readThreadContext(threadId, settings.s2codeAttributionEnabled),
             },
             { concurrency: "unbounded" },
           );
           const { history: threadContext, producedBy } = thread;
 
-          return yield* textGeneration.generatePrContent({
+          const generated = yield* textGeneration.generatePrContent({
             cwd,
             baseBranch,
             headBranch,
@@ -3543,6 +3552,9 @@ export const make = Effect.gen(function* () {
             modelSelection: settings.modelSelection,
             projectId: settings.projectId,
           });
+          return settings.s2codeAttributionEnabled
+            ? { ...generated, body: withProductAttribution(generated.body, "markdown") }
+            : generated;
         }),
       expectedBranch,
     );
@@ -4133,10 +4145,21 @@ export const make = Effect.gen(function* () {
         detail: "Cannot pass both private and repository.",
       });
     }
+    const attributed = yield* attributeBody(request).pipe(
+      Effect.mapError(
+        (cause) =>
+          new GitManagerError({
+            operation: "createPullRequest",
+            cwd: request.cwd,
+            detail: "Could not read attribution settings.",
+            cause,
+          }),
+      ),
+    );
     const input =
       request.headBranch === undefined
-        ? request
-        : { ...request, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
+        ? attributed
+        : { ...attributed, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
     const opening =
       input.private === true ? openPrivatePullRequest(input) : pushAndOpenPullRequest(input);
     const opened: GitCreatePullRequestResult = yield* input.pushHooks === undefined
@@ -5444,23 +5467,22 @@ export const make = Effect.gen(function* () {
 
         const textGenerationSettings = yield* projectSettingsFor(input).pipe(
           Effect.flatMap(({ settings, projectId }) =>
-            settings.sourceControlWriterModelSelection === null
-              ? Effect.succeed({
-                  modelSelection: settings.textGenerationModelSelection,
-                  projectId,
-                  style: settings.sourceControlWritingStyle,
-                })
-              : providerRegistry.getProviders.pipe(
-                  Effect.map((providers) => ({
-                    modelSelection: ServerSettings.resolveSourceControlWriterModelSelection(
+            Effect.gen(function* () {
+              const modelSelection =
+                settings.sourceControlWriterModelSelection === null
+                  ? settings.textGenerationModelSelection
+                  : ServerSettings.resolveSourceControlWriterModelSelection(
                       settings,
-                      providers,
+                      yield* providerRegistry.getProviders,
                       projectId,
-                    ),
-                    projectId,
-                    style: settings.sourceControlWritingStyle,
-                  })),
-                ),
+                    );
+              return {
+                modelSelection,
+                projectId,
+                style: settings.sourceControlWritingStyle,
+                s2codeAttributionEnabled: settings.s2codeAttributionEnabled,
+              };
+            }),
           ),
           Effect.mapError(
             (cause) =>

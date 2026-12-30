@@ -16,7 +16,9 @@ import { matchAgentAnswer, pickAgent } from "./triage.ts";
 const cliPath = NodeURL.fileURLToPath(new URL("../bin.ts", import.meta.url));
 
 async function fixture(commands: ReadonlyArray<string>) {
-  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-triage-"));
+  const root = await NodeFSP.realpath(
+    await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-triage-")),
+  );
   const bin = NodePath.join(root, "bin");
   const record = NodePath.join(root, "launch.json");
   await NodeFSP.mkdir(bin);
@@ -68,13 +70,28 @@ async function fixture(commands: ReadonlyArray<string>) {
 }
 
 it.live.each([
-  { commands: ["agy"], agent: undefined, command: "agy", model: undefined },
-  { commands: ["agy", "codex"], agent: "codex", command: "codex", model: "test-model" },
+  { commands: ["agy"], agent: undefined, command: "agy", model: undefined, credit: false },
+  {
+    commands: ["agy", "codex"],
+    agent: "codex",
+    command: "codex",
+    model: "test-model",
+    credit: true,
+  },
 ])(
   "launches $command with the triage prompt (agent=$agent, model=$model)",
-  ({ commands, agent, command, model }) =>
+  ({ commands, agent, command, model, credit }) =>
     Effect.promise(async () => {
       await using setup = await fixture(commands);
+      if (credit) {
+        const state = NodePath.join(setup.root, "home with spaces", "userdata");
+        await NodeFSP.mkdir(state, { recursive: true });
+        await NodeFSP.writeFile(NodePath.join(state, "..", ".product-identity"), "s2code");
+        await NodeFSP.writeFile(
+          NodePath.join(state, "settings.json"),
+          JSON.stringify({ s2codeAttributionEnabled: true }),
+        );
+      }
       const result = await setup.run([
         ...(agent === undefined ? [] : ["--agent", agent]),
         ...(model === undefined ? [] : ["--model", model]),
@@ -91,9 +108,15 @@ it.live.each([
         ...(command === "agy" ? ["--prompt-interactive"] : []),
       ]);
       expect(launch.args.at(-1)).toContain(NodePath.join(launch.cwd, "triage-playbook.md"));
-      expect(
-        await NodeFSP.readFile(NodePath.join(launch.cwd, "triage-playbook.md"), "utf8"),
-      ).toContain("context.md");
+      const playbook = await NodeFSP.readFile(
+        NodePath.join(launch.cwd, "triage-playbook.md"),
+        "utf8",
+      );
+      expect(playbook).toContain("context.md");
+      expect(playbook.includes("Created with [s2code](https://github.com/shuv1337/s2code).")).toBe(
+        credit,
+      );
+      expect(playbook.includes("which model and agent produced it")).toBe(!credit);
     }),
 );
 

@@ -75,7 +75,9 @@ import {
   PI_T3_COMPACTION_POINT_STATUS,
   PI_T3_INLINE_CONTEXT_COMMAND,
   PI_T3_PREPARED_COMPACTION_COMMAND,
+  PI_T3_S2CODE_ATTRIBUTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
+  T3_PI_S2CODE_ATTRIBUTION_ENV,
 } from "./mcpExtensionSource.ts";
 import { makePiRpcConnection, PiRpcTimeoutError } from "./rpc.ts";
 
@@ -1173,6 +1175,71 @@ describe("PiAdapter", () => {
           .flatMap((r) => (String(r["message"]).startsWith(tierCmd) ? [r["message"]] : [])),
         [`${tierCmd} priority`, `${tierCmd} priority`, `${tierCmd} ultrafast`, tierCmd],
       );
+    }),
+  );
+
+  piTest(
+    "syncs s2code attribution across turns and extension reloads without rewriting prompts",
+    Effect.gen(function* () {
+      const { fake, thread } = yield* openPi();
+      const attributionCmd = `/${PI_T3_S2CODE_ATTRIBUTION_COMMAND}`;
+      const runTurn = Effect.fn("PiTest.attributionTurn")(function* (
+        text: string,
+        s2codeAttributionEnabled?: boolean,
+      ) {
+        const turn = yield* thread.startTurn(
+          text,
+          s2codeAttributionEnabled === undefined
+            ? undefined
+            : { runtimePolicy: { s2codeAttributionEnabled } },
+        );
+        let delivered = "";
+        while (true) {
+          const message = String((yield* fake.takeRequest("prompt"))["message"]);
+          if (!message.startsWith(attributionCmd)) {
+            delivered = message;
+            break;
+          }
+        }
+        yield* fake.emitTurnEnd();
+        yield* turn.awaitTerminal();
+        return delivered;
+      });
+
+      assert.equal(yield* runTurn("Default off"), "Default off");
+      assert.equal(yield* runTurn("Commit fix", true), "Commit fix");
+      fake.reloadExtensions();
+      assert.equal(yield* runTurn("/skill:release ship it", true), "/skill:release ship it");
+      fake.omitPromptDisposition();
+      assert.equal(yield* runTurn("Turned off", false), "Turned off");
+      assert.equal(yield* runTurn("Still off"), "Still off");
+
+      assert.deepEqual(fake.promptAttributions, [false, true, true, false, false]);
+      assert.deepEqual(
+        fake
+          .allRequests()
+          .flatMap((r) => (String(r["message"]).startsWith(attributionCmd) ? [r["message"]] : [])),
+        [attributionCmd, `${attributionCmd} off`],
+      );
+
+      const initiallyEnabled = yield* openPi({
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      assert.equal(initiallyEnabled.fake.lastSpawn().env[T3_PI_S2CODE_ATTRIBUTION_ENV], "1");
+      const clearedTurn = yield* initiallyEnabled.thread.startTurn("Clear from start", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      assert.equal(
+        (yield* initiallyEnabled.fake.takeRequest("prompt"))["message"],
+        `${attributionCmd} off`,
+      );
+      assert.equal(
+        (yield* initiallyEnabled.fake.takeRequest("prompt"))["message"],
+        "Clear from start",
+      );
+      yield* initiallyEnabled.fake.emitTurnEnd();
+      yield* clearedTurn.awaitTerminal();
+      assert.deepEqual(initiallyEnabled.fake.promptAttributions, [false]);
     }),
   );
 

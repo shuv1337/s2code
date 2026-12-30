@@ -7646,6 +7646,8 @@
   "06d19c09eb54854c": "Update S2Code to transcribe on an environment.",
   "06ec830f6cafe56f": "Pair with an environment to set up direct alerts.",
   "08251d6ba595b553": ["Prepare context while the agent works with ", ["providers"], ". For ", ["openCode"], ", changes apply the next time S2Code starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn."],
+  "988e9de3f49500ff": "s2code attribution",
+  "1febec1d55a32f13": "Credit s2code instead of the AI model in commits, pull requests, and issues. The credit links to the s2code repository.",
   "085b439e5fea499c": "Works wherever this environment's address is reachable, for example over Tailscale or your own proxy. Link S2 Connect for a public URL.",
   "08a23512f8fe4ff5": "Only this computer can call this address. Link S2 Connect for a public URL.",
   "09599f85afde52fd": "This environment session is no longer valid (invalid_credential). Refresh the page or quit and reopen S2Code.",

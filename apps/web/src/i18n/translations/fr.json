@@ -12645,6 +12645,8 @@
     ["openCode"],
     ", les changements prennent effet au prochain démarrage du serveur par S2Code. Lors des tests avec Codex, les pauses sont passées de 7 à 8 secondes à environ 20 ms. Codex nécessite la compaction à distance v2 et applique les changements au tour suivant."
   ],
+  "988e9de3f49500ff": "Attribution à s2code",
+  "1febec1d55a32f13": "Créditer s2code à la place du modèle d’IA dans les commits, les pull requests et les tickets. La mention contient un lien vers le dépôt s2code.",
   "085b439e5fea499c": "Fonctionne partout où l’adresse de cet environnement est joignable, par exemple via Tailscale ou votre propre proxy. Associez S2 Connect pour obtenir une URL publique.",
   "08a23512f8fe4ff5": "Seul cet ordinateur peut appeler cette adresse. Associez S2 Connect pour obtenir une URL publique.",
   "0923f2e7d9335be6": "Votre session n’est pas autorisée à gérer l’accès S2 Connect.",
@@ -12845,6 +12847,7 @@
   "6b1cfeb08abdd105": "La session S2 Connect est indisponible.",
   "6b5fc2fbba63222f": ["Mettez à jour S2Code sur ", ["host"], " manuellement ; il ne peut pas se mettre à jour seul."],
   "6bcc7157ec7002df": "bêta partager invité invitation lien coéquipier regarder s2 connect tunnel",
+  "9105a7a9e2fdbd9b": "crédit attribution signature co-authored-by modèle commit pull request ticket source GitHub dépôt",
   "a60bae1cb292615d": "bêta orchestrer projets tâches liées worktree lignée sous-agents déléguer",
   "1bbad5c2fc6405b5": "Impossible d’ouvrir l’Orchestrateur",
   "6c5b986f3f8cfd37": [["count", "plural", { "one": ["Paramètres du fil définis · ", ["count"], " fois"], "other": ["Paramètres du fil définis · ", ["count"], " fois"] }]],

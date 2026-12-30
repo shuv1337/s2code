@@ -240,6 +240,7 @@ describe("searchSettings", () => {
       "linked-environments",
       "agent-feedback",
       "project-orchestration",
+      "s2code-attribution",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
   });
@@ -318,6 +319,7 @@ describe("searchSettings", () => {
       hasPeerLinkHost: true,
       hasFastWorktreeCheckoutEnvironment: true,
       hasProjectOrchestrationEnvironment: true,
+      s2codeAttributionAvailable: true,
       hasAgentFeedbackEnvironment: true,
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
@@ -327,6 +329,8 @@ describe("searchSettings", () => {
     expect(getSettingsSearchTargetScope("project-orchestration")?.projectOrchestrationOnly).toBe(
       true,
     );
+    expect(searchSettings("attribution", labsItems)[0]?.id).toBe("s2code-attribution");
+    expect(getSettingsSearchTargetScope("s2code-attribution")?.s2codeAttributionOnly).toBe(true);
 
     const blockedInAllScope = labsItems
       .filter(

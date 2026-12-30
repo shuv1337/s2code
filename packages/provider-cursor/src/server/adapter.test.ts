@@ -25,6 +25,10 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import {
+  S2CODE_ATTRIBUTION_INSTRUCTIONS,
+  S2CODE_ATTRIBUTION_RESET,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -714,6 +718,7 @@ describe("CursorAdapter", () => {
         nativeThreadHasTurns?: boolean,
         options?: {
           readonly model?: string;
+          readonly attribution?: boolean;
           readonly status?: "finished" | "error";
           readonly summaryCompleted?: { readonly failed?: boolean };
         },
@@ -722,6 +727,7 @@ describe("CursorAdapter", () => {
         nextRunStatus = options?.status ?? "finished";
         nextSummaryCompleted = options?.summaryCompleted;
         const turnOptions = {
+          runtimePolicy: { s2codeAttributionEnabled: options?.attribution === true },
           runOrdinal,
           ...(nativeThreadHasTurns === undefined ? {} : { nativeThreadHasTurns }),
           ...(options?.model
@@ -856,6 +862,112 @@ describe("CursorAdapter", () => {
       assert.deepEqual(yield* send(), told(false, false, false));
       assert.isUndefined(sentServers.at(-1));
       assert.equal(notices, 0, "later turns skip the blocked server without another notice");
+
+      yield* send(false, undefined, { attribution: true });
+      assert.include(sentMessages.at(-1)!, "The user chose s2code attribution");
+      yield* send();
+      assert.include(sentMessages.at(-1)!, "turned off s2code attribution");
+      assert.deepEqual(yield* send(), told(false, false, false));
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("creates a native agent for an existing row without a native ref", () =>
+    Effect.gen(function* () {
+      const { thread } = yield* openCursorHarness({ agentId: "original" });
+      const row = { ...thread.currentProviderThread(), nativeThreadRef: null };
+      const next = yield* openCursorHarness({ existingProviderThread: row, agentId: "new" });
+      assert.equal(next.thread.currentProviderThread().id, row.id);
+      assert.equal(next.thread.currentProviderThread().nativeThreadRef?.nativeId, "new");
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("persists attribution across reopen and sends the reset once", () =>
+    Effect.gen(function* () {
+      const firstMessages: Array<string> = [];
+      const first = yield* openCursorHarness({
+        onSend: ({ input, runId, agentId }) => {
+          firstMessages.push(
+            typeof input.message === "string" ? input.message : input.message.text,
+          );
+          return Effect.succeed({
+            agentId,
+            runId,
+            wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+            cancel: Effect.void,
+          });
+        },
+      });
+      yield* first.thread.turn("Commit with credit", {
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      assert.include(firstMessages.at(-1)!, S2CODE_ATTRIBUTION_INSTRUCTIONS);
+      const persisted = first.thread.currentProviderThread();
+      assert.isTrue(persisted.nativeMetadata?.s2codeAttributionEnabled);
+
+      const reopenedMessages: Array<string> = [];
+      const reopened = yield* openCursorHarness({
+        threadId: first.threadId,
+        existingProviderThread: persisted,
+        onSend: ({ input, runId, agentId }) => {
+          reopenedMessages.push(
+            typeof input.message === "string" ? input.message : input.message.text,
+          );
+          return Effect.succeed({
+            agentId,
+            runId,
+            wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+            cancel: Effect.void,
+          });
+        },
+      });
+      yield* reopened.thread.turn("Commit without credit", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      assert.include(reopenedMessages.at(-1)!, S2CODE_ATTRIBUTION_RESET);
+      assert.isNotTrue(
+        reopened.thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled,
+      );
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("keeps the pending attribution reset when an OFF turn fails", () =>
+    Effect.gen(function* () {
+      const sentMessages: Array<string> = [];
+      const statuses: Array<"finished" | "error"> = ["finished", "error", "finished"];
+      const { thread } = yield* openCursorHarness({
+        onSend: ({ input, runId, agentId }) => {
+          sentMessages.push(typeof input.message === "string" ? input.message : input.message.text);
+          const status = statuses.shift() ?? "finished";
+          return Effect.succeed({
+            agentId,
+            runId,
+            wait: Effect.succeed(
+              cursorRunResult(status, {
+                id: runId,
+                ...(status === "error" ? { error: { message: "transient failure" } } : {}),
+              }),
+            ),
+            cancel: Effect.void,
+          });
+        },
+      });
+      yield* thread.turn("Commit with credit", {
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
+      assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+
+      const failed = yield* thread.turn("Turn attribution off", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      assert.equal(failed.terminal.status, "failed");
+      assert.include(sentMessages.at(-1)!, S2CODE_ATTRIBUTION_RESET);
+      assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
+
+      yield* thread.turn("Turn attribution off again", {
+        runtimePolicy: { s2codeAttributionEnabled: false },
+      });
+      assert.include(sentMessages.at(-1)!, S2CODE_ATTRIBUTION_RESET);
+      assert.isNotTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
@@ -944,8 +1056,12 @@ describe("CursorAdapter", () => {
 
       const firstPrompt = "Write me a 1000 word story about a dog.";
       const steerText = "No wait, a pig please.";
-      yield* thread.startTurn(firstPrompt, { runOrdinal: 1 });
+      yield* thread.startTurn(firstPrompt, {
+        runOrdinal: 1,
+        runtimePolicy: { s2codeAttributionEnabled: true },
+      });
       const firstProviderTurn = yield* interruptRunning(1);
+      assert.isTrue(thread.currentProviderThread().nativeMetadata?.s2codeAttributionEnabled);
       assert.isTrue(
         yield* harness.session.nativeTurnKept!({
           providerThread: thread.currentProviderThread(),
@@ -956,6 +1072,7 @@ describe("CursorAdapter", () => {
       assert.lengthOf(sentMessages, 2);
       assert.include(sentMessages[1]!, steerText);
       assert.include(sentMessages[1]!, firstPrompt);
+      assert.include(sentMessages[1]!, S2CODE_ATTRIBUTION_RESET);
       assert.include(sentMessages[1]!, "<runtime_info>");
 
       yield* finishRun(1, 2);

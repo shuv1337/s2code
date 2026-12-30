@@ -8290,6 +8290,8 @@
     ["openCode"],
     " werden Änderungen beim nächsten Start des Servers durch S2Code wirksam. In Codex-Tests sanken Pausen von 7–8 Sekunden auf etwa 20 ms. Codex benötigt Remote-Kompaktierung v2 und übernimmt Änderungen im nächsten Zug."
   ],
+  "988e9de3f49500ff": "s2code als Quelle",
+  "1febec1d55a32f13": "s2code statt des KI-Modells in Commits, Pull Requests und Issues als Quelle nennen. Der Hinweis verlinkt auf das s2code-Repository.",
   "085b439e5fea499c": "Funktioniert überall, wo die Adresse dieser Umgebung erreichbar ist, zum Beispiel über Tailscale oder deinen eigenen Proxy. Verknüpfe S2 Connect für eine öffentliche URL.",
   "08a23512f8fe4ff5": "Nur dieser Computer kann diese Adresse aufrufen. Verknüpfe S2 Connect für eine öffentliche URL.",
   "09599f85afde52fd": "Diese Umgebungssitzung ist nicht mehr gültig (invalid_credential). Lade die Seite neu oder beende S2Code und öffne es erneut.",

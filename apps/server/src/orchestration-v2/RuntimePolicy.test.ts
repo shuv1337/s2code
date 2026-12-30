@@ -229,7 +229,15 @@ it.effect("resolves the checkpoint root without walking the workspace until turn
     assert.equal(lookups, 1);
     assert.equal(turn.cwd, checkpoint.cwd);
     assert.deepEqual(turn.workspace, trackedWorkspace);
-  }).pipe(Effect.provide(layerWithPolicy(undefined, { workspaceFolders })));
+    assert.equal(turn.s2codeAttributionEnabled, true);
+  }).pipe(
+    Effect.provide(
+      layerWithPolicy(undefined, {
+        workspaceFolders,
+        settings: { s2codeAttributionEnabled: true },
+      }),
+    ),
+  );
 });
 
 it.effect(

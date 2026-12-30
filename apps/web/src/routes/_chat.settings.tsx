@@ -59,7 +59,9 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
     select: (location) => (location.pathname === pathname ? location.hash : ""),
   });
   const searchTarget = getSettingsSearchTargetScope(hash);
-  const capabilityAvailability = (capability: "agentFeedback" | "projectOrchestration") => ({
+  const capabilityAvailability = (
+    capability: "agentFeedback" | "projectOrchestration" | "s2codeAttribution",
+  ) => ({
     eligibleEnvironmentIds: environments
       .filter(
         (environment) =>
@@ -77,9 +79,11 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
     ? capabilityAvailability("agentFeedback")
     : searchTarget?.projectOrchestrationOnly
       ? capabilityAvailability("projectOrchestration")
-      : searchTarget?.requiresThreadAutoSettlement
-        ? getThreadAutoSettlementSearchAvailability(environments, scope)
-        : null;
+      : searchTarget?.s2codeAttributionOnly
+        ? capabilityAvailability("s2codeAttribution")
+        : searchTarget?.requiresThreadAutoSettlement
+          ? getThreadAutoSettlementSearchAvailability(environments, scope)
+          : null;
   if (
     scope.kind !== "unavailable" &&
     !configPending &&

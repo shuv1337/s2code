@@ -8130,6 +8130,8 @@
     ["openCode"],
     ", los cambios se aplican la próxima vez que S2Code inicia el servidor. En pruebas con Codex, las pausas pasaron de 7–8 segundos a unos 20 ms. Codex necesita compactación remota v2 y aplica los cambios en el siguiente turno."
   ],
+  "988e9de3f49500ff": "Atribución a s2code",
+  "1febec1d55a32f13": "Da crédito a s2code en lugar del modelo de IA en los commits, las solicitudes de incorporación de cambios y las incidencias. La atribución incluye un enlace al repositorio de s2code.",
   "085b439e5fea499c": "Funciona donde se pueda acceder a la dirección de este entorno, por ejemplo a través de Tailscale o de tu propio proxy. Vincula S2 Connect para tener una URL pública.",
   "08a23512f8fe4ff5": "Solo este equipo puede llamar a esta dirección. Vincula S2 Connect para tener una URL pública.",
   "09599f85afde52fd": "Esta sesión del entorno ya no es válida (invalid_credential). Actualiza la página o cierra y vuelve a abrir S2Code.",
