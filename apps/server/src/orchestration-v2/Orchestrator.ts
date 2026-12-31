@@ -3413,7 +3413,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...retainedUserItems.map((item) => {
         const failedItem = {
           ...item,
-          status: "failed" as const,
+          status: item.messageId.startsWith("message:supervisor-wake:")
+            ? ("cancelled" as const)
+            : ("failed" as const),
           completedAt: now,
           updatedAt: now,
         };

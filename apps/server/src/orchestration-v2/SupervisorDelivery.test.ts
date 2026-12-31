@@ -601,6 +601,8 @@ describe("SupervisorDelivery", () => {
         });
         yield* delivery.drain();
         expect((yield* get)?.state).toBe("pending");
+        const history = yield* projections.getProviderSwitchHistory(threadId, [queued.id]);
+        expect(history.some((item) => "type" in item && item.type === "user_message")).toBe(false);
         yield* TestClock.adjust(Duration.seconds(3));
         yield* delivery.drain();
         const retried = yield* get;
@@ -632,6 +634,8 @@ describe("SupervisorDelivery", () => {
         });
         yield* delivery.drain();
         expect((yield* get)?.state).toBe("cancelled");
+        const retryHistory = yield* projections.getTurnStartHistory(threadId, [retry.id]);
+        expect(retryHistory.some((item) => item.type === "user_message")).toBe(false);
       }).pipe(Effect.provide(makeTestLayer())),
   );
 

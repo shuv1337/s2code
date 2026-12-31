@@ -70,6 +70,7 @@ import {
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
+import type { DispatchModes } from "./DispatchModeLimit.ts";
 import { readSupervisorWakeGate, WAKE_WITHDRAWN } from "./SupervisorWakeGate.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EventSink from "./EventSink.ts";
@@ -899,6 +900,19 @@ export const layer: Layer.Layer<
         };
         const eventPayloads = [
           { type: "turn-item.updated", payload: item },
+          ...turnItems.flatMap((prompt) => {
+            if (
+              status !== "failed" ||
+              attempt.startedAt !== null ||
+              input.signal === "supervisor-wake-refused" ||
+              prompt.type !== "user_message" ||
+              prompt.messageId !== run.userMessageId ||
+              !prompt.messageId.startsWith("message:supervisor-wake:")
+            )
+              return [];
+            const payload = { ...prompt, status: "cancelled" as const, updatedAt: now };
+            return [{ type: "turn-item.updated" as const, payload }];
+          }),
           ...(status === "starting"
             ? []
             : ([
@@ -1806,11 +1820,12 @@ export const layer: Layer.Layer<
         providerMessage.id,
         resolvedRuntimePolicy,
       );
+      let refusedId = providerMessage.id;
       const refuseWake = Effect.fnUntraced(function* (message: string, now: DateTime.Utc) {
         const prompt =
           resumeItem ??
           projection.turnItems.find(
-            (item) => item.type === "user_message" && item.messageId === providerMessage.id,
+            (item) => item.type === "user_message" && item.messageId === refusedId,
           );
         yield* writeBeforeStart({
           run,
@@ -2267,6 +2282,27 @@ export const layer: Layer.Layer<
         manualResume,
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
+      const receipts = carriedSteerMessageIds.filter((id) =>
+        id.startsWith("message:supervisor-wake:"),
+      );
+      if (wake !== undefined) receipts.push(providerMessage.id);
+      const inTransactionBeforeCommit = Effect.gen(function* () {
+        const [live = null] = yield* sql<DispatchModes>`
+          SELECT runtime_mode AS runtimeMode, interaction_mode AS interactionMode
+          FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+        `;
+        for (const id of receipts) {
+          const row = yield* readSupervisorWakeGate(sql, threadId, id, resolvedRuntimePolicy, live);
+          if (row === undefined || row.refusal !== undefined) {
+            refusedId = id;
+            return row?.refusal ?? WAKE_WITHDRAWN;
+          }
+        }
+      });
+      if (carriedSteerMessageIds.length && receipts.length) {
+        const refusal = yield* inTransactionBeforeCommit;
+        if (refusal) return yield* refuseWake(refusal, yield* DateTime.now);
+      }
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const requestText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
@@ -3745,9 +3781,6 @@ export const layer: Layer.Layer<
         }
       }
       // Session setup can outlive a lead rotation or withdrawal.
-      const inTransactionBeforeCommit = checkWake.pipe(
-        Effect.map((current) => (current === undefined ? WAKE_WITHDRAWN : current.refusal)),
-      );
       const runningWrite = yield* eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,
         runId: run.id,
@@ -3755,7 +3788,7 @@ export const layer: Layer.Layer<
         expectedStatus: "starting",
         loadedFromBackgroundTasks: providerThread.pendingBackgroundTasks ?? [],
         events,
-        ...(wake === undefined ? {} : { inTransactionBeforeCommit }),
+        ...(receipts.length === 0 ? {} : { inTransactionBeforeCommit }),
       });
       if (!runningWrite.committed) {
         if (runningWrite.refusal !== undefined)
