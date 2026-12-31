@@ -1697,6 +1697,10 @@ describe("LeadSupervision", () => {
         );
         expect(liveDenied.reason).toBe("capability_denied");
 
+        remoteThreads.delete(`${REMOTE_ENV}:${remoteT1}`);
+        const detach = reparentCmd("offline", workerSubject(localWorker1), leadRemoved, 1, null);
+        const denied = yield* Effect.flip(supervision.dispatch(detach, controllerOpts));
+        expect(denied.reason).toBe("target_unavailable");
         linksState.delete(REMOTE_ENV);
         yield* supervision.dispatch(
           reparentCmd("cmd:detach-after-unlink", workerSubject(localWorker1), leadRemoved, 1, null),
@@ -2580,6 +2584,17 @@ describe("LeadSupervision", () => {
           expect(
             (yield* supervision.getEdgeForSubject(workerSubject(another)))?.revalidationPending,
           ).toBeUndefined();
+          peer.inspect = authFailure;
+          yield* supervision.revalidateThreadModes(replacement);
+          const readEdge = supervision.getEdgeForSubject(childSubject);
+          expect((yield* readEdge)?.revalidationPending).toBe(true);
+          yield* supervision.dispatch({
+            type: "lead.retire",
+            commandId: CommandId.make("retire-child"),
+            lead: localChildLead,
+            expectedGeneration: PositiveInt.make(2),
+          });
+          expect((yield* readEdge)?.revalidationPending).toBeUndefined();
         }),
       ).pipe(Effect.provide(layer));
     },

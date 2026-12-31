@@ -3774,7 +3774,7 @@ describe("SupervisorDelivery", () => {
           },
         ]);
         archived = false;
-        yield* TestClock.adjust(Duration.minutes(6));
+        expect((yield* delivery.getDelivery(eventKey))?.nextRetryAt).toBeNull();
         yield* delivery.drain();
         expect(calls.at(-1)).toMatchObject({
           tool: "t3_lead_wake_cancel",
@@ -3845,8 +3845,18 @@ describe("SupervisorDelivery", () => {
         using _lock = vi
           .spyOn(supervision, "withLock")
           .mockImplementationOnce(<A, E, R>(work: Effect.Effect<A, E, R>) =>
-            lock(work).pipe(Effect.tap(bind(8, target(a, 8), target(a, 7)).pipe(Effect.orDie))),
+            lock(work).pipe(
+              Effect.tap(() => {
+                paired = "before-first-send";
+                return Effect.void;
+              }),
+            ),
           );
+        yield* delivery.drain();
+        expect((yield* delivery.getDelivery(refused.eventKey))?.state).toBe("pending");
+        _lock.mockImplementationOnce(<A, E, R>(work: Effect.Effect<A, E, R>) =>
+          lock(work).pipe(Effect.tap(bind(8, target(a, 8), target(a, 7)).pipe(Effect.orDie))),
+        );
         yield* delivery.drain();
         expect(yield* delivery.getDelivery(refused.eventKey)).toMatchObject({
           state: "cancelling",
@@ -3866,6 +3876,13 @@ describe("SupervisorDelivery", () => {
         );
         yield* delivery.drain();
         expect((yield* delivery.getDelivery(unsent.eventKey))?.state).toBe("pending");
+        yield* delivery.drain();
+        expect((yield* delivery.getDelivery(unsent.eventKey))?.state).toBe("dispatched");
+        archived = true;
+        yield* delivery.drain();
+        expect((yield* delivery.getDelivery(unsent.eventKey))?.state).toBe("cancelling");
+        yield* delivery.drain();
+        expect(calls.at(-1)?.tool).toBe("t3_lead_wake_cancel");
       }).pipe(Effect.provide(makeTestLayer().pipe(Layer.provide(layers))));
     },
   );

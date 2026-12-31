@@ -1376,7 +1376,11 @@ const make = Effect.gen(function* () {
     `.pipe(mapPersistenceError("Failed to defer remote wake."));
   });
 
-  const peerFor = Effect.fnUntraced(function* (row: DeliveryRow, environmentId: EnvironmentId) {
+  const peerFor = Effect.fnUntraced(function* (
+    row: DeliveryRow,
+    environmentId: EnvironmentId,
+    firstSend = false,
+  ) {
     const link =
       Option.isSome(peerLinks) && peerLinks.value.disabled === undefined
         ? yield* peerLinks.value.get(environmentId).pipe(Effect.orElseSucceed(() => Option.none()))
@@ -1386,6 +1390,12 @@ const make = Effect.gen(function* () {
       row.claimed_peer_link_id !== null &&
       row.claimed_peer_link_id !== PeerLinks.identityOf(link.value)
     ) {
+      const unconfirmed =
+        row.delivery_receipt_id === null && row.uncertain_replacement_generation === null;
+      if (firstSend && unconfirmed) {
+        yield* resetToPending(row.event_key);
+        return null;
+      }
       yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'unresolved', next_retry_at = NULL,
         last_error = 'Peer was paired again. Previous delivery outcome is unknown.', updated_at = ${DateTime.formatIso(yield* DateTime.now)}
         WHERE event_key = ${row.event_key}`.pipe(
@@ -1427,7 +1437,11 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const prepareRemote = Effect.fnUntraced(function* (key: string, canRefresh: boolean) {
+  const prepareRemote = Effect.fnUntraced(function* (
+    key: string,
+    canRefresh: boolean,
+    firstSend: boolean,
+  ) {
     const row = yield* queryRowByKey(key);
     if (
       !row ||
@@ -1448,7 +1462,7 @@ const make = Effect.gen(function* () {
       projectId: ProjectId.make(row.claimed_target_project_id),
       threadId: ThreadId.make(row.claimed_target_thread_id),
     };
-    const peer = yield* peerFor(row, target.environmentId);
+    const peer = yield* peerFor(row, target.environmentId, firstSend);
     if (!peer) return null;
     const payload = yield* decodePayloadJson(row.payload_json).pipe(
       mapPersistenceError("Invalid outbound supervisor wake."),
@@ -1541,12 +1555,12 @@ const make = Effect.gen(function* () {
 
   const runRemote = Effect.fnUntraced(function* (key: string, firstSend = false) {
     if (Option.isNone(peerMcpClient)) return;
-    const initial = yield* leadSupervision.withLock(prepareRemote(key, true));
+    const initial = yield* leadSupervision.withLock(prepareRemote(key, true, firstSend));
     // Plan withdrawals before inspecting an edge. Only a delivery needs fresh target modes.
     if (initial?.type === "verify") yield* refreshVerification(initial.row);
     const plan =
       initial?.type === "verify"
-        ? yield* leadSupervision.withLock(prepareRemote(key, false))
+        ? yield* leadSupervision.withLock(prepareRemote(key, false, firstSend))
         : initial;
     if (!plan || plan.type === "verify") return;
     const { peer, target, payload } = plan;
@@ -1661,7 +1675,7 @@ const make = Effect.gen(function* () {
               "thread_not_found",
               "capability_denied",
             ].includes(response.failure.code);
-          if (row.state === "superseding" && refused) {
+          if (refused && (row.state === "superseding" || !initialClaim)) {
             // writesThreads can refuse before the receiver sees a replacement. Withdraw the
             // previous generation explicitly, and never assume the earlier send did not commit.
             yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling', cancellation_kind = 'transfer',

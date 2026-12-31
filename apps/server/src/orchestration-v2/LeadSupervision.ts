@@ -645,16 +645,19 @@ const make = Effect.gen(function* () {
       if (entry?.kind === "stale")
         return yield* failSupervision("stale_binding", "Peer link changed during inspection.");
       if (entry === undefined) {
-        if (allowInactiveLocal) return null;
+        if (allowInactiveLocal && !hasCallerRestrictions(options)) return null;
         return yield* failSupervision(
           "target_unavailable",
           "Remote target could not be inspected.",
         );
       }
       if (entry.kind === "cleanup_allowed") {
-        // Cleanup authorization (retire/rotate-away/detach) succeeds even for restricted controllers
-        // when the old remote link is removed, expired, disabled, read-only, or unreachable.
-        if (allowInactiveLocal) return null;
+        const definitive =
+          entry.confirmedUnavailable ||
+          entry.linkIdentity === null ||
+          entry.expired ||
+          entry.linkAccess === "read-only";
+        if (allowInactiveLocal && (definitive || !hasCallerRestrictions(options))) return null;
         return yield* failSupervision(entry.reason, entry.detail);
       }
       if (!allowInactiveLocal && entry.aboveCeiling)
@@ -756,7 +759,7 @@ const make = Effect.gen(function* () {
     SET state = 'superseding', cancellation_kind = 'transfer', next_retry_at = NULL, updated_at = ${nowIso}
     WHERE admission_origin = 'local' AND recipient_home_environment_id = ${lead.homeEnvironmentId}
       AND recipient_lead_id = ${lead.leadId}
-      AND state = 'dispatched'
+      AND state IN ('dispatched', 'superseding')
   `.pipe(mapPersistenceError("Failed to fence old supervisor deliveries."));
 
   const queryActiveBinding = Effect.fnUntraced(function* (lead: LeadRef) {
@@ -890,6 +893,10 @@ const make = Effect.gen(function* () {
       WHERE home_environment_id = ${active.lead.homeEnvironmentId}
         AND lead_id = ${active.lead.leadId} AND generation = ${active.generation}
     `.pipe(mapPersistenceError("Failed to retire lead binding."));
+    yield* sql`
+      UPDATE shuv_supervision_edges SET revalidation_pending_at = NULL
+      WHERE child_key = ${leadRefKey(active.lead)} AND revalidation_pending_at IS NOT NULL
+    `.pipe(mapPersistenceError("Failed to clear retired lead revalidation."));
     yield* supersedeDeliveries(active.lead, nowIso);
     const detachedChildren = yield* detachDirectChildren(active.lead, nowIso);
     const retiredBinding: LeadBinding = { ...active, state: "retired", retiredAt: nowIso };
