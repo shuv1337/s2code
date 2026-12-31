@@ -343,6 +343,7 @@ const boxPoolMember = (id: string, usedPercent: number): ServerProvider => ({
 interface BoxOptions {
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly workspaceRoot?: string;
+  readonly providerAvailable?: boolean;
 }
 
 /** With `pooled`, the box has a pool of two members, "codex-alt" with more headroom. */
@@ -385,9 +386,21 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean, options?: BoxOption
           project.id === boxProject ? { ...project, workspaceRoot } : project,
         );
   const runId = boxRunId;
-  const boxProviders = pooled
+  const boxProviders: ReadonlyArray<ServerProvider> = pooled
     ? [boxPoolMember("codex", 80), boxPoolMember("codex-alt", 10)]
-    : [boxClaude];
+    : [
+        options?.providerAvailable === false
+          ? {
+              ...boxClaude,
+              enabled: false,
+              installed: false,
+              version: null,
+              status: "disabled" as const,
+              auth: { status: "unknown" as const },
+              message: "Provider is disabled in T3 Code settings.",
+            }
+          : boxClaude,
+      ];
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
     Effect.gen(function* () {
@@ -2678,6 +2691,47 @@ it.effect("a task naming another driver there runs on it with the options saved 
       expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual(saved);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { available: true, label: "available", code: "invalid_request" },
+  { available: false, label: "registered", code: "provider_unavailable" },
+] as const)(
+  "suggests providerInstanceId when a remote driverKind matches a $label provider instance",
+  ({ available, label, code }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, false, { providerAvailable: available });
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        const result = yield* a.call("delegate_task", {
+          task: "Run the suite on the box.",
+          target: {
+            environmentId: box.environmentId,
+            driverKind: boxClaude.instanceId,
+            model: "claude-sonnet-4-6",
+          },
+        });
+        expect(result.isError).toBe(true);
+        const failure = JSON.parse((result.content[0] as { readonly text: string }).text) as {
+          readonly code: string;
+          readonly message: string;
+        };
+        expect(failure.code).toBe(code);
+        expect(failure.message).toContain(`${label} provider instance`);
+        expect(failure.message).toContain("driver claudeAgent");
+        expect(failure.message).toContain('target.providerInstanceId: "claude-box"');
+        expect(failure.message).toContain("target.driverKind");
+        expect(yield* Ref.get(thread.launched)).toBeNull();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("follows an open task again after the laptop restarts", () =>

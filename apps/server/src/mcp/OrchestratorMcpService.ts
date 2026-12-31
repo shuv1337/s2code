@@ -2437,6 +2437,31 @@ const make = Effect.gen(function* () {
           orchestrationCapableInstanceIds.has(provider.instanceId),
       );
       if (drivers.length === 0) {
+        const matchingInstance = input.providers.find(
+          (provider) => String(provider.instanceId) === String(requestedDriver),
+        );
+        if (
+          matchingInstance !== undefined &&
+          !input.providers.some((provider) => String(provider.driver) === String(requestedDriver))
+        ) {
+          const constraints = providerConstraints(
+            matchingInstance,
+            orchestrationCapableInstanceIds.has(matchingInstance.instanceId),
+          );
+          const enabledForProject =
+            input.skipProjectEnablementFilter === true ||
+            (yield* threadManagement.isProviderInstanceEnabledForProject({
+              projectId: input.parent.thread.projectId,
+              instanceId: matchingInstance.instanceId,
+            }));
+          const available = constraints.length === 0 && enabledForProject;
+          return yield* failure(
+            available ? "invalid_request" : "provider_unavailable",
+            `"${requestedDriver}" is ${
+              available ? "an available provider instance" : "a registered provider instance"
+            } (driver ${matchingInstance.driver}), not a driver kind. Pass target.providerInstanceId: "${requestedDriver}" instead of target.driverKind.`,
+          );
+        }
         return yield* failure(
           "provider_unavailable",
           `No V2 provider adapter is registered for driver ${requestedDriver}.`,

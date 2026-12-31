@@ -9606,6 +9606,205 @@ describe("OrchestratorMcpService thread stop", () => {
       }),
     );
 
+    it.effect("suggests providerInstanceId when a driverKind names a provider instance", () =>
+      Effect.gen(function* () {
+        const availableInstanceId = ProviderInstanceId.make("codex-work");
+        const availableDriver = ProviderDriverKind.make("codex");
+        const registeredInstanceId = ProviderInstanceId.make("claude-review");
+        const registeredDriver = ProviderDriverKind.make("claudeAgent");
+        const disabledInstanceId = ProviderInstanceId.make("codex-disabled");
+        const unhealthyInstanceId = ProviderInstanceId.make("claude-unhealthy");
+        const projectDisabledInstanceId = ProviderInstanceId.make("codex-project-off");
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            hasAcceptedReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            isProviderInstanceEnabledForProject: ({ instanceId }) =>
+              Effect.succeed(instanceId !== projectDisabledInstanceId),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(threadId === parentThreadId ? parentProjection([]) : childProjection),
+            dispatch: () => Effect.die("an invalid target must not dispatch"),
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: availableInstanceId,
+              driver: availableDriver,
+              model: "gpt-5.4",
+            }),
+            providerSnapshot({
+              instanceId: registeredInstanceId,
+              driver: registeredDriver,
+              model: "claude-sonnet-4-6",
+            }),
+            providerSnapshot({
+              instanceId: disabledInstanceId,
+              driver: availableDriver,
+              model: "gpt-5.4",
+              enabled: false,
+            }),
+            {
+              ...providerSnapshot({
+                instanceId: unhealthyInstanceId,
+                driver: registeredDriver,
+                model: "claude-sonnet-4-6",
+              }),
+              status: "error",
+              message: "Provider process crashed.",
+            },
+            providerSnapshot({
+              instanceId: projectDisabledInstanceId,
+              driver: availableDriver,
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([
+            availableInstanceId,
+            disabledInstanceId,
+            unhealthyInstanceId,
+            projectDisabledInstanceId,
+          ]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const cases = [
+            {
+              name: "available",
+              instanceId: availableInstanceId,
+              driver: availableDriver,
+              label: "available",
+              code: "invalid_request",
+            },
+            {
+              name: "registered",
+              instanceId: registeredInstanceId,
+              driver: registeredDriver,
+              label: "registered",
+              code: "provider_unavailable",
+            },
+            {
+              name: "disabled",
+              instanceId: disabledInstanceId,
+              driver: availableDriver,
+              label: "registered",
+              code: "provider_unavailable",
+            },
+            {
+              name: "unhealthy",
+              instanceId: unhealthyInstanceId,
+              driver: registeredDriver,
+              label: "registered",
+              code: "provider_unavailable",
+            },
+            {
+              name: "project-disabled",
+              instanceId: projectDisabledInstanceId,
+              driver: availableDriver,
+              label: "registered",
+              code: "provider_unavailable",
+            },
+          ] as const;
+          for (const testCase of cases) {
+            const target = yield* decodeTarget({ driverKind: testCase.instanceId });
+            const error = yield* service
+              .delegateTask(scope, {
+                task: "Review the change.",
+                target,
+                mode: "async",
+                clientRequestId: `driver-kind-instance-delegate-${testCase.name}`,
+              })
+              .pipe(Effect.flip);
+            assert.equal(error.code, testCase.code, testCase.name);
+            assert.include(error.message, `${testCase.label} provider instance`, testCase.name);
+            assert.include(error.message, `driver ${testCase.driver}`, testCase.name);
+            assert.include(
+              error.message,
+              `target.providerInstanceId: "${testCase.instanceId}"`,
+              testCase.name,
+            );
+            assert.include(error.message, "target.driverKind", testCase.name);
+            const threadError = yield* service
+              .createThreads(scope, {
+                threads: [{ prompt: "Review the change.", target }],
+                clientRequestId: `driver-kind-instance-threads-${testCase.name}`,
+              })
+              .pipe(Effect.flip);
+            assert.equal(threadError.code, testCase.code, `${testCase.name}-createThreads`);
+            assert.equal(threadError.message, error.message, `${testCase.name}-createThreads`);
+          }
+          const unknown = yield* service
+            .delegateTask(scope, {
+              task: "Review the change.",
+              target: yield* decodeTarget({ driverKind: "missingDriver" }),
+              mode: "async",
+              clientRequestId: "driver-kind-missing",
+            })
+            .pipe(Effect.flip);
+          assert.equal(
+            unknown.message,
+            "No V2 provider adapter is registered for driver missingDriver.",
+          );
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+    );
+
+    it.effect(
+      "keeps the missing-adapter error when driverKind matches an instance with the same id",
+      () =>
+        Effect.gen(function* () {
+          const defaultInstanceId = ProviderInstanceId.make("codex");
+          const codexDriver = ProviderDriverKind.make("codex");
+          const dependencies = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              hasReceipt: () => Effect.succeed(false),
+              hasAcceptedReceipt: () => Effect.succeed(false),
+              assertProviderInstanceEnabled: () => Effect.void,
+              isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+              getThreadRecords: (threadId) =>
+                Effect.succeed(
+                  threadId === parentThreadId ? parentProjection([]) : childProjection,
+                ),
+              dispatch: () => Effect.die("an invalid target must not dispatch"),
+            }),
+            ServerSettings.layerTest(),
+            providerRegistryLayer([
+              providerSnapshot({
+                instanceId: defaultInstanceId,
+                driver: codexDriver,
+                model: "gpt-5.4",
+              }),
+            ]),
+            adapterRegistryLayer([]),
+            Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          );
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const error = yield* service
+              .delegateTask(scope, {
+                task: "Review the change.",
+                target: yield* decodeTarget({ driverKind: codexDriver }),
+                mode: "async",
+                clientRequestId: "driver-kind-default-id",
+              })
+              .pipe(Effect.flip);
+            assert.equal(error.code, "provider_unavailable");
+            assert.equal(error.message, "No V2 provider adapter is registered for driver codex.");
+          }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+        }),
+    );
+
     it.effect(
       "reports the dispatch cause instead of the generic wrapper when interrupting fails",
       () =>
