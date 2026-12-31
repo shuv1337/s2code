@@ -5724,6 +5724,17 @@ describe("SupervisorDelivery", () => {
             }),
           );
           expect(promoteErr._tag).toBe("OrchestratorDispatchError");
+          // Higher-gen superseding resume with weaker incoming mode MUST preserve stricter pending_retarget_json mode:
+          const resumeErr = yield* Effect.flip(
+            delivery.receiveInboundWake({
+              peerSessionId,
+              wake: wakeSameThreadBlocked,
+              target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: t1 },
+              generation: PositiveInt.make(4),
+              requiredRuntimeMode: "auto",
+            }),
+          );
+          expect(resumeErr.reason).toBe("capability_denied");
         }),
       ).pipe(Effect.provide(layerDelivery));
     },

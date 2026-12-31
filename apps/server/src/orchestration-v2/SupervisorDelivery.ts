@@ -4316,17 +4316,18 @@ const make = Effect.gen(function* () {
                 claimedGeneration: existingGen,
               } satisfies LeadWakeDeliverResult;
             }
+            const nextModes = resolveEffectiveRequiredModes(retarget);
             if (prevCommitted !== "not_admitted") {
               switch (prevCommitted.status) {
                 case "observed":
                 case "superseded":
                   return prevCommitted;
                 case "queued": {
-                  yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
+                  yield* validateInboundTargetThread(input.target, nextModes);
                   if (input.authorizeTarget !== undefined) {
                     yield* input.authorizeTarget(retarget.target.threadId);
                   }
-                  retarget = makeRetarget(input.generation, input.target);
+                  retarget = makeRetarget(input.generation, input.target, retarget);
                   yield* markSuperseding(rowKey, retarget);
                   const reloaded = yield* queryRowByKey(rowKey);
                   if (reloaded !== null) activeRow = reloaded;
@@ -4334,8 +4335,8 @@ const make = Effect.gen(function* () {
                 }
                 case "cancelled":
                 case "blocked": {
-                  yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
-                  retarget = makeRetarget(input.generation, input.target);
+                  yield* validateInboundTargetThread(input.target, nextModes);
+                  retarget = makeRetarget(input.generation, input.target, retarget);
                   yield* markSuperseding(rowKey, retarget);
                   const reloaded = yield* queryRowByKey(rowKey);
                   if (reloaded !== null) activeRow = reloaded;
@@ -4344,8 +4345,8 @@ const make = Effect.gen(function* () {
                 }
               }
             } else {
-              yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
-              retarget = makeRetarget(input.generation, input.target);
+              yield* validateInboundTargetThread(input.target, nextModes);
+              retarget = makeRetarget(input.generation, input.target, retarget);
               yield* markSuperseding(rowKey, retarget);
               const reloaded = yield* queryRowByKey(rowKey);
               if (reloaded !== null) activeRow = reloaded;
