@@ -131,6 +131,10 @@ export interface LeadRetirementEvent {
   readonly retiredBinding: LeadBinding;
 }
 
+export interface LeadModeDetachEvent {
+  readonly cancellingEventKeys: ReadonlyArray<string>;
+}
+
 export interface ThreadSupervisorMatch {
   readonly subject: SupervisedSubject;
   readonly edge: SupervisionEdge;
@@ -273,6 +277,10 @@ export class LeadSupervision extends Context.Service<
     readonly registerRetirementHook: (
       hook: (event: LeadRetirementEvent) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
+    /** Registers a hook invoked inside the unified lock immediately after mode-violation detaches invalidate wakes. */
+    readonly registerModeDetachHook: (
+      hook: (event: LeadModeDetachEvent) => Effect.Effect<void>,
+    ) => Effect.Effect<void, never, Scope.Scope>;
     readonly dispatch: (
       command: SupervisionCommand,
       options?: LeadSupervisionDispatchOptions,
@@ -301,6 +309,7 @@ export class LeadSupervision extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<SupervisionEdge>, LeadSupervisionError>;
     readonly revalidateThreadModes: (
       threadId: ThreadId,
+      options?: { readonly markPendingBeforeInspect?: boolean | undefined },
     ) => Effect.Effect<ReadonlyArray<SupervisionEdge>, LeadSupervisionError>;
     readonly syncThreadProject: (
       threadId: ThreadId,
@@ -330,6 +339,9 @@ const make = Effect.gen(function* () {
   >([]);
   const retirementHooks = yield* Ref.make<
     ReadonlyArray<(event: LeadRetirementEvent) => Effect.Effect<void>>
+  >([]);
+  const modeDetachHooks = yield* Ref.make<
+    ReadonlyArray<(event: LeadModeDetachEvent) => Effect.Effect<void>>
   >([]);
 
   const edgeFromRow = Effect.fnUntraced(function* (row: SupervisionEdgeRow) {
@@ -579,7 +591,10 @@ const make = Effect.gen(function* () {
         if (allowInactiveLocal) return null;
         return yield* failSupervision(entry.reason, entry.detail);
       }
-      if (flags?.requireProjectId === true && entry.projectId !== target.projectId) {
+      if (
+        (flags?.requireProjectId === true || !allowInactiveLocal) &&
+        entry.projectId !== target.projectId
+      ) {
         return yield* failSupervision(
           "target_unavailable",
           "Remote target thread projectId does not match.",
@@ -1199,6 +1214,38 @@ const make = Effect.gen(function* () {
                       AND revalidation_pending_at IS NOT NULL
                   `.pipe(mapPersistenceError("Failed to clear pending revalidation on rotation."));
 
+                  // Durably unblock definitively refused deliveries atomically with rotation/rebind so a crash
+                  // before the post-commit rotation hook runs can never strand a blocked wake.
+                  if (active !== null || latest !== null) {
+                    yield* sql`
+                      UPDATE shuv_supervisor_deliveries
+                      SET state = 'pending',
+                        claimed_generation = NULL,
+                        claimed_target_environment_id = NULL,
+                        claimed_target_project_id = NULL,
+                        claimed_target_thread_id = NULL,
+                        claimed_peer_link_id = NULL,
+                        delivery_receipt_id = NULL,
+                        pending_retarget_json = NULL,
+                        cancel_requested_at = NULL,
+                        cancel_requested_generation = NULL,
+                        cancellation_kind = NULL,
+                        uncertain_replacement_generation = NULL,
+                        next_retry_at = NULL,
+                        last_error = NULL,
+                        updated_at = ${nowIso}
+                      WHERE admission_origin = 'local'
+                        AND recipient_home_environment_id = ${command.lead.homeEnvironmentId}
+                        AND recipient_lead_id = ${command.lead.leadId}
+                        AND state = 'blocked'
+                        AND (claimed_generation IS NULL OR claimed_generation < ${nextGeneration})
+                    `.pipe(
+                      mapPersistenceError(
+                        "Failed to durably unblock refused supervisor deliveries on rotation.",
+                      ),
+                    );
+                  }
+
                   const nextBinding: LeadBinding = {
                     lead: command.lead,
                     role: command.role,
@@ -1817,16 +1864,62 @@ const make = Effect.gen(function* () {
     return remoteTargetsToInspect;
   });
 
+  const invalidateWakesForModeDetachedEdge = Effect.fnUntraced(function* (
+    previousParent: LeadRef,
+    source: ScopedThreadRef,
+    nowIso: IsoDateTime,
+  ) {
+    yield* sql`
+      UPDATE shuv_supervisor_deliveries
+      SET state = 'cancelled',
+        cancellation_kind = 'final',
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
+        cancel_requested_generation = NULL,
+        uncertain_replacement_generation = NULL,
+        next_retry_at = NULL,
+        last_error = 'Supervision edge detached due to mode violation.',
+        updated_at = ${nowIso}
+      WHERE admission_origin = 'local'
+        AND recipient_home_environment_id = ${previousParent.homeEnvironmentId}
+        AND recipient_lead_id = ${previousParent.leadId}
+        AND source_environment_id = ${source.environmentId}
+        AND source_thread_id = ${source.threadId}
+        AND state IN ('pending', 'blocked')
+    `.pipe(mapPersistenceError("Failed to cancel pending wakes for mode-detached edge."));
+
+    const cancelling = yield* sql<{ readonly event_key: string }>`
+      UPDATE shuv_supervisor_deliveries
+      SET state = 'cancelling',
+        cancellation_kind = 'final',
+        pending_retarget_json = NULL,
+        cancel_requested_at = COALESCE(cancel_requested_at, ${nowIso}),
+        next_retry_at = NULL,
+        last_error = 'Supervision edge detached due to mode violation.',
+        updated_at = ${nowIso}
+      WHERE admission_origin = 'local'
+        AND recipient_home_environment_id = ${previousParent.homeEnvironmentId}
+        AND recipient_lead_id = ${previousParent.leadId}
+        AND source_environment_id = ${source.environmentId}
+        AND source_thread_id = ${source.threadId}
+        AND state IN ('dispatched', 'superseding')
+      RETURNING event_key
+    `.pipe(mapPersistenceError("Failed to mark queued wakes cancelling for mode-detached edge."));
+
+    return cancelling.map((row) => row.event_key);
+  });
+
   const revalidateThreadModes: LeadSupervision["Service"]["revalidateThreadModes"] = Effect.fn(
     "LeadSupervision.revalidateThreadModes",
-  )(function* (threadId) {
+  )(function* (threadId, options) {
+    const markPendingBeforeInspect = options?.markPendingBeforeInspect !== false;
     // Perform remote peer inspection OUTSIDE the global lock with bounded timeout before committing.
     const remoteCache = new Map<string, RemoteInspectionEntry>();
     for (let pass = 0; pass < 3; pass += 1) {
       const [neededTargets, genBefore] = yield* lock.withPermits(1)(
         Effect.gen(function* () {
           const targets = yield* collectRemoteTargetsForModeRevalidation(threadId);
-          if (pass === 0 && targets.length > 0) {
+          if (pass === 0 && markPendingBeforeInspect && targets.length > 0) {
             const fenceIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
             yield* sql`UPDATE shuv_supervision_edges SET revalidation_pending_at = COALESCE(revalidation_pending_at, ${fenceIso}) WHERE parent_lead_id IS NOT NULL AND ((child_kind = 'worker' AND child_environment_id = ${hereId} AND child_thread_id = ${threadId}) OR child_key IN (SELECT '["lead",' || json_quote(home_environment_id) || ',' || json_quote(lead_id) || ']' FROM shuv_lead_bindings WHERE state = 'active' AND target_environment_id = ${hereId} AND target_thread_id = ${threadId}))`.pipe(
               mapPersistenceError("Failed to fence pending remote mode revalidation."),
@@ -1863,13 +1956,18 @@ const make = Effect.gen(function* () {
                 Effect.gen(function* () {
                   const thread = yield* readLocalThread(threadId);
                   if (thread === null || isThreadInactive(thread)) {
-                    return { changed: false, detached: [] as Array<SupervisionEdge> };
+                    return {
+                      changed: false,
+                      detached: [] as Array<SupervisionEdge>,
+                      cancellingEventKeys: [] as Array<string>,
+                    };
                   }
                   const threadModes: VerifiedTargetInfo = {
                     runtimeMode: thread.runtimeMode,
                     interactionMode: thread.interactionMode,
                   };
                   const detached: Array<SupervisionEdge> = [];
+                  const cancellingEventKeys: Array<string> = [];
                   let markerChanged = false;
                   const ignoreUnavailable = <A>(ef: Effect.Effect<A, LeadSupervisionError>) =>
                     ef.pipe(
@@ -1880,9 +1978,21 @@ const make = Effect.gen(function* () {
                       ),
                     );
 
+                  const detachForModeViolation = Effect.fnUntraced(function* (
+                    edgeRow: SupervisionEdgeRow,
+                    parentRef: LeadRef,
+                    source: ScopedThreadRef,
+                  ) {
+                    detached.push(yield* detachEdgeRow(edgeRow, parentRef, nowIso));
+                    cancellingEventKeys.push(
+                      ...(yield* invalidateWakesForModeDetachedEdge(parentRef, source, nowIso)),
+                    );
+                  });
+
                   const checkEdgeAgainstParent = Effect.fnUntraced(function* (
                     edgeRow: SupervisionEdgeRow,
                     parentRef: LeadRef,
+                    source: ScopedThreadRef,
                   ) {
                     const parentActive = yield* queryActiveBinding(parentRef);
                     if (parentActive === null) return;
@@ -1890,7 +2000,7 @@ const make = Effect.gen(function* () {
                       const entry = remoteCache.get(remoteTargetKey(parentActive.target));
                       if (entry?.kind === "active") {
                         if (isModeAboveParent(threadModes, entry)) {
-                          detached.push(yield* detachEdgeRow(edgeRow, parentRef, nowIso));
+                          yield* detachForModeViolation(edgeRow, parentRef, source);
                         } else if (edgeRow.revalidation_pending_at != null) {
                           yield* sql`
                             UPDATE shuv_supervision_edges
@@ -1905,7 +2015,7 @@ const make = Effect.gen(function* () {
                         entry?.kind === "cleanup_allowed" &&
                         entry.reason === "capability_denied"
                       ) {
-                        detached.push(yield* detachEdgeRow(edgeRow, parentRef, nowIso));
+                        yield* detachForModeViolation(edgeRow, parentRef, source);
                       } else {
                         // Remote supervisor inspection was unavailable: persist durable pending-revalidation marker
                         // so SupervisorDelivery suspends wakes on this edge until remote verification succeeds.
@@ -1928,7 +2038,7 @@ const make = Effect.gen(function* () {
                       { allowInactiveLocal: true },
                     ).pipe(ignoreUnavailable);
                     if (parentModes !== null && isModeAboveParent(threadModes, parentModes)) {
-                      detached.push(yield* detachEdgeRow(edgeRow, parentRef, nowIso));
+                      yield* detachForModeViolation(edgeRow, parentRef, source);
                     } else if (parentModes !== null && edgeRow.revalidation_pending_at != null) {
                       yield* sql`
                         UPDATE shuv_supervision_edges
@@ -1961,7 +2071,10 @@ const make = Effect.gen(function* () {
                       homeEnvironmentId: EnvironmentId.make(workerRow.parent_home_environment_id),
                       leadId: LeadId.make(workerRow.parent_lead_id),
                     };
-                    yield* checkEdgeAgainstParent(workerRow, parentRef);
+                    yield* checkEdgeAgainstParent(workerRow, parentRef, {
+                      environmentId: hereId,
+                      threadId,
+                    });
                   }
 
                   // Case 2: thread is an active lead — revalidate both its parent edge and all direct children.
@@ -1980,7 +2093,10 @@ const make = Effect.gen(function* () {
                         homeEnvironmentId: EnvironmentId.make(ownRow.parent_home_environment_id),
                         leadId: LeadId.make(ownRow.parent_lead_id),
                       };
-                      yield* checkEdgeAgainstParent(ownRow, parentRef);
+                      yield* checkEdgeAgainstParent(ownRow, parentRef, {
+                        environmentId: activeBinding.target.environmentId,
+                        threadId: activeBinding.target.threadId,
+                      });
                     }
 
                     for (const childRow of yield* queryDirectChildEdgeRows(activeBinding.lead)) {
@@ -1998,12 +2114,19 @@ const make = Effect.gen(function* () {
                       ).pipe(ignoreUnavailable);
                       if (childModes === null) continue;
                       if (isModeAboveParent(childModes, threadModes)) {
-                        detached.push(yield* detachEdgeRow(childRow, activeBinding.lead, nowIso));
+                        yield* detachForModeViolation(childRow, activeBinding.lead, {
+                          environmentId: childTarget.environmentId,
+                          threadId: childTarget.threadId,
+                        });
                       }
                     }
                   }
 
-                  return { changed: detached.length > 0 || markerChanged, detached };
+                  return {
+                    changed: detached.length > 0 || markerChanged,
+                    detached,
+                    cancellingEventKeys,
+                  };
                 }),
               )
               .pipe(
@@ -2023,6 +2146,22 @@ const make = Effect.gen(function* () {
                     ),
                 ),
               );
+            if (txResult.cancellingEventKeys.length > 0) {
+              const hooks = yield* Ref.get(modeDetachHooks);
+              const event: LeadModeDetachEvent = {
+                cancellingEventKeys: txResult.cancellingEventKeys,
+              };
+              for (const hook of hooks) {
+                yield* hook(event).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("lead mode-detach hook failed", {
+                      threadId,
+                      cause,
+                    }),
+                  ),
+                );
+              }
+            }
             if (txResult.changed) {
               yield* markCommittedAndPublish();
             }
@@ -2307,6 +2446,13 @@ const make = Effect.gen(function* () {
         Ref.update(retirementHooks, (current) => current.filter((candidate) => candidate !== hook)),
     ).pipe(Effect.asVoid);
 
+  const registerModeDetachHook: LeadSupervision["Service"]["registerModeDetachHook"] = (hook) =>
+    Effect.acquireRelease(
+      Ref.update(modeDetachHooks, (current) => [...current, hook]),
+      () =>
+        Ref.update(modeDetachHooks, (current) => current.filter((candidate) => candidate !== hook)),
+    ).pipe(Effect.asVoid);
+
   const getActiveBinding: LeadSupervision["Service"]["getActiveBinding"] = Effect.fn(
     "LeadSupervision.getActiveBinding",
   )(function* (lead) {
@@ -2414,6 +2560,7 @@ const make = Effect.gen(function* () {
     withLock,
     registerRotationHook,
     registerRetirementHook,
+    registerModeDetachHook,
     dispatch,
     getActiveBinding,
     getActiveBindingForThread,

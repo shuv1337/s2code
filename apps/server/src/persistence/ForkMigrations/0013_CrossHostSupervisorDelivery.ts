@@ -25,6 +25,7 @@ export default Effect.gen(function* () {
       delivery_receipt_id TEXT,
       pending_retarget_json TEXT,
       cancel_requested_at TEXT,
+      cancel_requested_generation INTEGER CHECK (cancel_requested_generation IS NULL OR cancel_requested_generation >= 1),
       cancellation_kind TEXT CHECK (cancellation_kind IS NULL OR cancellation_kind IN ('transfer', 'final')),
       uncertain_replacement_generation INTEGER CHECK (uncertain_replacement_generation IS NULL OR uncertain_replacement_generation >= 1),
       attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
@@ -42,7 +43,7 @@ export default Effect.gen(function* () {
       ),
       CHECK (
         (state = 'cancelling' AND cancel_requested_at IS NOT NULL) OR
-        (state != 'cancelling' AND cancel_requested_at IS NULL)
+        (state != 'cancelling' AND cancel_requested_at IS NULL AND cancel_requested_generation IS NULL)
       )
     )
   `;
@@ -55,7 +56,7 @@ export default Effect.gen(function* () {
       payload_fingerprint, payload_json, state,
       claimed_generation, claimed_target_environment_id, claimed_target_project_id,
       claimed_target_thread_id, claimed_peer_link_id, delivery_receipt_id,
-      pending_retarget_json, cancel_requested_at, cancellation_kind,
+      pending_retarget_json, cancel_requested_at, cancel_requested_generation, cancellation_kind,
       uncertain_replacement_generation,
       attempt_count, next_retry_at, last_error,
       created_at, updated_at
@@ -67,7 +68,7 @@ export default Effect.gen(function* () {
       payload_fingerprint, payload_json, state,
       claimed_generation, claimed_target_environment_id, NULL,
       claimed_target_thread_id, NULL, delivery_receipt_id,
-      NULL, NULL, NULL,
+      NULL, NULL, NULL, NULL,
       NULL,
       attempt_count, next_retry_at, last_error,
       created_at, updated_at

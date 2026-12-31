@@ -1964,4 +1964,128 @@ describe("LeadSupervision", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect(
+    "validates remote target projectId consistently on active parent inspection while preserving cleanup for moved remote bindings",
+    () => {
+      let remoteProjectId: ProjectId = PROJECT_A;
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-remote-project-move" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) =>
+          Effect.succeed(
+            envId === REMOTE_ENV
+              ? Option.some({
+                  environmentId: REMOTE_ENV,
+                  label: "Remote Moved",
+                  urls: ["https://remote-moved.example"],
+                  access: "full-access" as AuthMcpClientAccess,
+                  linkedAt: DateTime.makeUnsafe("2026-12-30T00:00:00.000Z"),
+                  expiresAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
+                  lastReachedAt: null,
+                  lastError: null,
+                } satisfies PeerLink)
+              : Option.none(),
+          ),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            if (input.tool === "t3_lead_target_inspect") {
+              const result: LeadTargetInspectResult = {
+                exists: true,
+                active: true,
+                projectId: remoteProjectId,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              };
+              return Effect.succeed(result as never);
+            }
+            return Effect.die(`Unexpected peer tool ${input.tool}`);
+          },
+        }),
+      );
+      const layer = LeadSupervision.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            layerDatabase,
+            layerIdentity,
+            layerProjection,
+            layerHarness,
+            layerPeerLinks,
+            layerPeerMcp,
+          ),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      return Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+        const worker1 = ThreadId.make("thread:proj-move-w1");
+        const worker2 = ThreadId.make("thread:proj-move-w2");
+        const localReplacement = ThreadId.make("thread:proj-move-local");
+        yield* createThread(worker1, { runtimeMode: "auto" });
+        yield* createThread(worker2, { runtimeMode: "auto" });
+        yield* createThread(localReplacement, { runtimeMode: "full-access" });
+
+        const remoteLead = leadRef("lead:remote-proj-moved");
+        const remoteThread = ThreadId.make("thread:remote-proj-t1");
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:pm-bind-1"),
+          lead: remoteLead,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: remoteThread },
+        });
+        yield* supervision.dispatch(
+          reparentCmd("cmd:pm-adopt-1", workerSubject(worker1), null, 0, remoteLead),
+        );
+
+        // Remote thread moves from PROJECT_A to PROJECT_B on the remote host.
+        remoteProjectId = PROJECT_B;
+
+        // Adopting a new worker onto the stale-project remote parent MUST fail closed with target_unavailable.
+        const adoptMovedErr = yield* Effect.flip(
+          supervision.dispatch(
+            reparentCmd("cmd:pm-adopt-2", workerSubject(worker2), null, 0, remoteLead),
+          ),
+        );
+        expect(adoptMovedErr.reason).toBe("target_unavailable");
+        expect(adoptMovedErr.detail).toContain("projectId");
+
+        // Cleanup operations (detach, rotate away, retire) remain permitted even for a restricted controller!
+        const detached = yield* supervision.dispatch(
+          reparentCmd("cmd:pm-detach-1", workerSubject(worker1), remoteLead, 1, null),
+          { callerMaxRuntimeMode: "full-access", callerMaxInteractionMode: "default" },
+        );
+        expect(detached.edge?.parent).toBeNull();
+
+        const rotatedAway = yield* supervision.dispatch(
+          {
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:pm-rotate-local"),
+            lead: remoteLead,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: REMOTE_ENV, threadId: remoteThread },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: localReplacement },
+          },
+          { callerMaxRuntimeMode: "full-access", callerMaxInteractionMode: "default" },
+        );
+        expect(rotatedAway.binding?.target.threadId).toBe(localReplacement);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 });

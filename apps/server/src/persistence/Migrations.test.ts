@@ -500,10 +500,11 @@ describe("runMigrations", () => {
           readonly claimed_target_project_id: string | null;
           readonly pending_retarget_json: string | null;
           readonly cancel_requested_at: string | null;
+          readonly cancel_requested_generation: number | null;
           readonly attempt_count: number;
         }>`
           SELECT admission_origin, inbound_peer_session_id, claimed_target_project_id,
-            pending_retarget_json, cancel_requested_at, attempt_count
+            pending_retarget_json, cancel_requested_at, cancel_requested_generation, attempt_count
           FROM shuv_supervisor_deliveries WHERE event_key = 'evt-pre-0013'
         `;
         assert.deepStrictEqual(migrated, [
@@ -513,6 +514,7 @@ describe("runMigrations", () => {
             claimed_target_project_id: null,
             pending_retarget_json: null,
             cancel_requested_at: null,
+            cancel_requested_generation: null,
             attempt_count: 3,
           },
         ]);
@@ -586,6 +588,24 @@ describe("runMigrations", () => {
                 'env-1', 'lead-a', 'env-1', 'thread-w1', 'completion',
                 'fp-b4', '{}', 'cancelling',
                 NULL, 1, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_deliveries (
+                event_key, admission_origin, inbound_peer_session_id,
+                recipient_home_environment_id, recipient_lead_id,
+                source_environment_id, source_thread_id, event_kind,
+                payload_fingerprint, payload_json, state,
+                cancel_requested_generation, attempt_count, created_at, updated_at
+              ) VALUES (
+                'evt-bad-cancel-gen', 'local', NULL,
+                'env-1', 'lead-a', 'env-1', 'thread-w1', 'completion',
+                'fp-b5', '{}', 'pending',
+                2, 1, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
               )
             `),
           ),

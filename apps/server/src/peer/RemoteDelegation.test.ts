@@ -5903,6 +5903,20 @@ it.effect(
           )).isError,
         ).toBe(true);
 
+        // Receiver enforces requiredRuntimeMode against downgraded auto target thread inside validateInboundTargetThread!
+        expect(
+          (yield* a.call(
+            "t3_lead_wake_deliver",
+            {
+              wake: wakePayload,
+              target: autoTarget,
+              generation: 1,
+              requiredRuntimeMode: "full-access",
+            },
+            fencedAutoPeerScope,
+          )).isError,
+        ).toBe(true);
+
         // Other fenced auto peer is refused from delivering to fencedLinkSession's thread (assertSameLink)!
         expect(
           (yield* a.call(

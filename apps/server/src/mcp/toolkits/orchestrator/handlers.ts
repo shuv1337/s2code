@@ -598,6 +598,12 @@ const handlers = {
             wake: input.wake,
             target: input.target,
             generation: input.generation,
+            ...(input.requiredRuntimeMode === undefined
+              ? {}
+              : { requiredRuntimeMode: input.requiredRuntimeMode }),
+            ...(input.requiredInteractionMode === undefined
+              ? {}
+              : { requiredInteractionMode: input.requiredInteractionMode }),
             authorizeTarget: makeLinkedPeerTargetAuthorizer(caller),
           })
           .pipe(Effect.mapError(mapSupervisorDeliveryError));

@@ -262,6 +262,8 @@ export const LeadWakeDeliverInput = Schema.Struct({
   wake: SupervisorWakePayload,
   target: LeadTarget,
   generation: PositiveInt,
+  requiredRuntimeMode: Schema.optionalKey(RuntimeMode),
+  requiredInteractionMode: Schema.optionalKey(ProviderInteractionMode),
 });
 export type LeadWakeDeliverInput = typeof LeadWakeDeliverInput.Type;
 
