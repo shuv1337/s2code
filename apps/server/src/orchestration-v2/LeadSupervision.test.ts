@@ -2383,9 +2383,19 @@ describe("LeadSupervision", () => {
               .pipe(Effect.orDie, Effect.andThen(missing(workerF7)));
           };
           expect(yield* supervision.revalidateThreadModes(workerF7)).toHaveLength(0);
+          const sibling = ThreadId.make("thread:f7-sibling");
+          yield* createThread(sibling, { runtimeMode: "auto" });
+          const adopt = reparentCmd("attach-sibling", workerSubject(sibling), null, 0, leadF7);
+          inspectBehavior = () => {
+            inspectBehavior = live;
+            return supervision
+              .dispatch(adopt)
+              .pipe(Effect.orDie, Effect.andThen(missing(workerF7)));
+          };
+          expect(yield* supervision.revalidateThreadModes(workerF7)).toHaveLength(0);
           inspectBehavior = missing;
           const detachedMissing = yield* supervision.revalidateThreadModes(workerF7);
-          expect(detachedMissing).toHaveLength(1);
+          expect(detachedMissing).toHaveLength(2);
           expect(
             (yield* supervision.getEdgeForSubject(workerSubject(workerF7)))?.parent,
           ).toBeNull();

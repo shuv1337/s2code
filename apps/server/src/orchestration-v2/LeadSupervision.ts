@@ -178,8 +178,9 @@ type RemoteInspectionEntry =
       readonly reason: LeadSupervisionErrorReason;
       readonly detail: string;
       readonly confirmedUnavailable?: boolean;
-      readonly linkIdentity?: string;
-      readonly linkAccess?: RuntimeMode;
+      readonly linkIdentity?: string | null;
+      readonly linkAccess?: RuntimeMode | "read-only";
+      readonly expired?: boolean;
       readonly linkExpiresAtIso?: string;
     };
 
@@ -443,9 +444,10 @@ const make = Effect.gen(function* () {
         Effect.logWarning("lead supervision failed to read peer link", {
           environmentId,
           cause,
-        }).pipe(Effect.as(Option.none())),
+        }).pipe(Effect.as(undefined)),
       ),
     );
+    if (linkOpt === undefined) return undefined;
     if (Option.isNone(linkOpt)) return null;
     const link = linkOpt.value;
     const linkIdentity = PeerLinks.identityOf(link);
@@ -468,12 +470,15 @@ const make = Effect.gen(function* () {
       if (entry?.kind === "stale") return false;
       if (entry?.linkIdentity === undefined) continue;
       const snap = yield* resolvePeerLinkSnapshot(target.environmentId);
+      if (snap === undefined) return false;
+      if (entry.linkIdentity === null && snap === null) continue;
       if (
         snap === null ||
         snap.linkIdentity !== entry.linkIdentity ||
         snap.link.access !== entry.linkAccess ||
         snap.linkExpiresAtIso !== entry.linkExpiresAtIso ||
-        DateTime.isLessThanOrEqualTo(snap.link.expiresAt, now)
+        DateTime.isLessThanOrEqualTo(snap.link.expiresAt, now) !==
+          (entry.kind === "cleanup_allowed" && entry.expired === true)
       ) {
         return false;
       }
@@ -495,22 +500,28 @@ const make = Effect.gen(function* () {
       return {
         kind: "cleanup_allowed",
         reason: "target_unavailable",
+        linkIdentity: null,
         detail: peerLinks.value.disabled,
       };
     }
     const linkSnap = yield* resolvePeerLinkSnapshot(target.environmentId);
+    if (linkSnap === undefined) return { kind: "stale" };
     if (linkSnap === null) {
       return {
         kind: "cleanup_allowed",
         reason: "target_unavailable",
+        linkIdentity: null,
         detail: `Target environment ${target.environmentId} is not linked.`,
       };
     }
     const { link, linkIdentity, linkExpiresAtIso } = linkSnap;
+    const captured = { linkIdentity, linkAccess: link.access, linkExpiresAtIso };
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
       return {
         kind: "cleanup_allowed",
         reason: "target_unavailable",
+        ...captured,
+        expired: true,
         detail: `Peer link to ${target.environmentId} has expired.`,
       };
     }
@@ -518,6 +529,7 @@ const make = Effect.gen(function* () {
       return {
         kind: "cleanup_allowed",
         reason: "capability_denied",
+        ...captured,
         detail: `Peer link to ${target.environmentId} is read-only.`,
       };
     }
@@ -1754,7 +1766,7 @@ const make = Effect.gen(function* () {
               const snapshot = yield* collectRemoteTargetsForCommand(command);
               if (snapshot.targets.length === 0)
                 return { local: true as const, result: yield* commitTransactionLocked(new Map()) };
-              return { local: false as const, ...snapshot };
+              return { local: false as const, ...snapshot, token: ++inspectionSequence };
             }),
           ),
         );
@@ -1769,6 +1781,10 @@ const make = Effect.gen(function* () {
                 !(yield* verifyCachedRemoteLinks(after.targets, inspected))
               )
                 return null;
+              for (const [key, entry] of inspected) {
+                if (entry.kind === "active" && !entry.aboveCeiling)
+                  verifiedSequence.set(key, Math.max(before.token, verifiedSequence.get(key) ?? 0));
+              }
               return yield* commitTransactionLocked(inspected);
             }),
           ),
@@ -2039,7 +2055,7 @@ const make = Effect.gen(function* () {
                     UPDATE shuv_supervisor_deliveries SET next_retry_at = NULL, updated_at = ${nowIso},
                       required_runtime_mode = CASE WHEN ${raiseRuntime} THEN ${thread.runtimeMode} ELSE required_runtime_mode END,
                       required_interaction_mode = CASE WHEN ${raiseInteraction} THEN 'default' ELSE required_interaction_mode END
-                    WHERE admission_origin = 'local' AND state = 'dispatched'
+                    WHERE admission_origin = 'local' AND state IN ('dispatched', 'superseding')
                       AND source_environment_id = ${hereId} AND source_thread_id = ${threadId}
                       AND recipient_home_environment_id = ${parentRef.homeEnvironmentId} AND recipient_lead_id = ${parentRef.leadId}
                       AND claimed_target_environment_id = ${parentActive.target.environmentId}
@@ -2209,20 +2225,23 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const current = yield* remoteParent(threadId);
           const key = remoteTargetKey(parent.target);
+          const entry = inspected.get(key);
+          const verified = verifiedSequence.get(key) ?? 0;
           if (
-            (verifiedSequence.get(key) ?? 0) > prepared.token ||
+            (entry?.kind === "cleanup_allowed" &&
+              entry.confirmedUnavailable &&
+              verified > prepared.token) ||
             current?.key !== parent.key ||
             !(yield* verifyCachedRemoteLinks([parent.target], inspected))
           )
             return detached;
           const result = yield* revalidateEdgesLocked(threadId, inspected);
-          const entry = inspected.get(key);
           if (
             entry?.kind === "active" &&
             entry.projectId === parent.target.projectId &&
             !entry.aboveCeiling
           )
-            verifiedSequence.set(key, prepared.token);
+            verifiedSequence.set(key, Math.max(verified, prepared.token));
           return [...detached, ...result];
         }),
       ),

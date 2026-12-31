@@ -115,7 +115,11 @@ const makeLinkedPeerTargetAuthorizer =
       const target = yield* caller.threads
         .getThreadShell(threadId)
         .pipe(Effect.mapError(unavailable));
-      if (target === null || target.deletedAt !== null) return;
+      if (target === null || target.deletedAt !== null)
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Cannot verify link ownership of the wake target.",
+        });
       const targetLimits = isProjectAssignment(target.id)
         ? yield* resolveProjectAssignmentLimits(caller.scope, caller.limits, target.projectId)
         : caller.limits;

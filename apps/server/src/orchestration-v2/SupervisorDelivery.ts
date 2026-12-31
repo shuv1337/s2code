@@ -1463,7 +1463,10 @@ const make = Effect.gen(function* () {
       !active ||
       active.target.environmentId !== target.environmentId ||
       row.cancel_requested_generation !== null ||
-      (row.state === "superseding" && (yield* pendingVerification(row))) ||
+      (row.state === "superseding" &&
+        (row.uncertain_replacement_generation === null ||
+          (!canRefresh && row.uncertain_replacement_generation < active.generation)) &&
+        (yield* pendingVerification(row))) ||
       row.state === "cancelling"
     ) {
       const reason: LeadWakeCancelReason = final ? "final" : "transfer";

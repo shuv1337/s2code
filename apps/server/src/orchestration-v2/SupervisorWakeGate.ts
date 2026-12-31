@@ -51,6 +51,7 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
       AND wake.source_environment_id = wake.claimed_target_environment_id
       AND source.thread_id = wake.source_thread_id
     WHERE claimed_target_thread_id = ${threadId} AND delivery_receipt_id = ${messageId}
+      AND (wake.admission_origin = 'inbound' OR wake.claimed_peer_link_id IS NULL)
     UNION ALL
     SELECT 'dispatched', admission_origin, json_extract(pending_retarget_json, '$.maxRuntimeMode'),
       json_extract(pending_retarget_json, '$.maxInteractionMode'), required_runtime_mode, required_interaction_mode,

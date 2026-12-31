@@ -3697,6 +3697,11 @@ describe("SupervisorDelivery", () => {
             requiredInteractionMode: "default",
           },
         });
+        const remote = MessageId.make("remote-receipt");
+        const modes = { runtimeMode: "auto", interactionMode: "plan" } as const;
+        expect(
+          yield* readSupervisorWakeGate(sql, target(a, 3).threadId, remote, modes),
+        ).toBeUndefined();
         yield* bind(4, target(a, 4), target(a, 3));
         offline = true;
         yield* supervision.revalidateThreadModes(worker);
@@ -3717,15 +3722,20 @@ describe("SupervisorDelivery", () => {
         ).toEqual([{ claimed_generation: 3, uncertain_replacement_generation: 4 }]);
         offline = true;
         yield* supervision.revalidateThreadModes(worker);
+        const beforeRefresh = calls.length;
         hang = true;
         yield* TestClock.adjust(Duration.minutes(6));
         yield* drainHung;
-        expect(calls.at(-1)).toMatchObject({
-          tool: "t3_lead_wake_cancel",
-          arguments: { reason: "transfer", expectedGeneration: 4 },
-        });
+        expect(calls).toHaveLength(beforeRefresh);
         hang = false;
         offline = false;
+        yield* TestClock.adjust(Duration.minutes(6));
+        yield* delivery.drain();
+        expect(calls).toHaveLength(beforeRefresh + 1);
+        expect(calls.at(-1)).toMatchObject({
+          tool: "t3_lead_wake_deliver",
+          arguments: { generation: 4 },
+        });
         archived = true;
         expect(yield* supervision.revalidateThreadModes(worker)).toHaveLength(1);
         expect(yield* supervision.getActiveBinding(lead)).toBeNull();
