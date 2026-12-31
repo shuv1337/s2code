@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, RuntimeRequestId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -922,6 +927,41 @@ describe("Regressions: Steering & Stop Safety", () => {
       );
     },
   );
+
+  it.effect("a withdrawn supervisor steer does not tell its worker to resend after restart", () => {
+    const worker = Thread.ref("worker");
+    const lead = Thread.ref("lead");
+    const wake = Thread.steer(lead, "completion", {
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: worker,
+    });
+    const messageId = MessageId.make("message:supervisor-wake:withdrawn");
+    return story(
+      Story.when(Thread.create(worker)),
+      Story.runningTurn(lead, "initial"),
+      Story.when({
+        ...wake,
+        peerId: undefined,
+        build: (ctx, tid) => wake.build({ ...ctx, nextMessageId: () => messageId }, tid, worker),
+      }),
+      Story.when(Thread.restart(lead, "replacement")),
+      Story.turnInterrupts(lead),
+      Story.turnStarts(lead, "replacement"),
+      Story.emit(Provider.turnCompleted(lead)),
+      Story.projection(lead, ({ turnItems }) => {
+        assert.isTrue(
+          turnItems.some(
+            (item) =>
+              item.type === "user_message" &&
+              item.messageId === messageId &&
+              item.status === "cancelled",
+          ),
+        );
+      }),
+      Story.runs(worker, []),
+    );
+  });
 
   it.effect("requeues an unread steer when the replacement drops its prompt", () => {
     const t = Thread.ref("dropped-restart");

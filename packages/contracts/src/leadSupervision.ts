@@ -191,6 +191,8 @@ export const SupervisorDeliveryState = Schema.Literals([
   "dispatched",
   "acknowledged",
   "blocked",
+  "cancelling",
+  "superseding",
   "cancelled",
 ]);
 export type SupervisorDeliveryState = typeof SupervisorDeliveryState.Type;

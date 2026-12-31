@@ -1,8 +1,10 @@
+import { vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   IsoDateTime,
   MessageId,
   NodeId,
@@ -14,6 +16,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
 import {
@@ -22,9 +25,11 @@ import {
   type SupervisedSubject,
   canonicalWakePayloadFingerprint,
   supervisorWakeEventKey,
+  supervisedSubjectKey,
 } from "@t3tools/contracts/leadSupervision";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -39,6 +44,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -182,7 +188,968 @@ const workerSubject = (
   threadId,
 });
 
+const busySupervisor = Effect.gen(function* () {
+  const supervision = yield* LeadSupervision.LeadSupervision;
+  const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const engine = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const sql = yield* SqlClient.SqlClient;
+  const threadId = ThreadId.make("thread:lead");
+  const worker = ThreadId.make("thread:source");
+  const recipient = leadRef("lead:fences");
+  yield* createThread(threadId);
+  yield* createThread(worker);
+  yield* supervision.dispatch({
+    type: "lead.bind",
+    commandId: CommandId.make("bind"),
+    lead: recipient,
+    role: "lead",
+    expectedGeneration: null,
+    expectedThread: null,
+    target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId },
+  });
+  yield* supervision.dispatch({
+    type: "supervision.reparent",
+    commandId: CommandId.make("adopt"),
+    child: workerSubject(worker),
+    expectedParent: null,
+    expectedRevision: 0,
+    parent: recipient,
+  });
+  yield* seedActiveRun(threadId, RunId.make("busy"), MessageId.make("msg:busy"));
+  const records = yield* projections.getThreadRecords(threadId, ["runs", "attempts"]);
+  const active = records.runs[0]!;
+  const attempt = records.attempts.find((entry) => entry.id === active.activeAttemptId)!;
+  const now = yield* DateTime.now;
+  const finish = Effect.gen(function* () {
+    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+    yield* sink.write({
+      events: [
+        ...runs
+          .filter((run) => run.status === "queued")
+          .map((run) => ({
+            id: EventId.make("hold:" + run.id),
+            type: "run.updated" as const,
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, queueHeld: true },
+          })),
+        {
+          id: EventId.make("end"),
+          type: "run.updated",
+          threadId,
+          runId: active.id,
+          occurredAt: now,
+          payload: { ...active, status: "interrupted", startedAt: now, completedAt: now },
+        },
+      ],
+    });
+  });
+  const wake = (key: string) => ({
+    eventKey: TrimmedNonEmptyString.make(key),
+    expectedEdge: { childKey: supervisedSubjectKey(workerSubject(worker)), revision: 1 },
+    recipient,
+    source: { environmentId: HOME_ENV, threadId: worker },
+    kind: "completion" as const,
+    summary: TrimmedNonEmptyString.make("Done"),
+    text: TrimmedNonEmptyString.make(key),
+  });
+  const queue = Effect.fnUntraced(function* (key: string) {
+    yield* delivery.enqueueWake(wake(key));
+    yield* delivery.drain();
+    const row = yield* delivery.getDelivery(TrimmedNonEmptyString.make(key));
+    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+    const run = runs.find((r) => r.userMessageId === row?.deliveryReceiptId)!;
+    expect(run.status).toBe("queued");
+    return run;
+  });
+  const promote = (queuedRunId: RunId, key: string) =>
+    engine.dispatch({
+      type: "queued-message.promote-to-steer",
+      commandId: CommandId.make(key),
+      threadId,
+      queuedRunId,
+      targetRunId: active.id,
+    });
+  const start = (runId: RunId) =>
+    engine.dispatch({
+      type: "queued-run.start",
+      commandId: CommandId.make("start"),
+      threadId,
+      runId,
+    });
+  const narrow = engine.dispatch({
+    type: "thread.interaction-mode.set",
+    commandId: CommandId.make("plan"),
+    threadId,
+    interactionMode: "plan",
+  });
+  return {
+    supervision,
+    delivery,
+    projections,
+    engine,
+    sink,
+    sql,
+    threadId,
+    worker,
+    active,
+    attempt,
+    now,
+    finish,
+    wake,
+    queue,
+    promote,
+    start,
+    narrow,
+  };
+});
+
 describe("SupervisorDelivery", () => {
+  it.effect("rejects stale live and startup snapshots after the same lead re-adopts a worker", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { supervision, delivery, worker, sink, projections, now, wake } =
+          yield* busySupervisor;
+        const snapshot = yield* supervision.listActiveSupervisedLocalTargets();
+        const old = yield* supervision.getSupervisorForThread(wake("old").source);
+        const parent = wake("old").recipient;
+        for (const revision of [1, 2]) {
+          yield* supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("edge:" + revision),
+            child: workerSubject(worker),
+            expectedParent: revision === 1 ? parent : null,
+            expectedRevision: revision,
+            parent: revision === 1 ? null : parent,
+          });
+        }
+        yield* seedActiveRun(worker, RunId.make("work"), MessageId.make("work"));
+        const run = (yield* projections.getThreadRecords(worker, ["runs"])).runs[0]!;
+        const event = {
+          id: EventId.make("terminal"),
+          type: "run.updated" as const,
+          threadId: worker,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "completed" as const, startedAt: now, completedAt: now },
+        };
+        yield* sink.write({ events: [event] });
+        using _lookup = vi
+          .spyOn(supervision, "getSupervisorForThread")
+          .mockReturnValueOnce(Effect.succeed(old));
+        yield* delivery.handleEvent(event);
+        expect(yield* delivery.listDeliveries()).toHaveLength(0);
+        using _list = vi
+          .spyOn(supervision, "listActiveSupervisedLocalTargets")
+          .mockReturnValueOnce(Effect.succeed(snapshot));
+        yield* delivery.start();
+        expect(yield* delivery.listDeliveries()).toHaveLength(0);
+        yield* delivery.handleEvent(event);
+        expect(yield* delivery.listDeliveries()).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "checks both started modes even when the thread now allows full access and default interaction",
+    () =>
+      Effect.gen(function* () {
+        const { queue, promote, sink, active, attempt, now, threadId } = yield* busySupervisor;
+        const sql = yield* SqlClient.SqlClient;
+        const queued = yield* queue("completion");
+        // The source has widened since admission, before the asynchronous detach.
+        yield* sql`UPDATE shuv_supervisor_deliveries SET required_runtime_mode = 'auto', required_interaction_mode = 'plan'`;
+        for (const startedModes of [
+          { runtimeMode: "auto", interactionMode: "default" },
+          { runtimeMode: "full-access", interactionMode: "plan" },
+          { runtimeMode: "full-access", interactionMode: "default" },
+        ] as const) {
+          const key = startedModes.runtimeMode + startedModes.interactionMode;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("run-" + key),
+                type: "run.updated",
+                threadId,
+                runId: active.id,
+                occurredAt: now,
+                payload: { ...active, status: "running", startedAt: now },
+              },
+              {
+                id: EventId.make("attempt-" + key),
+                type: "run-attempt.updated",
+                threadId,
+                runId: active.id,
+                occurredAt: now,
+                payload: { ...attempt, status: "running", startedAt: now, startedModes },
+              },
+            ],
+          });
+          if (
+            startedModes.runtimeMode === "full-access" &&
+            startedModes.interactionMode === "default"
+          ) {
+            yield* promote(queued.id, "same-command");
+            break;
+          }
+          expect(yield* Effect.flip(promote(queued.id, "same-command"))).toMatchObject({
+            _tag: "OrchestratorDispatchError",
+            cause: expect.stringContaining("broader execution mode"),
+          });
+        }
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "refuses withdrawn wakes at promotion and start, then starts the unrelated queued user message",
+    () =>
+      Effect.gen(function* () {
+        const { queue, sql, promote, start, finish, engine, threadId, projections, sink } =
+          yield* busySupervisor;
+        const states = ["cancelling", "cancelled", "superseding"];
+        const queued = yield* Effect.forEach([...states, "late"], queue);
+        const userMessageId = MessageId.make("msg:user");
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("user"),
+          threadId,
+          messageId: userMessageId,
+          text: "Next",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        for (const [index, state] of states.entries()) {
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = ${state} WHERE event_key = ${state}`;
+          expect(yield* Effect.flip(promote(queued[index]!.id, state))).toMatchObject({
+            cause: expect.stringContaining("withdrawn"),
+          });
+        }
+        yield* finish;
+        // Commit a withdrawal after planning but before the event transaction opens.
+        const write = sink.writeWithEffects;
+        using _write = vi
+          .spyOn(sink, "writeWithEffects")
+          .mockImplementation((input) =>
+            input.inTransactionBeforeCommit === undefined
+              ? write(input)
+              : sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling' WHERE event_key = 'late'`.pipe(
+                  Effect.orDie,
+                  Effect.andThen(write(input)),
+                ),
+          );
+        yield* start(queued[0]!.id);
+        const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+        for (const wake of queued) {
+          expect(runs.find((r) => r.id === wake.id)).toMatchObject({
+            status: "cancelled",
+            startedAt: null,
+          });
+        }
+        expect(runs.find((r) => r.userMessageId === userMessageId)?.status).toBe("starting");
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect("preserves the failed worktree hold ahead of a withdrawn wake", () =>
+    Effect.gen(function* () {
+      const { queue, sql, threadId, projections, engine, sink, active, now } =
+        yield* busySupervisor;
+      const queued = yield* queue("withdrawn");
+      yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling'`;
+      const send = (key: string) =>
+        engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(key),
+          threadId,
+          messageId: MessageId.make(key),
+          text: key,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      yield* send("user");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("worktree-failed"),
+            type: "run.updated",
+            threadId,
+            runId: active.id,
+            occurredAt: now,
+            payload: {
+              ...active,
+              status: "failed",
+              startedAt: null,
+              completedAt: now,
+              workspacePreparation: { type: "worktree", baseRef: "main" },
+            },
+          },
+        ],
+      });
+      yield* send("release");
+      const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+      expect(runs.find((r) => r.id === queued.id)).toMatchObject({
+        status: "queued",
+        queueHeld: true,
+      });
+      expect(runs.find((r) => r.userMessageId === "user")).toMatchObject({
+        status: "queued",
+        queueHeld: true,
+      });
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect("keeps a provider usage hold across a refused wake on another provider", () =>
+    Effect.gen(function* () {
+      const { queue, sql, engine, active, threadId, projections, sink, now, start } =
+        yield* busySupervisor;
+      const wake = yield* queue("withdrawn");
+      yield* engine.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("next"),
+        threadId,
+        messageId: MessageId.make("next"),
+        text: "Next",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const { messages, runs } = yield* projections.getThreadRecords(threadId, [
+        "messages",
+        "runs",
+      ]);
+      const user = runs.find((r) => r.userMessageId === "next")!;
+      const wakeMessage = messages.find((m) => m.id === wake.userMessageId)!;
+      const other = ProviderInstanceId.make("other");
+      yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling'`;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("pin"),
+            type: "message.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...wakeMessage, followsThreadSelection: undefined },
+          },
+          {
+            id: EventId.make("provider-b"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...wake,
+              queueHeld: true,
+              providerInstanceId: other,
+              modelSelection: { ...modelSelection, instanceId: other },
+            },
+          },
+          {
+            id: EventId.make("hold"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...user, queueHeld: true },
+          },
+          {
+            id: EventId.make("limited"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...active, status: "failed", startedAt: now, completedAt: now },
+          },
+          {
+            id: EventId.make("usage-limit"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("limit"),
+              type: "error",
+              threadId,
+              runId: active.id,
+              nodeId: active.rootNodeId,
+              providerThreadId: active.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "failed",
+              title: "Usage limit",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                code: null,
+                retryable: null,
+              },
+            },
+          },
+        ],
+      });
+      yield* start(wake.id);
+      expect((yield* projections.getRun(threadId, wake.id))?.status).toBe("cancelled");
+      expect((yield* projections.getRun(threadId, user.id))?.status).toBe("queued");
+      // A new command must rediscover the limit without the first queue loop's projection.
+      expect(
+        yield* Effect.flip(
+          engine.dispatch({
+            type: "queue.resume",
+            threadId,
+            commandId: CommandId.make("resume"),
+          }),
+        ),
+      ).toMatchObject({ cause: expect.stringContaining("limited thread") });
+      expect((yield* projections.getRun(threadId, user.id))?.status).toBe("queued");
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "replays the committed hold release after a promotion's post-commit gate read fails",
+    () =>
+      Effect.gen(function* () {
+        const { queue, sql, promote, finish, sink, projections, threadId, active, now } =
+          yield* busySupervisor;
+        const queued = yield* queue("held");
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("park"),
+              type: "run.updated",
+              threadId,
+              runId: queued.id,
+              occurredAt: now,
+              payload: { ...queued, steerWhenReadyRunId: active.id },
+            },
+          ],
+        });
+        yield* finish;
+        const commit = sink.commitCommand;
+        using _commit = vi
+          .spyOn(sink, "commitCommand")
+          .mockImplementationOnce((input) =>
+            commit(input).pipe(
+              Effect.tap(
+                sql`ALTER TABLE shuv_supervisor_deliveries RENAME TO missing`.pipe(Effect.orDie),
+              ),
+            ),
+          );
+        expect((yield* Effect.flip(promote(queued.id, "release")))._tag).toBe(
+          "OrchestratorProjectionError",
+        );
+        expect(yield* projections.getRun(threadId, queued.id)).toMatchObject({
+          status: "queued",
+          queueHeld: false,
+        });
+        yield* sql`ALTER TABLE missing RENAME TO shuv_supervisor_deliveries`;
+        yield* promote(queued.id, "release");
+        expect((yield* projections.getRun(threadId, queued.id))?.status).toBe("starting");
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect("captures both source modes before the first claim and checks the edge identity", () =>
+    Effect.gen(function* () {
+      const { delivery, wake, worker, engine, sql } = yield* busySupervisor;
+      expect(
+        (yield* Effect.flip(
+          delivery.enqueueWake({
+            ...wake("stale-subject"),
+            expectedEdge: {
+              childKey: supervisedSubjectKey({ kind: "lead", lead: leadRef("other") }),
+              revision: 1,
+            },
+          }),
+        )).reason,
+      ).toBe("request_conflict");
+      yield* delivery.enqueueWake(wake("pending"));
+      yield* delivery.enqueueWake(wake("legacy-null"));
+      yield* sql`UPDATE shuv_supervisor_deliveries
+        SET required_runtime_mode = NULL, required_interaction_mode = NULL WHERE event_key = 'legacy-null'`;
+      yield* engine.dispatch({
+        type: "thread.runtime-mode.set",
+        threadId: worker,
+        commandId: CommandId.make("auto"),
+        runtimeMode: "auto",
+      });
+      yield* engine.dispatch({
+        type: "thread.interaction-mode.set",
+        threadId: worker,
+        commandId: CommandId.make("plan"),
+        interactionMode: "plan",
+      });
+      yield* delivery.drain();
+      expect(
+        yield* sql`SELECT event_key, state, required_runtime_mode, required_interaction_mode
+          FROM shuv_supervisor_deliveries ORDER BY event_key`,
+      ).toEqual(
+        ["legacy-null", "pending"].map((eventKey) => ({
+          event_key: eventKey,
+          state: "dispatched",
+          required_runtime_mode: "full-access",
+          required_interaction_mode: "default",
+        })),
+      );
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "rejects legacy acknowledged receipts after retirement and a new generation on the same thread",
+    () =>
+      Effect.gen(function* () {
+        const { queue, sql, supervision, promote, threadId, wake } = yield* busySupervisor;
+        const queued = yield* queue("legacy");
+        const { recipient: lead } = wake("legacy");
+        yield* sql`UPDATE shuv_supervisor_deliveries SET state='acknowledged'`;
+        yield* supervision.dispatch({
+          type: "lead.retire",
+          commandId: CommandId.make("retire"),
+          lead,
+          expectedGeneration: 1,
+        });
+        expect(yield* Effect.flip(promote(queued.id, "retired"))).toMatchObject({
+          cause: expect.stringContaining("withdrawn"),
+        });
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("rebind"),
+          lead,
+          role: "lead",
+          expectedGeneration: 1,
+          expectedThread: null,
+          target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId },
+        });
+        expect(yield* Effect.flip(promote(queued.id, "rotated"))).toMatchObject({
+          cause: expect.stringContaining("withdrawn"),
+        });
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect("transfers a superseding wake interrupted before provider start", () =>
+    Effect.gen(function* () {
+      const {
+        queue,
+        start,
+        finish,
+        threadId,
+        projections,
+        supervision,
+        wake,
+        delivery,
+        sink,
+        now,
+      } = yield* busySupervisor;
+      const queued = yield* queue("interrupted");
+      yield* finish;
+      yield* start(queued.id);
+      const starting = (yield* projections.getRun(threadId, queued.id))!;
+      expect(starting.status).toBe("starting");
+      const next = ThreadId.make("replacement");
+      yield* createThread(next);
+      yield* supervision.dispatch({
+        type: "lead.bind",
+        commandId: CommandId.make("rotate"),
+        lead: wake("interrupted").recipient,
+        role: "lead",
+        expectedGeneration: 1,
+        expectedThread: { environmentId: HOME_ENV, threadId },
+        target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: next },
+      });
+      const get = delivery.getDelivery(wake("interrupted").eventKey);
+      expect((yield* get)?.state).toBe("superseding");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("interrupt"),
+            type: "run.updated",
+            threadId,
+            runId: starting.id,
+            occurredAt: now,
+            payload: { ...starting, status: "interrupted", startedAt: null, completedAt: now },
+          },
+        ],
+      });
+      yield* delivery.drain();
+      expect(yield* get).toMatchObject({
+        state: "dispatched",
+        claimedGeneration: 2,
+        claimedTargetThreadId: next,
+      });
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect("fences retirement before drain and preserves the original floor across rebind", () =>
+    Effect.gen(function* () {
+      const { queue, supervision, promote, wake, worker, engine, delivery, sql } =
+        yield* busySupervisor;
+      const queued = yield* queue("transfer");
+      const { recipient: lead } = wake("transfer");
+      yield* supervision.dispatch({
+        type: "lead.retire",
+        commandId: CommandId.make("retire"),
+        lead,
+        expectedGeneration: PositiveInt.make(1),
+      });
+      expect(yield* sql`SELECT state, cancellation_kind FROM shuv_supervisor_deliveries`).toEqual([
+        { state: "superseding", cancellation_kind: "transfer" },
+      ]);
+      expect(yield* Effect.flip(promote(queued.id, "old"))).toMatchObject({
+        cause: expect.stringContaining("withdrawn"),
+      });
+      const next = ThreadId.make("next");
+      yield* createThread(next);
+      for (const threadId of [worker, next]) {
+        yield* engine.dispatch({
+          type: "thread.interaction-mode.set",
+          commandId: CommandId.make("plan-" + threadId),
+          threadId,
+          interactionMode: "plan",
+        });
+      }
+      yield* supervision.dispatch({
+        type: "lead.bind",
+        commandId: CommandId.make("rebind"),
+        lead,
+        role: "lead",
+        expectedGeneration: PositiveInt.make(1),
+        expectedThread: null,
+        target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: next },
+      });
+      yield* delivery.drain();
+      expect(
+        yield* sql`SELECT state, required_interaction_mode FROM shuv_supervisor_deliveries`,
+      ).toEqual([{ state: "cancelled", required_interaction_mode: "default" }]);
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect("rejects a provider policy narrowed between queue start and provider execution", () =>
+    Effect.gen(function* () {
+      const { queue, start, finish, narrow, threadId, projections, delivery, wake } =
+        yield* busySupervisor;
+      const queued = yield* queue("provider");
+      yield* finish;
+      yield* start(queued.id);
+      const sink = yield* EventSink.EventSinkV2;
+      const starting = (yield* projections.getRun(threadId, queued.id))!;
+      expect(
+        yield* sink.writeIfRunCurrent({
+          threadId,
+          runId: queued.id,
+          activeAttemptId: starting.activeAttemptId!,
+          expectedStatus: "starting",
+          events: [],
+          inTransactionBeforeCommit: Effect.succeed("withdrawn"),
+        }),
+      ).toMatchObject({ committed: false, refusal: "withdrawn" });
+      yield* narrow;
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain(10);
+      expect(yield* projections.getRun(threadId, queued.id)).toMatchObject({
+        status: "cancelled",
+        startedAt: null,
+      });
+      yield* delivery.drain();
+      expect((yield* delivery.getDelivery(wake("provider").eventKey))?.state).toBe("cancelled");
+      const history = yield* projections.getProviderSwitchHistory(threadId, [queued.id]);
+      expect(history.some((item) => "type" in item && item.type === "user_message")).toBe(false);
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "retries a transient pre-start failure on the current binding with a fresh receipt",
+    () =>
+      Effect.gen(function* () {
+        const { queue, finish, start, sink, now, projections, threadId, delivery, wake } =
+          yield* busySupervisor;
+        const queued = yield* queue("retry");
+        const get = delivery.getDelivery(wake("retry").eventKey);
+        yield* finish;
+        yield* start(queued.id);
+        yield* delivery.drain();
+        expect((yield* get)?.state).toBe("dispatched");
+        const starting = (yield* projections.getRun(threadId, queued.id))!;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("failed-before-start"),
+              type: "run.updated",
+              threadId,
+              runId: queued.id,
+              occurredAt: now,
+              payload: { ...starting, status: "failed", startedAt: null, completedAt: now },
+            },
+          ],
+        });
+        yield* delivery.drain();
+        expect((yield* get)?.state).toBe("pending");
+        const history = yield* projections.getProviderSwitchHistory(threadId, [queued.id]);
+        expect(history.some((item) => "type" in item && item.type === "user_message")).toBe(false);
+        yield* TestClock.adjust(Duration.seconds(3));
+        yield* delivery.drain();
+        const retried = yield* get;
+        expect(retried?.state).toBe("dispatched");
+        expect(retried?.deliveryReceiptId).not.toBe(queued.userMessageId);
+        expect(
+          (yield* projections.getThreadRecords(threadId, ["runs"])).runs.some(
+            (r) => r.userMessageId === retried?.deliveryReceiptId,
+          ),
+        ).toBe(true);
+        const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+        const retry = runs.find((r) => r.userMessageId === retried?.deliveryReceiptId)!;
+        // The original turn started, but the promoted wake's replacement attempt did not.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_projection_run_attempts
+          SET payload_json = json_set(payload_json, '$.reason', 'steering_restart', '$.startedAt', NULL)
+          WHERE attempt_id = ${retry.activeAttemptId}`;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("stopped-before-start"),
+              type: "run.updated",
+              threadId,
+              runId: retry.id,
+              occurredAt: now,
+              payload: { ...retry, status: "interrupted", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+        yield* delivery.drain();
+        expect((yield* get)?.state).toBe("cancelled");
+        const retryHistory = yield* projections.getTurnStartHistory(threadId, [retry.id]);
+        expect(retryHistory.some((item) => item.type === "user_message")).toBe(false);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect("omits a cancelled replacement wake but retains the earlier executed prompt", () =>
+    Effect.gen(function* () {
+      const { queue, finish, start, sink, now, projections, threadId, active, sql } =
+        yield* busySupervisor;
+      const queued = yield* queue("abandoned");
+      yield* finish;
+      yield* start(queued.id);
+      const run = (yield* projections.getRun(threadId, queued.id))!;
+      const history = projections
+        .getProviderSwitchHistory(threadId, [active.id, run.id])
+        .pipe(
+          Effect.map((items) =>
+            items.flatMap((item) =>
+              "type" in item && item.type === "user_message" ? [item.messageId] : [],
+            ),
+          ),
+        );
+      expect(yield* history).toContain(run.userMessageId);
+      yield* sql`UPDATE orchestration_v2_projection_run_attempts
+        SET status = 'cancelled', payload_json = json_set(payload_json,
+          '$.reason', 'steering_restart', '$.status', 'cancelled', '$.startedAt', NULL)
+        WHERE attempt_id = ${run.activeAttemptId}`;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("cancelled-restart"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "cancelled", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      expect(yield* history).toEqual([active.userMessageId]);
+      const tail = projections.getTurnItemTail(threadId, {
+        runIds: [run.id],
+        types: ["user_message"],
+        limit: 1,
+      });
+      expect(yield* tail).toHaveLength(0);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = json_set(payload_json, '$.userMessageId', 'replacement') WHERE run_id = ${run.id}`;
+      expect(yield* history).toContain(run.userMessageId);
+      expect(yield* tail).toHaveLength(1);
+      const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+      yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'superseding'`;
+      yield* delivery.drain();
+      expect((yield* delivery.listDeliveries())[0]?.state).toBe("acknowledged");
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "fails closed on gate SQL errors and retries a compatible wake after ordinary detach",
+    () =>
+      Effect.gen(function* () {
+        const {
+          sink,
+          queue,
+          sql,
+          promote,
+          start,
+          finish,
+          projections,
+          threadId,
+          supervision,
+          worker,
+          wake,
+        } = yield* busySupervisor;
+        const queued = yield* queue("completion");
+        yield* sql`ALTER TABLE shuv_supervisor_deliveries RENAME TO missing`;
+        expect((yield* Effect.flip(promote(queued.id, "steer")))._tag).toBe(
+          "OrchestratorProjectionError",
+        );
+        yield* finish;
+        expect(yield* Effect.flip(start(queued.id))).toMatchObject({
+          _tag: "OrchestratorProjectionError",
+        });
+        const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+        expect(runs.find((r) => r.id === queued.id)?.status).toBe("queued");
+        yield* sql`ALTER TABLE missing RENAME TO shuv_supervisor_deliveries`;
+        {
+          const write = sink.writeWithEffects;
+          using _write = vi.spyOn(sink, "writeWithEffects").mockImplementation((input) =>
+            input.inTransactionBeforeCommit === undefined
+              ? write(input)
+              : write({
+                  ...input,
+                  inTransactionBeforeCommit:
+                    sql`ALTER TABLE shuv_supervisor_deliveries RENAME TO missing`.pipe(
+                      Effect.andThen(input.inTransactionBeforeCommit),
+                    ),
+                }),
+          );
+          expect(yield* Effect.flip(start(queued.id))).toMatchObject({
+            _tag: "OrchestratorProjectionError",
+          });
+          expect((yield* projections.getRun(threadId, queued.id))?.status).toBe("queued");
+        }
+        yield* supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("detach"),
+          child: workerSubject(worker),
+          expectedParent: wake("completion").recipient,
+          expectedRevision: 1,
+          parent: null,
+        });
+        yield* start(queued.id);
+        expect((yield* projections.getRun(threadId, queued.id))?.status).toBe("starting");
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "finishes final withdrawal after a refused start and refuses a new dispatch below the source floor",
+    () =>
+      Effect.gen(function* () {
+        const {
+          queue,
+          finish,
+          narrow,
+          start,
+          delivery,
+          wake,
+          threadId,
+          projections,
+          supervision,
+          sql,
+        } = yield* busySupervisor;
+        const queued = yield* queue("queued");
+        yield* narrow;
+        yield* delivery.enqueueWake(wake("immediate"));
+        yield* delivery.drain();
+        expect((yield* delivery.getDelivery(wake("immediate").eventKey))?.state).toBe("cancelled");
+        yield* finish;
+        yield* start(queued.id);
+        expect(
+          (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(
+            (r) => r.id === queued.id,
+          ),
+        ).toMatchObject({ status: "cancelled", startedAt: null });
+        yield* supervision.revalidateThreadModes(threadId);
+        yield* delivery.drain();
+        expect((yield* delivery.enqueueWake(wake("queued"))).replayed).toBe(true);
+        expect((yield* Effect.flip(delivery.enqueueWake(wake("stale")))).reason).toBe(
+          "request_conflict",
+        );
+        expect(yield* sql`SELECT state, cancellation_kind FROM shuv_supervisor_deliveries`).toEqual(
+          [
+            { state: "cancelled", cancellation_kind: "final" },
+            { state: "cancelled", cancellation_kind: "final" },
+          ],
+        );
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect("withdraws only wakes admitted by the incompatible adoption", () =>
+    Effect.gen(function* () {
+      const { supervision, delivery, worker, threadId, engine, queue, wake, narrow } =
+        yield* busySupervisor;
+      yield* engine.dispatch({
+        type: "thread.interaction-mode.set",
+        threadId: worker,
+        commandId: CommandId.make("worker-plan"),
+        interactionMode: "plan",
+      });
+      yield* queue("prior");
+      const parent = wake("prior").recipient;
+      for (const revision of [1, 2]) {
+        yield* supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("edge:" + revision),
+          child: workerSubject(worker),
+          expectedParent: revision === 1 ? parent : null,
+          expectedRevision: revision,
+          parent: revision === 1 ? null : parent,
+        });
+      }
+      yield* engine.dispatch({
+        type: "thread.interaction-mode.set",
+        threadId: worker,
+        commandId: CommandId.make("worker-default"),
+        interactionMode: "default",
+      });
+      const current = wake("current");
+      yield* delivery.enqueueWake({
+        ...current,
+        expectedEdge: { ...current.expectedEdge, revision: 3 },
+      });
+      yield* narrow;
+      yield* supervision.revalidateThreadModes(threadId);
+      expect((yield* delivery.getDelivery(wake("prior").eventKey))?.state).toBe("dispatched");
+      expect((yield* delivery.getDelivery(current.eventKey))?.state).toBe("cancelled");
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "cancels queued runs under the mode detach hook and defers lookup errors with backoff",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { sql, wake, delivery, supervision, threadId, projections, narrow } =
+            yield* busySupervisor;
+          yield* delivery.enqueueWake(wake("pending"));
+          yield* sql`ALTER TABLE shuv_supervision_edges RENAME TO unavailable`;
+          yield* delivery.drain();
+          expect(yield* delivery.getDelivery(wake("pending").eventKey)).toMatchObject({
+            state: "pending",
+            attemptCount: 1,
+            nextRetryAt: expect.any(String),
+          });
+          yield* sql`ALTER TABLE unavailable RENAME TO shuv_supervision_edges`;
+          yield* TestClock.adjust(Duration.seconds(3));
+          yield* delivery.start();
+          expect((yield* delivery.getDelivery(wake("pending").eventKey))?.state).toBe("dispatched");
+          yield* narrow;
+          yield* supervision.revalidateThreadModes(threadId);
+          const cancelled = yield* delivery.getDelivery(wake("pending").eventKey);
+          expect(cancelled?.state).toBe("cancelled");
+          const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+          expect(runs.find((r) => r.userMessageId === cancelled?.deliveryReceiptId)?.status).toBe(
+            "cancelled",
+          );
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
   it.effect(
     "deduplicates wakes across steered/restarted runs, rejects payload conflicts, and fences rotation from gen 1 to gen 2",
     () =>
@@ -1062,7 +2029,7 @@ describe("SupervisorDelivery", () => {
           ).id;
 
           // Complete task BEFORE starting SupervisorDelivery, then immediately detach the worker!
-          yield* engine.dispatch({
+          const complete = engine.dispatch({
             type: "delegated_task.remote.complete",
             commandId: CommandId.make("cmd:pd-done"),
             parentThreadId: physicalParent,
@@ -1070,6 +2037,29 @@ describe("SupervisorDelivery", () => {
             status: "completed",
             result: "Must not be lost on immediate detach",
           });
+          const sql = yield* SqlClient.SqlClient;
+          // Change the revision between command planning and the in-transaction admission.
+          yield* sql`CREATE TRIGGER change_edge AFTER UPDATE ON orchestration_v2_projection_subagents
+            WHEN NEW.status = 'completed' BEGIN
+              UPDATE shuv_supervision_edges SET revision = revision + 1;
+            END`;
+          expect((yield* Effect.flip(complete))._tag).toBe("OrchestratorDispatchError");
+          expect(yield* delivery.listDeliveries()).toHaveLength(0);
+          expect(
+            (yield* projections.getThreadRecords(physicalParent, ["subagents"])).subagents[0]
+              ?.status,
+          ).not.toBe("completed");
+          yield* sql`DROP TRIGGER change_edge`;
+          yield* complete;
+          expect(
+            yield* sql`SELECT state, required_runtime_mode, required_interaction_mode FROM shuv_supervisor_deliveries`,
+          ).toEqual([
+            {
+              state: "pending",
+              required_runtime_mode: "full-access",
+              required_interaction_mode: "default",
+            },
+          ]);
           yield* supervision.dispatch({
             type: "supervision.reparent",
             commandId: CommandId.make("cmd:pd-detach"),
@@ -1079,7 +2069,13 @@ describe("SupervisorDelivery", () => {
             parent: null,
           });
 
-          // Drain delivers the durably pre-admitted wake to logicalLeadThread even though worker is now detached.
+          yield* engine.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("delete-before-drain"),
+            threadId: worker,
+          });
+          expect(yield* projections.getThreadShell(worker)).toBeNull();
+          // The physical delivery was already disposed before this worker was deleted.
           yield* delivery.drain();
           const compKey = supervisorWakeEventKey({
             sourceEnvironmentId: HOME_ENV,
@@ -1200,7 +2196,7 @@ describe("SupervisorDelivery", () => {
             subjectId: "github.com/acme/repo#77",
             terminalOccurrence: "merged",
           });
-          expect((yield* delivery.getDelivery(prKey))?.state).toBe("acknowledged");
+          expect((yield* delivery.getDelivery(prKey))?.state).toBe("dispatched");
           const allPrRows = (yield* delivery.listDeliveries()).filter(
             (r) => r.recipient.leadId === lead.leadId && r.eventKind === "pr-terminal",
           );
@@ -1604,7 +2600,7 @@ describe("SupervisorDelivery", () => {
             subjectId: run1,
             terminalOccurrence: `completed:${run2}`,
           });
-          expect((yield* delivery.getDelivery(failKey))?.state).toBe("acknowledged");
+          expect((yield* delivery.getDelivery(failKey))?.state).toBe("dispatched");
           expect(["dispatched", "acknowledged"]).toContain(
             (yield* delivery.getDelivery(contKey))?.state,
           );
@@ -1666,6 +2662,18 @@ describe("SupervisorDelivery", () => {
           const activeRun = (yield* projections.getThreadRecords(leadG1, ["runs"])).runs.find(
             (r) => r.status !== "queued",
           )!;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make("running-owner"),
+                type: "run.updated",
+                threadId: leadG1,
+                runId: activeRun.id,
+                occurredAt: now,
+                payload: { ...activeRun, status: "running", startedAt: now },
+              },
+            ],
+          });
           const promoKey = supervisorWakeEventKey({
             sourceEnvironmentId: HOME_ENV,
             sourceThreadId: forkWorker,
@@ -1694,6 +2702,20 @@ describe("SupervisorDelivery", () => {
             SET payload_json = json_set(payload_json, '$.runId', ${activeRun.id})
             WHERE thread_id = ${leadG1} AND message_id = ${promoMsg.id}
           `;
+
+          const id = derive.userTurnItem({ messageId: promoMsg.id });
+          yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+            SELECT ${id}, thread_id, ${activeRun.id}, 100, type, 'pending', updated_at,
+              json_set(payload_json, '$.id', ${id}, '$.messageId', ${promoMsg.id}, '$.runId', ${activeRun.id}, '$.status', 'pending')
+            FROM orchestration_v2_projection_turn_items WHERE thread_id = ${leadG1} AND type = 'user_message' LIMIT 1`;
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(promoKey))?.state).toBe("dispatched");
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling', cancellation_kind = 'final' WHERE event_key = ${promoKey}`;
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(promoKey))?.state).toBe("cancelling");
+          yield* sql`UPDATE orchestration_v2_projection_turn_items SET status = 'completed', payload_json = json_set(payload_json, '$.status', 'completed')
+            WHERE json_extract(payload_json, '$.messageId') = ${promoMsg.id}`;
 
           // Rotate leadG1 -> leadG2 -> promoted wake must stay acknowledged on gen 1, NOT resent to leadG2!
           yield* supervision.dispatch({

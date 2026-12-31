@@ -48,6 +48,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
@@ -69,6 +70,8 @@ import {
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
+import type { DispatchModes } from "./DispatchModeLimit.ts";
+import { readSupervisorWakeGate, WAKE_WITHDRAWN } from "./SupervisorWakeGate.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectOrchestration from "./ProjectOrchestration.ts";
@@ -550,9 +553,11 @@ export const layer: Layer.Layer<
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | TaskFolders.TaskFolders
   | ThreadWorktreeRestore
+  | SqlClient.SqlClient
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
@@ -850,7 +855,7 @@ export const layer: Layer.Layer<
         readonly attempt: OrchestrationV2RunAttempt;
         readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly signal: string;
-        readonly status: "completed" | "failed" | "starting";
+        readonly status: "completed" | "failed" | "starting" | "cancelled";
         readonly now: DateTime.Utc;
         readonly startedAt?: DateTime.Utc;
         readonly providerInstanceId: OrchestrationV2Run["providerInstanceId"];
@@ -895,6 +900,19 @@ export const layer: Layer.Layer<
         };
         const eventPayloads = [
           { type: "turn-item.updated", payload: item },
+          ...turnItems.flatMap((prompt) => {
+            if (
+              status !== "failed" ||
+              attempt.startedAt !== null ||
+              input.signal === "supervisor-wake-refused" ||
+              prompt.type !== "user_message" ||
+              prompt.messageId !== run.userMessageId ||
+              !prompt.messageId.startsWith("message:supervisor-wake:")
+            )
+              return [];
+            const payload = { ...prompt, status: "cancelled" as const, updatedAt: now };
+            return [{ type: "turn-item.updated" as const, payload }];
+          }),
           ...(status === "starting"
             ? []
             : ([
@@ -1462,8 +1480,14 @@ export const layer: Layer.Layer<
       const resumeSource = manualResume
         ? unsentManualContinuationSource(run, projection)
         : undefined;
+      const resumeItem = resumeSource?.userMessageId.startsWith("message:supervisor-wake:")
+        ? yield* projectionStore.getTurnItem({
+            threadId,
+            itemId: idAllocator.derive.userTurnItem({ messageId: resumeSource.userMessageId }),
+          })
+        : null;
       const unsentResumeMessage =
-        resumeSource !== undefined
+        resumeSource !== undefined && resumeItem?.status !== "cancelled"
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage = unsentResumeMessage ?? message;
@@ -1790,6 +1814,53 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      const checkWake = readSupervisorWakeGate(
+        sql,
+        threadId,
+        providerMessage.id,
+        resolvedRuntimePolicy,
+      );
+      const refuseWake = Effect.fnUntraced(function* (message: string, now: DateTime.Utc) {
+        const prompt =
+          resumeItem ??
+          projection.turnItems.find(
+            (item) => item.type === "user_message" && item.messageId === providerMessage.id,
+          );
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "supervisor-wake-refused",
+          additionalEvents:
+            prompt?.type === "user_message"
+              ? [
+                  {
+                    id: yield* idAllocator.allocate.event({ threadId }),
+                    type: "turn-item.updated",
+                    threadId,
+                    runId: prompt.runId ?? runId,
+                    occurredAt: now,
+                    payload: { ...prompt, status: "cancelled", updatedAt: now },
+                  },
+                ]
+              : [],
+          status: run.startedAt === null ? "cancelled" : "failed",
+          now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Supervisor wake could not start",
+            failure: makeProviderFailure({ class: "validation_error", message }),
+          },
+        });
+      });
+      const wake = yield* checkWake;
+      if (wake?.refusal !== undefined) {
+        yield* refuseWake(wake.refusal, yield* DateTime.now);
+        return;
+      }
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );
@@ -2203,22 +2274,70 @@ export const layer: Layer.Layer<
                 ? { ...item, text: promptMessage.text }
                 : item,
             );
-      const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
+      const restart = yield* restartSteerPrompt({
         attempt,
         attempts: projection.attempts,
         providerMessage: promptMessage,
         manualResume,
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
-      // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const requestText =
-        run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
-          ? promptText
-          : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
-      const userText =
-        Option.isSome(projectOrchestration) && !goalCommand && !isProviderCommand(providerMessage)
-          ? yield* projectOrchestration.value.preparePrompt(projection.thread, message, requestText)
-          : requestText;
+      const carriedWakes = restart.carriedSteers.filter((item) =>
+        item.messageId.startsWith("message:supervisor-wake:"),
+      );
+      const excluded = new Set<MessageId>();
+      const inTransactionBeforeCommit = Effect.gen(function* () {
+        const [live = null] = yield* sql<DispatchModes>`
+          SELECT runtime_mode AS runtimeMode, interaction_mode AS interactionMode
+          FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+        `;
+        if (wake !== undefined) {
+          const primary = yield* readSupervisorWakeGate(
+            sql,
+            threadId,
+            providerMessage.id,
+            resolvedRuntimePolicy,
+            live,
+          );
+          if (!primary || primary.refusal) return primary?.refusal ?? WAKE_WITHDRAWN;
+        }
+        let refusal: string | undefined;
+        for (const { messageId } of carriedWakes) {
+          if (excluded.has(messageId)) continue;
+          const row = yield* readSupervisorWakeGate(
+            sql,
+            threadId,
+            messageId,
+            resolvedRuntimePolicy,
+            live,
+          );
+          if (!row || row.refusal) {
+            excluded.add(messageId);
+            refusal = row?.refusal ?? WAKE_WITHDRAWN;
+          }
+        }
+        return refusal;
+      });
+      if (carriedWakes.length) {
+        const refusal = yield* inTransactionBeforeCommit;
+        if (refusal && !excluded.size) return yield* refuseWake(refusal, yield* DateTime.now);
+      }
+      const preparePrompt = Effect.gen(function* () {
+        const { promptText, promptAttachments, carriedSteerMessageIds } = restart.render(excluded);
+        const requestText =
+          run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
+            ? promptText
+            : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+        const userText =
+          Option.isSome(projectOrchestration) && !goalCommand && !isProviderCommand(providerMessage)
+            ? yield* projectOrchestration.value.preparePrompt(
+                projection.thread,
+                message,
+                requestText,
+              )
+            : requestText;
+        return { userText, promptAttachments, carriedSteerMessageIds };
+      });
+      let { userText, promptAttachments, carriedSteerMessageIds } = yield* preparePrompt;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);
@@ -3536,8 +3655,8 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: now,
         startedModes: {
-          runtimeMode: projection.thread.runtimeMode,
-          interactionMode: projection.thread.interactionMode,
+          runtimeMode: resolvedRuntimePolicy.runtimeMode,
+          interactionMode: resolvedRuntimePolicy.interactionMode,
         },
       };
       const runningRootNode: OrchestrationV2ExecutionNode = {
@@ -3687,15 +3806,41 @@ export const layer: Layer.Layer<
           }
         }
       }
-      const runningWrite = yield* eventSink.writeIfRunCurrent({
-        threadId: projection.thread.id,
-        runId: run.id,
-        activeAttemptId: attempt.id,
-        expectedStatus: "starting",
-        loadedFromBackgroundTasks: providerThread.pendingBackgroundTasks ?? [],
-        events,
-      });
+      // Session setup can outlive a lead rotation or withdrawal.
+      let runningWrite;
+      // Retry only when the transaction rejected at least one more carried wake.
+      // Its cancellation commits with the replacement, preserving the user's steer.
+      while (true) {
+        const excludedBeforeWrite = excluded.size;
+        const cancellations: OrchestrationV2DomainEvent[] = [];
+        for (const item of carriedWakes) {
+          if (!excluded.has(item.messageId)) continue;
+          cancellations.push({
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            occurredAt: now,
+            payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+          });
+        }
+        runningWrite = yield* eventSink.writeIfRunCurrent({
+          threadId,
+          runId,
+          activeAttemptId: attempt.id,
+          expectedStatus: "starting",
+          loadedFromBackgroundTasks: providerThread.pendingBackgroundTasks ?? [],
+          events: cancellations.length ? [...events, ...cancellations] : events,
+          ...(wake === undefined && excluded.size === carriedWakes.length
+            ? {}
+            : { inTransactionBeforeCommit }),
+        });
+        if (runningWrite.committed || excluded.size === excludedBeforeWrite) break;
+        ({ userText, promptAttachments, carriedSteerMessageIds } = yield* preparePrompt);
+      }
       if (!runningWrite.committed) {
+        if (runningWrite.refusal !== undefined)
+          yield* refuseWake(runningWrite.refusal, yield* DateTime.now);
         return;
       }
       // The write merged in what an older run stored since this run read the thread.
