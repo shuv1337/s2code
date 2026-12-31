@@ -24,7 +24,12 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
     FROM shuv_supervisor_deliveries
     WHERE claimed_target_thread_id = ${threadId} AND delivery_receipt_id = ${messageId}
   `;
-  if (row === undefined) return;
+  // A transferred or retried claim no longer owns its old receipt.
+  if (row === undefined) {
+    return messageId.startsWith("message:supervisor-wake:")
+      ? { refusal: WAKE_WITHDRAWN }
+      : undefined;
+  }
   if (row.state === "cancelling" || row.state === "cancelled" || row.state === "superseding") {
     return { refusal: WAKE_WITHDRAWN };
   }

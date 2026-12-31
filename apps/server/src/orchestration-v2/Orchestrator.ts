@@ -248,7 +248,7 @@ import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
-import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
+import { EventSinkV2, EventSinkWriteError, type ReactorEventStream } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -514,6 +514,7 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
 }
 
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+const isEventSinkWriteError = Schema.is(EventSinkWriteError);
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
 function runtimePolicyCeilingCause(error: unknown) {
@@ -528,7 +529,11 @@ const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotF
 /** Planning could not read its state, which says nothing about the command itself. */
 function isPlanningReadFailure(error: unknown) {
   let current = error;
-  while (isOrchestratorDispatchError(current)) current = current.cause;
+  while (isOrchestratorDispatchError(current) || isEventSinkWriteError(current)) {
+    current = current.cause;
+  }
+  if (SqlError.isSqlError(current) && current.reason.operation === "supervisor wake read")
+    return true;
   return isOrchestratorProjectionError(current)
     ? !isProjectionStoreThreadNotFoundError(current.cause)
     : isProjectionStoreReadError(current);

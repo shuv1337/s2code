@@ -453,7 +453,9 @@ describe("runMigrations", () => {
           source_thread_id, event_kind, payload_fingerprint, payload_json, state,
           claimed_target_environment_id, claimed_target_thread_id, delivery_receipt_id, created_at, updated_at
         ) VALUES ('wake', 'home', 'lead', 'home', 'child', 'completion', 'hash', '{}',
-          'dispatched', 'home', 'target', 'receipt', 't', 't')
+          'dispatched', 'home', 'target', 'receipt', 't', 't'),
+          ('early', 'home', 'lead', 'home', 'child', 'completion', 'hash', '{}',
+          'acknowledged', 'home', 'target', 'early', 't', 't')
       `;
         yield* runMigrations();
         assert.deepStrictEqual(yield* runMigrations(), []);
@@ -461,7 +463,7 @@ describe("runMigrations", () => {
         assert.deepStrictEqual(
           yield* sql`
         SELECT state, delivery_receipt_id, required_runtime_mode, required_interaction_mode,
-          cancellation_kind FROM shuv_supervisor_deliveries
+          cancellation_kind FROM shuv_supervisor_deliveries WHERE state = 'dispatched'
       `,
           [
             {
@@ -472,6 +474,13 @@ describe("runMigrations", () => {
               cancellation_kind: null,
             },
           ],
+        );
+        assert.deepStrictEqual(
+          yield* sql`
+          SELECT required_runtime_mode, required_interaction_mode FROM shuv_supervisor_deliveries
+          WHERE state = 'acknowledged'
+        `,
+          [{ required_runtime_mode: "auto", required_interaction_mode: "default" }],
         );
         yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'superseding', cancellation_kind = 'transfer'`;
         yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling', cancellation_kind = 'final',

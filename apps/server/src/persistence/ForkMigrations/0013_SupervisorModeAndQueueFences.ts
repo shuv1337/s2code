@@ -48,7 +48,7 @@ export default Effect.gen(function* () {
     SET required_runtime_mode = source.runtime_mode,
         required_interaction_mode = source.interaction_mode
     FROM orchestration_v2_projection_threads AS source
-    WHERE wake.state = 'dispatched' AND wake.source_thread_id = source.thread_id
+    WHERE wake.state IN ('dispatched', 'acknowledged') AND wake.source_thread_id = source.thread_id
       AND wake.source_environment_id = wake.claimed_target_environment_id
   `;
 

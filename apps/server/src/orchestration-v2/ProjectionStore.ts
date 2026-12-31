@@ -8782,8 +8782,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 item: Exclude<ProviderSwitchHistoryItem, OrchestrationV2TurnItem>,
               ) => void;
             },
-        visit: (item: OrchestrationV2TurnItem) => void,
+        consume: (item: OrchestrationV2TurnItem) => void,
       ) {
+        const visit = (item: OrchestrationV2TurnItem) => {
+          if (
+            item.type === "user_message" &&
+            item.status === "cancelled" &&
+            item.messageId.startsWith("message:supervisor-wake:")
+          )
+            return;
+          consume(item);
+        };
         const { mode } = options;
         if (mode !== "turn-start") {
           const threads =

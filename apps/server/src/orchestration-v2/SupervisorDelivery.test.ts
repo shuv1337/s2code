@@ -549,6 +549,18 @@ describe("SupervisorDelivery", () => {
       const queued = yield* queue("provider");
       yield* finish;
       yield* start(queued.id);
+      const sink = yield* EventSink.EventSinkV2;
+      const starting = (yield* projections.getRun(threadId, queued.id))!;
+      expect(
+        yield* sink.writeIfRunCurrent({
+          threadId,
+          runId: queued.id,
+          activeAttemptId: starting.activeAttemptId!,
+          expectedStatus: "starting",
+          events: [],
+          inTransactionBeforeCommit: Effect.succeed("withdrawn"),
+        }),
+      ).toMatchObject({ committed: false, refusal: "withdrawn" });
       yield* narrow;
       yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain(10);
       expect(yield* projections.getRun(threadId, queued.id)).toMatchObject({
@@ -557,6 +569,8 @@ describe("SupervisorDelivery", () => {
       });
       yield* delivery.drain();
       expect((yield* delivery.getDelivery(wake("provider").eventKey))?.state).toBe("cancelled");
+      const history = yield* projections.getProviderSwitchHistory(threadId, [queued.id]);
+      expect(history.some((item) => "type" in item && item.type === "user_message")).toBe(false);
     }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -597,6 +611,27 @@ describe("SupervisorDelivery", () => {
             (r) => r.userMessageId === retried?.deliveryReceiptId,
           ),
         ).toBe(true);
+        const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+        const retry = runs.find((r) => r.userMessageId === retried?.deliveryReceiptId)!;
+        // The original turn started, but the promoted wake's replacement attempt did not.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_projection_run_attempts
+          SET payload_json = json_set(payload_json, '$.reason', 'steering_restart', '$.startedAt', NULL)
+          WHERE attempt_id = ${retry.activeAttemptId}`;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("stopped-before-start"),
+              type: "run.updated",
+              threadId,
+              runId: retry.id,
+              occurredAt: now,
+              payload: { ...retry, status: "interrupted", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+        yield* delivery.drain();
+        expect((yield* get)?.state).toBe("cancelled");
       }).pipe(Effect.provide(makeTestLayer())),
   );
 

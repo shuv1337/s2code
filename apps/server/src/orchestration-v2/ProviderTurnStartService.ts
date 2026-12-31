@@ -1466,8 +1466,14 @@ export const layer: Layer.Layer<
       const resumeSource = manualResume
         ? unsentManualContinuationSource(run, projection)
         : undefined;
+      const resumeItem = resumeSource?.userMessageId.startsWith("message:supervisor-wake:")
+        ? yield* projectionStore.getTurnItem({
+            threadId,
+            itemId: idAllocator.derive.userTurnItem({ messageId: resumeSource.userMessageId }),
+          })
+        : null;
       const unsentResumeMessage =
-        resumeSource !== undefined
+        resumeSource !== undefined && resumeItem?.status !== "cancelled"
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage = unsentResumeMessage ?? message;
@@ -1797,16 +1803,34 @@ export const layer: Layer.Layer<
       const checkWake = readSupervisorWakeGate(
         sql,
         threadId,
-        run.userMessageId,
+        providerMessage.id,
         resolvedRuntimePolicy,
       );
-      const refuseWake = (message: string, now: DateTime.Utc) =>
-        writeBeforeStart({
+      const refuseWake = Effect.fnUntraced(function* (message: string, now: DateTime.Utc) {
+        const prompt =
+          resumeItem ??
+          projection.turnItems.find(
+            (item) => item.type === "user_message" && item.messageId === providerMessage.id,
+          );
+        yield* writeBeforeStart({
           run,
           rootNode,
           attempt,
           turnItems: projection.turnItems,
           signal: "supervisor-wake-refused",
+          additionalEvents:
+            prompt?.type === "user_message"
+              ? [
+                  {
+                    id: yield* idAllocator.allocate.event({ threadId }),
+                    type: "turn-item.updated",
+                    threadId,
+                    runId: prompt.runId ?? runId,
+                    occurredAt: now,
+                    payload: { ...prompt, status: "cancelled", updatedAt: now },
+                  },
+                ]
+              : [],
           status: "failed",
           now,
           providerInstanceId: run.providerInstanceId,
@@ -1817,6 +1841,7 @@ export const layer: Layer.Layer<
             failure: makeProviderFailure({ class: "validation_error", message }),
           },
         });
+      });
       const wake = yield* checkWake;
       if (wake?.refusal !== undefined) {
         yield* refuseWake(wake.refusal, yield* DateTime.now);
@@ -3720,13 +3745,9 @@ export const layer: Layer.Layer<
         }
       }
       // Session setup can outlive a lead rotation or withdrawal.
-      if (wake !== undefined) {
-        const current = yield* checkWake;
-        if (current === undefined || current.refusal !== undefined) {
-          yield* refuseWake(current?.refusal ?? WAKE_WITHDRAWN, yield* DateTime.now);
-          return;
-        }
-      }
+      const inTransactionBeforeCommit = checkWake.pipe(
+        Effect.map((current) => (current === undefined ? WAKE_WITHDRAWN : current.refusal)),
+      );
       const runningWrite = yield* eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,
         runId: run.id,
@@ -3734,8 +3755,11 @@ export const layer: Layer.Layer<
         expectedStatus: "starting",
         loadedFromBackgroundTasks: providerThread.pendingBackgroundTasks ?? [],
         events,
+        ...(wake === undefined ? {} : { inTransactionBeforeCommit }),
       });
       if (!runningWrite.committed) {
+        if (runningWrite.refusal !== undefined)
+          yield* refuseWake(runningWrite.refusal, yield* DateTime.now);
         return;
       }
       // The write merged in what an older run stored since this run read the thread.

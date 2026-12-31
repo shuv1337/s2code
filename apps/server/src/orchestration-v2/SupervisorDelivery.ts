@@ -483,6 +483,7 @@ const make = Effect.gen(function* () {
     const targetThreadId = ThreadId.make(row.claimed_target_thread_id);
     const receiptMessageId = MessageId.make(row.delivery_receipt_id);
     const finishFailedStart = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+      if (run.status === "interrupted") return yield* finishUnobserved(false);
       if (!isSuperseded) {
         const items = yield* projections
           .getThreadRecords(targetThreadId, ["turnItems"], {
@@ -572,6 +573,20 @@ const make = Effect.gen(function* () {
         (ownerRun.status === "failed" || ownerRun.status === "interrupted") &&
         ownerRun.startedAt !== null
       ) {
+        // Steering restarts retain the previous prompt's run-level start time.
+        if (ownerRun.userMessageId === receiptMessageId && ownerRun.activeAttemptId !== null) {
+          const records = yield* projections
+            .getThreadRecords(targetThreadId, ["attempts"], {
+              attemptIds: [ownerRun.activeAttemptId],
+            })
+            .pipe(Effect.result);
+          if (records._tag === "Failure") return "retained";
+          const attempt = records.success.attempts[0];
+          if (!attempt) return "retained";
+          if (attempt.reason === "steering_restart" && attempt.startedAt === null) {
+            return yield* finishFailedStart(ownerRun);
+          }
+        }
         const ackExit = yield* Effect.exit(markAcknowledged(row.event_key));
         return ackExit._tag === "Success" ? "acknowledged" : "retained";
       }
