@@ -5547,6 +5547,7 @@
   "cf063d4a1ffd5c6e": "Este comentário deixa a mensagem longa demais para enviar. Encurte-o para salvar e fechar.",
   "359a378d204fef31": "Dev",
   "72204cfcf2944f48": "Controle móvel dos seus ambientes de programação ativos",
+  "e9be4d6d4b10bd18": "s2code, Conversas",
   "fef8fba3d31d6e90": ["Tentar enviar ", ["name"], " novamente"],
   "c487d01b5d9e8bf4": ["Enviando ", ["name"], ", ", ["percent"], "%"],
   "b7fc3c8b11777d62": ["Abrir ", ["name"]],
@@ -8303,7 +8304,6 @@
     ["premier"],
     "."
   ],
-  "750d982d329ae495": "S2Code, Conversas",
   "76b3da1d336fce19": "Alertas diretos no iOS",
   "782d0d803babf4ba": ["Em ", ["host"], ", verifique Configurações > Compartilhamento e acesso ou execute `s2code connect status`."],
   "7a2d2dee656d60b8": "Desativação de alertas pendente",

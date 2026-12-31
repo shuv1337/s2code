@@ -358,7 +358,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 7H54B326YZ;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				APP_DISPLAY_NAME = "S2Code Nitro Dev";
+				APP_DISPLAY_NAME = "s2code Nitro Dev";
 				APP_URL_SCHEME = "s2code-nitro-dev";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.shuv.s2code.nitro.dev;
 				MARKETING_VERSION = 2.6.2;
@@ -394,7 +394,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 7H54B326YZ;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				APP_DISPLAY_NAME = "S2Code Nitro";
+				APP_DISPLAY_NAME = "s2code Nitro";
 				APP_URL_SCHEME = s2code-nitro;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.shuv.s2code.nitro;
 				MARKETING_VERSION = 2.6.2;
@@ -425,7 +425,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				APP_DISPLAY_NAME = "S2Code Nitro Dev Widgets";
+				APP_DISPLAY_NAME = "s2code Nitro Dev Widgets";
 				APP_URL_SCHEME = "s2code-nitro-dev";
 				CODE_SIGN_ENTITLEMENTS = ReactNitroWidgets/ReactNitroWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
@@ -453,7 +453,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				APP_DISPLAY_NAME = "S2Code Nitro Widgets";
+				APP_DISPLAY_NAME = "s2code Nitro Widgets";
 				APP_URL_SCHEME = s2code-nitro;
 				CODE_SIGN_ENTITLEMENTS = ReactNitroWidgets/ReactNitroWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
@@ -481,7 +481,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				APP_DISPLAY_NAME = "S2Code Nitro Dev";
+				APP_DISPLAY_NAME = "s2code Nitro Dev";
 				APP_URL_SCHEME = "s2code-nitro-dev";
 				CODE_SIGN_ENTITLEMENTS = ReactNitroShare/ReactNitroShare.entitlements;
 				CODE_SIGN_STYLE = Automatic;
@@ -509,7 +509,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				APP_DISPLAY_NAME = "S2Code Nitro";
+				APP_DISPLAY_NAME = "s2code Nitro";
 				APP_URL_SCHEME = s2code-nitro;
 				CODE_SIGN_ENTITLEMENTS = ReactNitroShare/ReactNitroShare.entitlements;
 				CODE_SIGN_STYLE = Automatic;

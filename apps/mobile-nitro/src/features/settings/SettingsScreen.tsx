@@ -751,7 +751,7 @@ export function SettingsScreen() {
   const page = (
     <View layout={{ flex: 1 }}>
       <NavigationBar
-        title={showsBrandHeader ? { text: "S2Code", brand: true } : { text: m(msg("Settings")) }}
+        title={showsBrandHeader ? { text: "s2code", brand: true } : { text: m(msg("Settings")) }}
         railCompose
         search={{ placeholder: m(msg("Search settings")), onChange: setQuery }}
         {...(environmentMenu.filters === null ? {} : { filters: environmentMenu.filters })}

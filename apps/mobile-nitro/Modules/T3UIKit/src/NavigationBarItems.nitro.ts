@@ -57,7 +57,7 @@ export declare class NavigationBarItems extends View {
   menuTitle: string | undefined;
   /** A leading-aligned title in place of the centred one, like apps/mobile's tab roots. */
   leadingTitle: string | undefined;
-  /** Draws `leadingTitle` as the S2Code wordmark: the first word bold, the rest secondary. */
+  /** Draws `leadingTitle` as the s2code wordmark: the first word bold, the rest secondary. */
   leadingTitleBrand: boolean;
   /** A second line under `leadingTitle`, e.g. a thread's project and machine. */
   leadingSubtitle: string | undefined;

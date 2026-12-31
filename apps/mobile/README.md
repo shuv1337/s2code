@@ -10,9 +10,9 @@
 
 This app has three variants:
 
-- `development`: Expo dev client, installable side-by-side as `S2Code Dev`
-- `preview`: persistent internal preview build, installable side-by-side as `S2Code Nightly`
-- `production`: store/release build as `S2Code`
+- `development`: Expo dev client, installable side-by-side as `s2code Dev`
+- `preview`: persistent internal preview build, installable side-by-side as `s2code Nightly`
+- `production`: store/release build as `s2code`
 
 Run commands from `apps/mobile`.
 

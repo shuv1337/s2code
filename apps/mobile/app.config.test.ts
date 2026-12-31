@@ -51,18 +51,27 @@ it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", 
 });
 
 it.each([
-  [undefined, "dev.shuv.shuv2code"],
-  ["development", "dev.shuv.shuv2code.dev"],
-  ["preview", "dev.shuv.shuv2code.nightly"],
-  ["production", "dev.shuv.shuv2code"],
-])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
-  const config = await loadConfig(value);
-  expect(config.ios?.bundleIdentifier).toBe(identifier);
-  expect(config.android?.package).toBe(identifier);
-  expect(config.ios?.infoPlist).not.toHaveProperty("S2CodeApsEnvironment");
-  expect(pluginOptions(config, "expo-notifications")).toBeUndefined();
-  expect(pluginOptions(config, "expo-widgets")).toMatchObject({ enablePushNotifications: false });
-});
+  [undefined, "dev.shuv.shuv2code", "S2Code", "s2code"],
+  ["development", "dev.shuv.shuv2code.dev", "S2Code Dev", "s2code Dev"],
+  ["preview", "dev.shuv.shuv2code.nightly", "S2Code Nightly", "s2code Nightly"],
+  ["production", "dev.shuv.shuv2code", "S2Code", "s2code"],
+])(
+  "keeps the iOS and Android identifiers for APP_VARIANT=%j",
+  async (value, identifier, appName, displayName) => {
+    const config = await loadConfig(value);
+    expect(config.name).toBe(appName);
+    expect(config.extra?.displayName).toBe(displayName);
+    expect(config.ios?.infoPlist?.CFBundleDisplayName).toBe(displayName);
+    expect(pluginOptions(config, "./plugins/withT3Watch.cjs")).toMatchObject({
+      displayName,
+    });
+    expect(config.ios?.bundleIdentifier).toBe(identifier);
+    expect(config.android?.package).toBe(identifier);
+    expect(config.ios?.infoPlist).not.toHaveProperty("S2CodeApsEnvironment");
+    expect(pluginOptions(config, "expo-notifications")).toBeUndefined();
+    expect(pluginOptions(config, "expo-widgets")).toMatchObject({ enablePushNotifications: false });
+  },
+);
 
 it("generates a Watch target without the phone's App Group entitlement", async () => {
   using ios = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "t3-watch-"));

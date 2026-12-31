@@ -12,6 +12,7 @@ import { NativeClientError, nativeBuildMode, resolveArtifact } from "./mobile-na
 import { installedBinary } from "./mobile-native-client.ts";
 import {
   MOBILE_DEV_IOS_TARGET,
+  MOBILE_VARIANTS,
   mobileDevClientAppId,
   mobileDevClientUrl,
   resolveMobileIosBundleIdentifier,
@@ -149,6 +150,10 @@ it("opens the fork's development client and matches its iOS simulator bundle", (
   assert.strictEqual(url.hostname, "expo-development-client");
   assert.strictEqual(url.searchParams.get("url"), metro);
   assert.strictEqual(MOBILE_DEV_IOS_TARGET, "S2CodeDev");
+  assert.deepStrictEqual(
+    Object.values(MOBILE_VARIANTS).map(({ displayName }) => displayName),
+    ["s2code Dev", "s2code Nightly", "s2code"],
+  );
   assert.strictEqual(mobileDevClientAppId("ios", {}), "dev.shuv.shuv2code.dev");
 
   const env = {

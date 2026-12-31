@@ -311,20 +311,11 @@ private constructor(
       tag = CUSTOM_TITLE_TAG
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      contentDescription = "S2Code"
+      contentDescription = "s2code"
     }
-    val wordmarkId = context.resources.getIdentifier("ic_t3_wordmark", "drawable", context.packageName)
-    if (wordmarkId != 0) {
-      val mark = ImageView(context).apply {
-        setImageResource(wordmarkId)
-        setColorFilter(palette.headerFg)
-        scaleType = ImageView.ScaleType.FIT_CENTER
-      }
-      row.addView(mark, LinearLayout.LayoutParams(dp(context, 25f), dp(context, 15f)))
-    }
-    val codeLabel = TextView(context).apply {
-      text = "Code"
-      setTextColor(palette.headerMuted)
+    val brandLabel = TextView(context).apply {
+      text = "s2code"
+      setTextColor(palette.headerFg)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
       letterSpacing = -0.024f
@@ -332,11 +323,11 @@ private constructor(
       maxLines = 1
     }
     row.addView(
-      codeLabel,
+      brandLabel,
       LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT,
         ViewGroup.LayoutParams.WRAP_CONTENT,
-      ).apply { marginStart = dp(context, 5.25f) },
+      ),
     )
     val badge = TextView(context).apply {
       text = "BETA"

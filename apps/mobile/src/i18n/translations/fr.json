@@ -5609,6 +5609,7 @@
   "cf063d4a1ffd5c6e": "Avec ce commentaire, le message est trop long pour être envoyé. Raccourcissez-le pour enregistrer et fermer.",
   "359a378d204fef31": "Dev",
   "72204cfcf2944f48": "Surface de contrôle mobile pour vos environnements de développement actifs",
+  "e9be4d6d4b10bd18": "s2code, Conversations",
   "fef8fba3d31d6e90": ["Relancer l’envoi de ", ["name"]],
   "c487d01b5d9e8bf4": ["Envoi de ", ["name"], ", ", ["percent"], " %"],
   "b7fc3c8b11777d62": ["Ouvrir ", ["name"]],
@@ -8359,7 +8360,6 @@
     ["premier"],
     "."
   ],
-  "750d982d329ae495": "S2Code, Conversations",
   "76b3da1d336fce19": "Alertes iOS directes",
   "782d0d803babf4ba": ["Sur ", ["host"], ", vérifiez Paramètres > Partage et accès ou exécutez `s2code connect status`."],
   "7a2d2dee656d60b8": "Désactivation des alertes en attente",

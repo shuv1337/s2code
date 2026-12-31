@@ -5725,6 +5725,7 @@
   "cf063d4a1ffd5c6e": "Durch diesen Kommentar wird die Nachricht zu lang zum Senden. Kürze ihn, um zu speichern und zu schließen.",
   "359a378d204fef31": "Dev",
   "72204cfcf2944f48": "Mobile Steuerung für deine laufenden Coding-Umgebungen",
+  "e9be4d6d4b10bd18": "s2code – Threads",
   "fef8fba3d31d6e90": ["Hochladen von ", ["name"], " wiederholen"],
   "c487d01b5d9e8bf4": [["name"], " wird hochgeladen, ", ["percent"], " %"],
   "b7fc3c8b11777d62": [["name"], " öffnen"],
@@ -8499,7 +8500,6 @@
     ["premier"],
     "."
   ],
-  "750d982d329ae495": "S2Code – Threads",
   "76b3da1d336fce19": "Direkte iOS-Benachrichtigungen",
   "782d0d803babf4ba": ["Prüfe auf ", ["host"], " Einstellungen > Freigabe & Zugriff oder führe `s2code connect status` aus."],
   "7a2d2dee656d60b8": "Deaktivierung der Benachrichtigungen ausstehend",

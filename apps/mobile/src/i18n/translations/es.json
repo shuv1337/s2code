@@ -5583,6 +5583,7 @@
   "cf063d4a1ffd5c6e": "Este comentario hace que el mensaje sea demasiado largo para enviarlo. Acórtalo para guardar y cerrar.",
   "359a378d204fef31": "Dev",
   "72204cfcf2944f48": "Superficie de control móvil para tus entornos de código en vivo",
+  "e9be4d6d4b10bd18": "s2code, Hilos",
   "fef8fba3d31d6e90": ["Reintentar la subida de ", ["name"]],
   "c487d01b5d9e8bf4": ["Subiendo ", ["name"], ", ", ["percent"], "%"],
   "b7fc3c8b11777d62": ["Abrir ", ["name"]],
@@ -8339,7 +8340,6 @@
     ["premier"],
     "."
   ],
-  "750d982d329ae495": "S2Code, Hilos",
   "76b3da1d336fce19": "Alertas directas de iOS",
   "782d0d803babf4ba": ["En ", ["host"], ", revisa Ajustes > Compartir y acceso o ejecuta `s2code connect status`."],
   "7a2d2dee656d60b8": "Desactivación de alertas pendiente",

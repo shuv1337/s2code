@@ -198,7 +198,7 @@ export function NavigationBar(props: {
     readonly onSelect: (id: string) => void;
   };
   /**
-   * A leading-aligned title, like apps/mobile's tab roots; `brand` draws the wordmark, and a
+   * A leading-aligned title, like apps/mobile's tab roots; `brand` draws the s2code wordmark, and a
    * `menu` makes it a dropdown (one exclusive group).
    */
   readonly title?: {

@@ -5,7 +5,7 @@ export const MOBILE_SLUG = "shuv2code";
 export const MOBILE_VARIANTS = {
   development: {
     appName: "S2Code Dev",
-    displayName: "S2Code Dev",
+    displayName: "s2code Dev",
     scheme: "s2code-dev",
     legacyScheme: "shuv2code-dev",
     iosBundleIdentifier: "dev.shuv.shuv2code.dev",
@@ -13,7 +13,7 @@ export const MOBILE_VARIANTS = {
   },
   preview: {
     appName: "S2Code Nightly",
-    displayName: "S2Code Nightly",
+    displayName: "s2code Nightly",
     scheme: "s2code-nightly",
     legacyScheme: "shuv2code-nightly",
     iosBundleIdentifier: "dev.shuv.shuv2code.nightly",
@@ -21,7 +21,7 @@ export const MOBILE_VARIANTS = {
   },
   production: {
     appName: "S2Code",
-    displayName: "S2Code",
+    displayName: "s2code",
     scheme: "s2code",
     legacyScheme: "shuv2code",
     iosBundleIdentifier: "dev.shuv.shuv2code",
@@ -30,6 +30,7 @@ export const MOBILE_VARIANTS = {
 } as const;
 
 // Expo prebuild names the workspace, scheme and product after the app without spaces.
+// Keep appName capitalized so existing native target names stay stable; displayName drives labels.
 export const MOBILE_DEV_IOS_TARGET = MOBILE_VARIANTS.development.appName.replaceAll(" ", "");
 
 type Environment = Readonly<Record<string, string | undefined>>;

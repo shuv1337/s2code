@@ -5359,6 +5359,7 @@
   "cf063d4a1ffd5c6e": "Kommentaren gör meddelandet för långt för att skickas. Korta ned den för att spara och stänga.",
   "359a378d204fef31": "Dev",
   "72204cfcf2944f48": "Mobil kontrollyta för dina aktiva kodmiljöer",
+  "e9be4d6d4b10bd18": "s2code, trådar",
   "fef8fba3d31d6e90": ["Försök ladda upp ", ["name"], " igen"],
   "c487d01b5d9e8bf4": ["Laddar upp ", ["name"], ", ", ["percent"], " %"],
   "b7fc3c8b11777d62": ["Öppna ", ["name"]],
@@ -8099,7 +8100,6 @@
     ["premier"],
     "."
   ],
-  "750d982d329ae495": "S2Code, trådar",
   "76b3da1d336fce19": "Direkta iOS-notiser",
   "782d0d803babf4ba": ["Öppna Inställningar > Delning och åtkomst på ", ["host"], " eller kör `s2code connect status`."],
   "7a2d2dee656d60b8": "Väntar på att stänga av notiser",

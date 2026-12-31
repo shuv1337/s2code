@@ -6,7 +6,7 @@ APP_DIR="$(cd -P "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd -P "${APP_DIR}/../.." && pwd)"
 
 MANIFEST="${APP_DIR}/ios/ota-manifest.json"
-DISPLAY_NAME="S2Code Nitro"
+DISPLAY_NAME="s2code Nitro"
 PROFILES=""
 DEVICES=""
 PREVIOUS_BUILD=""
@@ -33,7 +33,7 @@ Options:
   --dry-run                 Validate and dry-run publish without uploading
   --no-build-lock           Skip requiring ~/.local/bin/shuvbot-build-lock when archiving
   --manifest <path>         OTA manifest path (default: apps/mobile-nitro/ios/ota-manifest.json)
-  --display-name <name>     OTA display name (default: "S2Code Nitro")
+  --display-name <name>     OTA display name (default: "s2code Nitro")
   --r2-env <path>           Path to R2 credentials env file
   --executor-bin <bin>      Override executor binary passed to ios-ota-release publish
   -h, --help                Show this help
