@@ -1,3 +1,4 @@
+import { ServerActivation } from "../serverActivation.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, expect, it } from "@effect/vitest";
 import {
@@ -8,11 +9,15 @@ import {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   type LeadBindCommand,
   LeadId,
   type LeadRef,
   type LeadRole,
+  type LeadTargetInspectResult,
   type SupervisedSubject,
   type SupervisionReparentCommand,
   leadRefKey,
@@ -24,15 +29,21 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
@@ -1222,6 +1233,1251 @@ describe("LeadSupervision", () => {
         );
         expect(detachReplayDenied.reason).toBe("capability_denied");
       }).pipe(Effect.provide(makeTestLayer()));
+    },
+  );
+
+  it.effect(
+    "validates remote targets authoritatively via t3_lead_target_inspect and enforces target modes and link access separately",
+    () => {
+      interface MockRemoteThread {
+        readonly linkAccess: AuthMcpClientAccess;
+        readonly exists: boolean;
+        readonly active: boolean;
+        readonly projectId: ProjectId | null;
+        readonly runtimeMode: RuntimeMode | null;
+        readonly interactionMode: ProviderInteractionMode | null;
+      }
+      const linksState = new Map<EnvironmentId, PeerLink>();
+      const remoteThreads = new Map<string, MockRemoteThread>();
+      let unreachableEnv: EnvironmentId | null = null;
+
+      const makePeerLink = (
+        envId: EnvironmentId,
+        access: AuthMcpClientAccess,
+        expiresAt: DateTime.Utc,
+      ): PeerLink => ({
+        environmentId: envId,
+        label: `Peer ${envId}`,
+        urls: ["https://peer.example"],
+        access,
+        linkedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+        expiresAt,
+        lastReachedAt: null,
+        lastError: null,
+      });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      );
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-remote-inspect" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) => Effect.succeed(Option.fromNullishOr(linksState.get(envId))),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            if (input.environmentId === unreachableEnv) {
+              return Effect.fail(
+                PeerMcpClient.PeerTransportFailure.from({
+                  kind: "unreachable",
+                  label: "Remote",
+                  urls: ["https://peer.example"],
+                }),
+              );
+            }
+            expect(input.tool).toBe("t3_lead_target_inspect");
+            const threadId = input.arguments.threadId as ThreadId;
+            const found = remoteThreads.get(`${input.environmentId}:${threadId}`);
+            const result: LeadTargetInspectResult = found ?? {
+              linkAccess: "full-access",
+              exists: false,
+              active: false,
+              projectId: null,
+              runtimeMode: null,
+              interactionMode: null,
+            };
+            return Effect.succeed(result as never);
+          },
+        }),
+      );
+      const layerBase = Layer.mergeAll(
+        layerDatabase,
+        layerIdentity,
+        layerProjection,
+        layerHarness,
+        layerPeerLinks,
+        layerPeerMcp,
+      );
+      const layer = LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
+
+      return Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+        const future = DateTime.add(yield* DateTime.now, { hours: 24 });
+        const remoteEnvB = EnvironmentId.make("env:remote-auto-link");
+
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", future));
+        linksState.set(remoteEnvB, makePeerLink(remoteEnvB, "auto", future));
+
+        const narrowRemoteLeadThread = ThreadId.make("thread:remote-narrow-lead");
+        remoteThreads.set(`${REMOTE_ENV}:${narrowRemoteLeadThread}`, {
+          linkAccess: "full-access",
+          exists: true,
+          active: true,
+          projectId: PROJECT_A,
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        });
+
+        const fullRemoteLeadThread = ThreadId.make("thread:remote-full-lead");
+        remoteThreads.set(`${remoteEnvB}:${fullRemoteLeadThread}`, {
+          linkAccess: "full-access",
+          exists: true,
+          active: true,
+          projectId: PROJECT_A,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        const autoRemoteLeadThread = ThreadId.make("thread:remote-auto-lead");
+        remoteThreads.set(`${remoteEnvB}:${autoRemoteLeadThread}`, {
+          linkAccess: "full-access",
+          exists: true,
+          active: true,
+          projectId: PROJECT_A,
+          runtimeMode: "auto",
+          interactionMode: "default",
+        });
+
+        const inactiveRemoteThread = ThreadId.make("thread:remote-archived");
+        remoteThreads.set(`${REMOTE_ENV}:${inactiveRemoteThread}`, {
+          linkAccess: "full-access",
+          exists: true,
+          active: false,
+          projectId: PROJECT_A,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        const fullWorker = ThreadId.make("thread:local-full-worker");
+        const autoWorker = ThreadId.make("thread:local-auto-worker");
+        const narrowWorker = ThreadId.make("thread:local-narrow-worker");
+        yield* createThread(fullWorker, { runtimeMode: "full-access", interactionMode: "default" });
+        yield* createThread(autoWorker, { runtimeMode: "auto", interactionMode: "default" });
+        yield* createThread(narrowWorker, {
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        });
+
+        const narrowLead = leadRef("lead:remote-narrow");
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:bind-remote-narrow"),
+          lead: narrowLead,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: {
+            environmentId: REMOTE_ENV,
+            projectId: PROJECT_A,
+            threadId: narrowRemoteLeadThread,
+          },
+        });
+
+        const fullChildDenied = yield* Effect.flip(
+          supervision.dispatch(
+            reparentCmd("cmd:adopt-full-denied", workerSubject(fullWorker), null, 0, narrowLead),
+          ),
+        );
+        expect(fullChildDenied.reason).toBe("capability_denied");
+
+        yield* supervision.dispatch(
+          reparentCmd("cmd:adopt-narrow-ok", workerSubject(narrowWorker), null, 0, narrowLead),
+        );
+
+        const overLinkDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:bind-remote-exceeds-link"),
+            lead: leadRef("lead:remote-exceeds-link"),
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: remoteEnvB,
+              projectId: PROJECT_A,
+              threadId: fullRemoteLeadThread,
+            },
+          }),
+        );
+        expect(overLinkDenied.reason).toBe("capability_denied");
+
+        const cappedLead = leadRef("lead:remote-auto-capped");
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:bind-remote-capped"),
+          lead: cappedLead,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: {
+            environmentId: remoteEnvB,
+            projectId: PROJECT_A,
+            threadId: autoRemoteLeadThread,
+          },
+        });
+        const cappedDenied = yield* Effect.flip(
+          supervision.dispatch(
+            reparentCmd(
+              "cmd:adopt-full-over-auto-link",
+              workerSubject(fullWorker),
+              null,
+              0,
+              cappedLead,
+            ),
+          ),
+        );
+        expect(cappedDenied.reason).toBe("capability_denied");
+        yield* supervision.dispatch(
+          reparentCmd("cmd:adopt-auto-ok", workerSubject(autoWorker), null, 0, cappedLead),
+        );
+
+        const projectMismatch = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:bind-proj-mismatch"),
+            lead: leadRef("lead:bad-proj"),
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_B,
+              threadId: narrowRemoteLeadThread,
+            },
+          }),
+        );
+        expect(projectMismatch.reason).toBe("target_unavailable");
+
+        const inactiveDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:bind-inactive"),
+            lead: leadRef("lead:inactive"),
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: inactiveRemoteThread,
+            },
+          }),
+        );
+        expect(inactiveDenied.reason).toBe("target_unavailable");
+
+        unreachableEnv = REMOTE_ENV;
+        const unreachableDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:bind-unreachable"),
+            lead: leadRef("lead:unreachable"),
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: narrowRemoteLeadThread,
+            },
+          }),
+        );
+        expect(unreachableDenied.reason).toBe("target_unavailable");
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "allows an authorized controller with caller mode ceilings to retire, rotate away from, or detach a remote lead after link removal, expiry, disable, or read-only downgrade",
+    () => {
+      const linksState = new Map<EnvironmentId, PeerLink>();
+      let linksDisabled: string | undefined = undefined;
+      const remoteThreads = new Map<
+        string,
+        {
+          readonly projectId: ProjectId;
+          readonly runtimeMode: RuntimeMode;
+          readonly interactionMode: ProviderInteractionMode;
+        }
+      >();
+
+      const makePeerLink = (
+        envId: EnvironmentId,
+        access: AuthMcpClientAccess,
+        expiresAt: DateTime.Utc,
+      ): PeerLink => ({
+        environmentId: envId,
+        label: `Peer ${envId}`,
+        urls: ["https://peer.example"],
+        access,
+        linkedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+        expiresAt,
+        lastReachedAt: null,
+        lastError: null,
+      });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      );
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-controller-cleanup" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        get disabled() {
+          return linksDisabled;
+        },
+        get: (envId: EnvironmentId) => Effect.succeed(Option.fromNullishOr(linksState.get(envId))),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            const threadId = input.arguments.threadId as ThreadId;
+            const found = remoteThreads.get(`${input.environmentId}:${threadId}`);
+            if (found === undefined) {
+              return Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Peer unreachable",
+                }),
+              );
+            }
+            const result: LeadTargetInspectResult = {
+              linkAccess: "full-access",
+              exists: true,
+              active: true,
+              projectId: found.projectId,
+              runtimeMode: found.runtimeMode,
+              interactionMode: found.interactionMode,
+            };
+            return Effect.succeed(result as never);
+          },
+        }),
+      );
+      const layerBase = Layer.mergeAll(
+        layerDatabase,
+        layerIdentity,
+        layerProjection,
+        layerHarness,
+        layerPeerLinks,
+        layerPeerMcp,
+      );
+      const layer = LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
+
+      return Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+        const now = yield* DateTime.now;
+        const future = DateTime.add(now, { hours: 24 });
+        const past = DateTime.subtract(now, { hours: 1 });
+
+        const controllerOpts = {
+          callerMaxRuntimeMode: "auto" as const,
+          callerMaxInteractionMode: "default" as const,
+          callerNamespace: "client:external-controller",
+        };
+        const fullControllerOpts = {
+          callerMaxRuntimeMode: "full-access" as const,
+          callerMaxInteractionMode: "default" as const,
+          callerNamespace: "client:full-controller",
+        };
+
+        const localReplacement = ThreadId.make("thread:local-replacement");
+        const localWorker1 = ThreadId.make("thread:cleanup-worker-1");
+        const localWorker2 = ThreadId.make("thread:cleanup-worker-2");
+        yield* createThread(localReplacement, { runtimeMode: "auto", interactionMode: "default" });
+        yield* createThread(localWorker1, { runtimeMode: "auto", interactionMode: "default" });
+        yield* createThread(localWorker2, { runtimeMode: "auto", interactionMode: "default" });
+
+        const remoteT1 = ThreadId.make("thread:remote-cleanup-1");
+        const remoteT2 = ThreadId.make("thread:remote-cleanup-2");
+        const remoteT3 = ThreadId.make("thread:remote-cleanup-3");
+        const remoteT4 = ThreadId.make("thread:remote-cleanup-4");
+        for (const tid of [remoteT1, remoteT2, remoteT3, remoteT4]) {
+          remoteThreads.set(`${REMOTE_ENV}:${tid}`, {
+            projectId: PROJECT_A,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          });
+        }
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", future));
+
+        const leadRemoved = leadRef("lead:link-removed");
+        const leadExpired = leadRef("lead:link-expired");
+        const leadReadOnly = leadRef("lead:link-readonly");
+        const leadDisabled = leadRef("lead:link-disabled");
+        for (const [idx, [lead, tid]] of (
+          [
+            [leadRemoved, remoteT1],
+            [leadExpired, remoteT2],
+            [leadReadOnly, remoteT3],
+            [leadDisabled, remoteT4],
+          ] as const
+        ).entries()) {
+          yield* supervision.dispatch(
+            {
+              type: "lead.bind",
+              commandId: CommandId.make(`cmd:cleanup-init-${idx}`),
+              lead,
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: tid },
+            },
+            fullControllerOpts,
+          );
+        }
+        yield* supervision.dispatch(
+          reparentCmd("cmd:cleanup-adopt-1", workerSubject(localWorker1), null, 0, leadRemoved),
+          fullControllerOpts,
+        );
+        yield* supervision.dispatch(
+          reparentCmd("cmd:cleanup-adopt-2", workerSubject(localWorker2), null, 0, leadReadOnly),
+          fullControllerOpts,
+        );
+
+        const liveDenied = yield* Effect.flip(
+          supervision.dispatch(
+            {
+              type: "lead.retire",
+              commandId: CommandId.make("cmd:live-retire-denied"),
+              lead: leadRemoved,
+              expectedGeneration: PositiveInt.make(1),
+            },
+            controllerOpts,
+          ),
+        );
+        expect(liveDenied.reason).toBe("capability_denied");
+
+        linksState.delete(REMOTE_ENV);
+        yield* supervision.dispatch(
+          reparentCmd("cmd:detach-after-unlink", workerSubject(localWorker1), leadRemoved, 1, null),
+          controllerOpts,
+        );
+        yield* supervision.dispatch(
+          {
+            type: "lead.retire",
+            commandId: CommandId.make("cmd:retire-after-unlink"),
+            lead: leadRemoved,
+            expectedGeneration: PositiveInt.make(1),
+          },
+          controllerOpts,
+        );
+        expect(yield* supervision.getActiveBinding(leadRemoved)).toBeNull();
+
+        const newBindUnlinked = yield* Effect.flip(
+          supervision.dispatch(
+            {
+              type: "lead.bind",
+              commandId: CommandId.make("cmd:new-bind-unlinked"),
+              lead: leadRef("lead:fresh-unlinked"),
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: remoteT1 },
+            },
+            fullControllerOpts,
+          ),
+        );
+        expect(newBindUnlinked.reason).toBe("target_unavailable");
+
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", past));
+        const rotated = yield* supervision.dispatch(
+          {
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:rotate-from-expired"),
+            lead: leadExpired,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: REMOTE_ENV, threadId: remoteT2 },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: localReplacement },
+          },
+          controllerOpts,
+        );
+        expect(rotated.binding?.generation).toBe(2);
+        expect(rotated.binding?.target.threadId).toBe(localReplacement);
+
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "read-only", future));
+        yield* supervision.dispatch(
+          reparentCmd(
+            "cmd:detach-after-readonly",
+            workerSubject(localWorker2),
+            leadReadOnly,
+            1,
+            null,
+          ),
+          controllerOpts,
+        );
+        yield* supervision.dispatch(
+          {
+            type: "lead.retire",
+            commandId: CommandId.make("cmd:retire-after-readonly"),
+            lead: leadReadOnly,
+            expectedGeneration: PositiveInt.make(1),
+          },
+          controllerOpts,
+        );
+        const newBindReadOnly = yield* Effect.flip(
+          supervision.dispatch(
+            {
+              type: "lead.bind",
+              commandId: CommandId.make("cmd:new-bind-readonly"),
+              lead: leadRef("lead:fresh-readonly"),
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: remoteT3 },
+            },
+            fullControllerOpts,
+          ),
+        );
+        expect(newBindReadOnly.reason).toBe("capability_denied");
+
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", future));
+        linksDisabled = "Managed policy turned linked environments off.";
+        yield* supervision.dispatch(
+          {
+            type: "lead.retire",
+            commandId: CommandId.make("cmd:retire-after-disabled"),
+            lead: leadDisabled,
+            expectedGeneration: PositiveInt.make(1),
+          },
+          controllerOpts,
+        );
+        expect(yield* supervision.getActiveBinding(leadDisabled)).toBeNull();
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "persists pending revalidation when remote inspection is unavailable, rejects remote child lead adoption, and inspects remote peers outside the global lock with bounded timeout",
+    () => {
+      const linksState = new Map<EnvironmentId, PeerLink>();
+      let remoteReachable = true;
+      let remoteRuntimeMode: RuntimeMode = "auto";
+      let stallRemoteInspect: Deferred.Deferred<void> | null = null;
+      let inspectStarted: Deferred.Deferred<void> | null = null;
+
+      const makePeerLink = (
+        envId: EnvironmentId,
+        access: AuthMcpClientAccess,
+        expiresAt: DateTime.Utc,
+      ): PeerLink => ({
+        environmentId: envId,
+        label: `Peer ${envId}`,
+        urls: ["https://peer.example"],
+        access,
+        linkedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+        expiresAt,
+        lastReachedAt: null,
+        lastError: null,
+      });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      );
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-r1-fixes" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) => Effect.succeed(Option.fromNullishOr(linksState.get(envId))),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: () =>
+            Effect.gen(function* () {
+              if (inspectStarted !== null) {
+                yield* Deferred.succeed(inspectStarted, undefined);
+              }
+              if (stallRemoteInspect !== null) {
+                yield* Deferred.await(stallRemoteInspect);
+              }
+              if (!remoteReachable) {
+                return yield* PeerMcpClient.PeerTransportFailure.from({
+                  kind: "unreachable",
+                  label: "Remote",
+                  urls: ["https://peer.example"],
+                });
+              }
+              const result: LeadTargetInspectResult = {
+                linkAccess: "full-access",
+                exists: true,
+                active: true,
+                projectId: PROJECT_A,
+                runtimeMode: remoteRuntimeMode,
+                interactionMode: "default",
+              };
+              return result as never;
+            }),
+        }),
+      );
+      const layerBase = Layer.mergeAll(
+        layerDatabase,
+        layerIdentity,
+        layerProjection,
+        layerHarness,
+        layerPeerLinks,
+        layerPeerMcp,
+      );
+      const layer = LeadSupervision.layer.pipe(
+        Layer.provideMerge(layerBase),
+        Layer.provide(
+          Layer.succeed(LeadSupervision.LeadSupervisionRemoteInspectTimeout, Duration.millis(50)),
+        ),
+      );
+
+      return Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const future = DateTime.add(yield* DateTime.now, { hours: 24 });
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", future));
+
+        const localPmThread = ThreadId.make("thread:r1-local-pm");
+        const localChildLeadThread = ThreadId.make("thread:r1-local-child-lead");
+        const localOtherThread = ThreadId.make("thread:r1-local-other");
+        const localWorker = ThreadId.make("thread:r1-local-worker");
+        yield* createThread(localPmThread, { runtimeMode: "full-access" });
+        yield* createThread(localChildLeadThread, { runtimeMode: "auto" });
+        yield* createThread(localOtherThread, { runtimeMode: "auto" });
+        yield* createThread(localWorker, { runtimeMode: "auto" });
+
+        const pm = leadRef("lead:r1-pm");
+        const remoteChildLead = leadRef("lead:r1-remote-child");
+        const localChildLead = leadRef("lead:r1-local-child");
+        yield* supervision.dispatch(bindCmd("cmd:r1-bind-pm", pm, "pm", localPmThread));
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:r1-bind-remote-child"),
+          lead: remoteChildLead,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: {
+            environmentId: REMOTE_ENV,
+            projectId: PROJECT_A,
+            threadId: ThreadId.make("thread:remote-child-1"),
+          },
+        });
+        const adoptRemoteChildErr = yield* Effect.flip(
+          supervision.dispatch(
+            reparentCmd(
+              "cmd:r1-adopt-remote-child-denied",
+              { kind: "lead", lead: remoteChildLead },
+              null,
+              0,
+              pm,
+            ),
+          ),
+        );
+        expect(adoptRemoteChildErr.reason).toBe("target_unavailable");
+
+        yield* supervision.dispatch(
+          bindCmd("cmd:r1-bind-local-child", localChildLead, "lead", localChildLeadThread),
+        );
+        yield* supervision.dispatch(
+          reparentCmd(
+            "cmd:r1-adopt-local-child",
+            { kind: "lead", lead: localChildLead },
+            null,
+            0,
+            pm,
+          ),
+        );
+        const rotateChildToRemoteErr = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-rotate-child-remote-denied"),
+            lead: localChildLead,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: HOME_ENV, threadId: localChildLeadThread },
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: ThreadId.make("thread:remote-child-2"),
+            },
+          }),
+        );
+        expect(rotateChildToRemoteErr.reason).toBe("target_unavailable");
+
+        yield* supervision.dispatch(
+          reparentCmd(
+            "cmd:r1-adopt-worker-under-remote",
+            workerSubject(localWorker),
+            null,
+            0,
+            remoteChildLead,
+          ),
+        );
+        remoteReachable = false;
+        yield* engine.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("cmd:r1-promote-worker"),
+          threadId: localWorker,
+          runtimeMode: "full-access",
+        });
+        yield* supervision.revalidateThreadModes(localWorker);
+        const pendingEdge = yield* supervision.getEdgeForSubject(workerSubject(localWorker));
+        expect(pendingEdge?.parent).toEqual(remoteChildLead);
+        expect(pendingEdge?.revalidationPending).toBe(true);
+
+        remoteReachable = true;
+        remoteRuntimeMode = "auto";
+        const detached = yield* supervision.revalidateThreadModes(localWorker);
+        expect(detached).toHaveLength(1);
+        const afterDetach = yield* supervision.getEdgeForSubject(workerSubject(localWorker));
+        expect(afterDetach?.parent).toBeNull();
+        expect(afterDetach?.revalidationPending).toBeUndefined();
+
+        stallRemoteInspect = yield* Deferred.make<void>();
+        inspectStarted = yield* Deferred.make<void>();
+        const remoteBindFiber = yield* Effect.forkChild(
+          Effect.flip(
+            supervision.dispatch({
+              type: "lead.bind",
+              commandId: CommandId.make("cmd:r1-stalled-remote-bind"),
+              lead: leadRef("lead:r1-stalled"),
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: {
+                environmentId: REMOTE_ENV,
+                projectId: PROJECT_A,
+                threadId: ThreadId.make("thread:remote-stalled"),
+              },
+            }),
+          ),
+        );
+        yield* Deferred.await(inspectStarted);
+
+        const concurrentLocal = yield* supervision.dispatch(
+          bindCmd(
+            "cmd:r1-concurrent-local",
+            leadRef("lead:r1-concurrent"),
+            "lead",
+            localOtherThread,
+          ),
+        );
+        expect(concurrentLocal.binding?.target.threadId).toBe(localOtherThread);
+
+        yield* TestClock.adjust(Duration.millis(100));
+        const timedOutErr = yield* Fiber.join(remoteBindFiber);
+        expect(timedOutErr.reason).toBe("target_unavailable");
+        expect(timedOutErr.detail).toContain("timed out");
+        stallRemoteInspect = null;
+        inspectStarted = null;
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "validates remote target projectId consistently on active parent inspection while preserving cleanup for moved remote bindings",
+    () => {
+      let remoteProjectId: ProjectId = PROJECT_A;
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-remote-project-move" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) =>
+          Effect.succeed(
+            envId === REMOTE_ENV
+              ? Option.some({
+                  environmentId: REMOTE_ENV,
+                  label: "Remote Moved",
+                  urls: ["https://remote-moved.example"],
+                  access: "full-access" as AuthMcpClientAccess,
+                  linkedAt: DateTime.makeUnsafe("2026-12-30T00:00:00.000Z"),
+                  expiresAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
+                  lastReachedAt: null,
+                  lastError: null,
+                } satisfies PeerLink)
+              : Option.none(),
+          ),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            if (input.tool === "t3_lead_target_inspect") {
+              const result: LeadTargetInspectResult = {
+                linkAccess: "full-access",
+                exists: true,
+                active: true,
+                projectId: remoteProjectId,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              };
+              return Effect.succeed(result as never);
+            }
+            return Effect.die(`Unexpected peer tool ${input.tool}`);
+          },
+        }),
+      );
+      const layer = LeadSupervision.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            layerDatabase,
+            layerIdentity,
+            layerProjection,
+            layerHarness,
+            layerPeerLinks,
+            layerPeerMcp,
+          ),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      return Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+        const worker1 = ThreadId.make("thread:proj-move-w1");
+        const worker2 = ThreadId.make("thread:proj-move-w2");
+        const localReplacement = ThreadId.make("thread:proj-move-local");
+        yield* createThread(worker1, { runtimeMode: "auto" });
+        yield* createThread(worker2, { runtimeMode: "auto" });
+        yield* createThread(localReplacement, { runtimeMode: "full-access" });
+
+        const remoteLead = leadRef("lead:remote-proj-moved");
+        const remoteThread = ThreadId.make("thread:remote-proj-t1");
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:pm-bind-1"),
+          lead: remoteLead,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: remoteThread },
+        });
+        yield* supervision.dispatch(
+          reparentCmd("cmd:pm-adopt-1", workerSubject(worker1), null, 0, remoteLead),
+        );
+
+        remoteProjectId = PROJECT_B;
+
+        const adoptMovedErr = yield* Effect.flip(
+          supervision.dispatch(
+            reparentCmd("cmd:pm-adopt-2", workerSubject(worker2), null, 0, remoteLead),
+          ),
+        );
+        expect(adoptMovedErr.reason).toBe("target_unavailable");
+        expect(adoptMovedErr.detail).toContain("projectId");
+
+        const detached = yield* supervision.dispatch(
+          reparentCmd("cmd:pm-detach-1", workerSubject(worker1), remoteLead, 1, null),
+          { callerMaxRuntimeMode: "full-access", callerMaxInteractionMode: "default" },
+        );
+        expect(detached.edge?.parent).toBeNull();
+
+        const rotatedAway = yield* supervision.dispatch(
+          {
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:pm-rotate-local"),
+            lead: remoteLead,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: REMOTE_ENV, threadId: remoteThread },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: localReplacement },
+          },
+          { callerMaxRuntimeMode: "full-access", callerMaxInteractionMode: "default" },
+        );
+        expect(rotatedAway.binding?.target.threadId).toBe(localReplacement);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "rechecks peer link access/identity under lock before commit, keeps startup remote inspection off critical path, retains pending revalidation on peer auth failures, and detaches local children before remote parent inspection",
+    () => {
+      let currentLinkAccess: AuthMcpClientAccess = "full-access";
+      let currentLinkedAt = DateTime.makeUnsafe("2026-12-30T00:00:00.000Z");
+      let inspectBehavior: (
+        threadId: ThreadId,
+      ) => Effect.Effect<LeadTargetInspectResult, OrchestratorMcpFailure> = () =>
+        Effect.succeed({
+          linkAccess: "full-access",
+          exists: true,
+          active: true,
+          projectId: PROJECT_A,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-r1-fixes" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) =>
+          Effect.succeed(
+            envId === REMOTE_ENV
+              ? Option.some({
+                  environmentId: REMOTE_ENV,
+                  label: "Remote R1",
+                  urls: ["https://remote-r1.example"],
+                  access: currentLinkAccess,
+                  linkedAt: currentLinkedAt,
+                  expiresAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
+                  lastReachedAt: null,
+                  lastError: null,
+                } satisfies PeerLink)
+              : Option.none(),
+          ),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            if (input.tool === "t3_lead_target_inspect") {
+              return inspectBehavior(input.arguments.threadId as ThreadId) as never;
+            }
+            return Effect.die(`Unexpected peer tool ${input.tool}`);
+          },
+        }),
+      );
+      const layer = LeadSupervision.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            layerDatabase,
+            layerIdentity,
+            layerProjection,
+            layerHarness,
+            layerPeerLinks,
+            layerPeerMcp,
+          ),
+        ),
+        Layer.provide(
+          Layer.succeed(LeadSupervision.LeadSupervisionRemoteInspectTimeout, Duration.millis(50)),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const supervision = yield* LeadSupervision.LeadSupervision;
+          const engine = yield* Orchestrator.OrchestratorV2;
+
+          const inspectStarted = yield* Deferred.make<void>();
+          const releaseInspect = yield* Deferred.make<void>();
+          inspectBehavior = () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(inspectStarted, undefined);
+              yield* Deferred.await(releaseInspect);
+              return {
+                linkAccess: "full-access",
+                exists: true,
+                active: true,
+                projectId: PROJECT_A,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              };
+            });
+          const bindFiber = yield* Effect.forkChild(
+            Effect.flip(
+              supervision.dispatch({
+                type: "lead.bind",
+                commandId: CommandId.make("cmd:r1-f5-bind"),
+                lead: leadRef("lead:r1-f5"),
+                role: "lead",
+                expectedGeneration: null,
+                expectedThread: null,
+                target: {
+                  environmentId: REMOTE_ENV,
+                  projectId: PROJECT_A,
+                  threadId: ThreadId.make("thread:remote-f5"),
+                },
+              }),
+            ),
+          );
+          yield* Deferred.await(inspectStarted);
+          currentLinkAccess = "read-only";
+          currentLinkedAt = DateTime.makeUnsafe("2026-12-30T01:00:00.000Z");
+          yield* Deferred.succeed(releaseInspect, undefined);
+          const linkChangedErr = yield* Fiber.join(bindFiber);
+          expect(linkChangedErr.reason).toBe("capability_denied");
+
+          currentLinkAccess = "full-access";
+          inspectBehavior = () =>
+            Effect.succeed({
+              linkAccess: "full-access",
+              exists: true,
+              active: true,
+              projectId: PROJECT_A,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            });
+
+          const workerF7 = ThreadId.make("thread:r1-f7-worker");
+          yield* createThread(workerF7, { runtimeMode: "auto" });
+          const leadF7 = leadRef("lead:r1-f7");
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-f7-bind"),
+            lead: leadF7,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: ThreadId.make("thread:remote-f7"),
+            },
+          });
+          yield* supervision.dispatch(
+            reparentCmd("cmd:r1-f7-adopt", workerSubject(workerF7), null, 0, leadF7),
+          );
+
+          inspectBehavior = () =>
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: "Temporary peer link auth failure",
+              }),
+            );
+          const detachedAuthFail = yield* supervision.revalidateThreadModes(workerF7);
+          expect(detachedAuthFail).toHaveLength(0);
+          const edgeAfterAuthFail = yield* supervision.getEdgeForSubject(workerSubject(workerF7));
+          expect(edgeAfterAuthFail?.parent).toEqual(leadF7);
+          expect(edgeAfterAuthFail?.revalidationPending).toBe(true);
+
+          inspectBehavior = () =>
+            Effect.succeed({
+              linkAccess: "full-access",
+              exists: true,
+              active: true,
+              projectId: PROJECT_B,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            });
+          yield* supervision.revalidateThreadModes(workerF7);
+          const edgeAfterProjMismatch = yield* supervision.getEdgeForSubject(
+            workerSubject(workerF7),
+          );
+          expect(edgeAfterProjMismatch?.parent).toEqual(leadF7);
+          expect(edgeAfterProjMismatch?.revalidationPending).toBe(true);
+
+          const started = yield* Deferred.make<void>();
+          const resume = yield* Deferred.make<void>();
+          inspectBehavior = () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(resume);
+              return {
+                linkAccess: "full-access",
+                exists: false,
+                active: false,
+                projectId: null,
+                runtimeMode: null,
+                interactionMode: null,
+              };
+            });
+          const stale = yield* Effect.forkChild(supervision.revalidateThreadModes(workerF7));
+          yield* Deferred.await(started);
+          inspectBehavior = () =>
+            Effect.succeed({
+              linkAccess: "full-access",
+              exists: true,
+              active: true,
+              projectId: PROJECT_A,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            });
+          yield* supervision.dispatch(
+            reparentCmd("detach-before-response", workerSubject(workerF7), leadF7, 1, null),
+          );
+          yield* supervision.dispatch(
+            reparentCmd("attach-before-response", workerSubject(workerF7), null, 2, leadF7),
+          );
+          yield* Deferred.succeed(resume, undefined);
+          expect(yield* Fiber.join(stale)).toHaveLength(0);
+          expect(yield* supervision.getEdgeForSubject(workerSubject(workerF7))).toMatchObject({
+            revision: 3,
+            parent: leadF7,
+          });
+
+          inspectBehavior = () =>
+            Effect.succeed({
+              linkAccess: "full-access",
+              exists: false,
+              active: false,
+              projectId: null,
+              runtimeMode: null,
+              interactionMode: null,
+            });
+          const detachedMissing = yield* supervision.revalidateThreadModes(workerF7);
+          expect(detachedMissing).toHaveLength(1);
+          expect(
+            (yield* supervision.getEdgeForSubject(workerSubject(workerF7)))?.parent,
+          ).toBeNull();
+
+          inspectBehavior = () =>
+            Effect.succeed({
+              linkAccess: "full-access",
+              exists: true,
+              active: true,
+              projectId: PROJECT_A,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            });
+          const remotePm = leadRef("lead:r1-f10-pm");
+          const localChildLead = leadRef("lead:r1-f10-child-lead");
+          const localChildLeadThread = ThreadId.make("thread:r1-f10-lead");
+          const localGrandchildWorker = ThreadId.make("thread:r1-f10-worker");
+          yield* createThread(localChildLeadThread, { runtimeMode: "full-access" });
+          yield* createThread(localGrandchildWorker, { runtimeMode: "full-access" });
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-f10-bind-pm"),
+            lead: remotePm,
+            role: "pm",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: ThreadId.make("thread:remote-f10-pm"),
+            },
+          });
+          yield* supervision.dispatch(
+            bindCmd("cmd:r1-f10-bind-child", localChildLead, "lead", localChildLeadThread),
+          );
+          yield* supervision.dispatch(
+            reparentCmd(
+              "cmd:r1-f10-adopt-lead",
+              { kind: "lead", lead: localChildLead },
+              null,
+              0,
+              remotePm,
+            ),
+          );
+          yield* supervision.dispatch(
+            reparentCmd(
+              "cmd:r1-f10-adopt-worker",
+              workerSubject(localGrandchildWorker),
+              null,
+              0,
+              localChildLead,
+            ),
+          );
+
+          const pmInspectStarted = yield* Deferred.make<void>();
+          const pmInspectRelease = yield* Deferred.make<void>();
+          inspectBehavior = () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(pmInspectStarted, undefined);
+              yield* Deferred.await(pmInspectRelease);
+              return {
+                linkAccess: "full-access",
+                exists: true,
+                active: true,
+                projectId: PROJECT_A,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              };
+            });
+          yield* engine.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make("cmd:r1-f10-downgrade"),
+            threadId: localChildLeadThread,
+            runtimeMode: "auto",
+          });
+          const revalFiber = yield* Effect.forkChild(
+            supervision.revalidateThreadModes(localChildLeadThread),
+          );
+          yield* Deferred.await(pmInspectStarted);
+          expect(
+            (yield* supervision.getEdgeForSubject(workerSubject(localGrandchildWorker)))?.parent,
+          ).toBeNull();
+          yield* Deferred.succeed(pmInspectRelease, undefined);
+          const f10Detached = yield* Fiber.join(revalFiber);
+          expect(f10Detached).toHaveLength(1);
+
+          const another = ThreadId.make("thread:startup-sibling");
+          yield* createThread(another, { runtimeMode: "auto" });
+          yield* supervision.dispatch(
+            reparentCmd("startup-sibling", workerSubject(another), null, 0, remotePm),
+          );
+          const activate = yield* Deferred.make<void>();
+          const inspected = yield* Deferred.make<void>();
+          let startupInspectCalls = 0;
+          inspectBehavior = () => {
+            startupInspectCalls += 1;
+            return Deferred.succeed(inspected, undefined).pipe(
+              Effect.as({
+                linkAccess: "full-access" as const,
+                exists: true,
+                active: true,
+                projectId: PROJECT_A,
+                runtimeMode: "full-access" as const,
+                interactionMode: "default" as const,
+              }),
+            );
+          };
+          yield* supervision
+            .start()
+            .pipe(Effect.provideService(ServerActivation, Deferred.await(activate)));
+          expect(startupInspectCalls).toBe(0);
+          expect(
+            (yield* supervision.getEdgeForSubject({ kind: "lead", lead: localChildLead }))
+              ?.revalidationPending,
+          ).toBe(true);
+          yield* Deferred.succeed(activate, undefined);
+          yield* Deferred.await(inspected);
+          yield* TestClock.adjust(Duration.millis(1));
+          expect(startupInspectCalls).toBe(1);
+          expect(
+            (yield* supervision.getEdgeForSubject(workerSubject(another)))?.revalidationPending,
+          ).toBeUndefined();
+        }),
+      ).pipe(Effect.provide(layer));
     },
   );
 });

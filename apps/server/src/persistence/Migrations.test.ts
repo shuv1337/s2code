@@ -18,6 +18,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
+import supervisorModes0013 from "./ForkMigrations/0013_SupervisorModeAndQueueFences.ts";
 import supervisorDelivery0012 from "./ForkMigrations/0012_SupervisorDelivery.ts";
 import { FORK_MIGRATIONS_TABLE } from "./ForkMigrations.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
@@ -215,6 +216,7 @@ describe("runMigrations", () => {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
       yield* sql`DROP TABLE orchestration_v2_body_archive`;
+      yield* sql`DROP TABLE shuv_supervisor_inbound_fences`;
       yield* sql`DROP TABLE shuv_supervisor_deliveries`;
       yield* sql`DROP TABLE shuv_supervision_edges`;
       yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 9`;
@@ -260,6 +262,7 @@ describe("runMigrations", () => {
         const upstreamBefore = yield* history;
 
         // Simulate a database at fork ledger 0010 before 0011_LeadSupervision ran.
+        yield* sql`DROP TABLE shuv_supervisor_inbound_fences`;
         yield* sql`DROP TABLE shuv_supervisor_deliveries`;
         yield* sql`DROP TABLE shuv_lead_supervision_receipts`;
         yield* sql`DROP TABLE shuv_supervision_edges`;
@@ -338,7 +341,9 @@ describe("runMigrations", () => {
         yield* runMigrations();
         const upstreamBefore = yield* history;
 
+        yield* sql`DROP TABLE shuv_supervisor_inbound_fences`;
         yield* sql`DROP TABLE shuv_supervisor_deliveries`;
+        yield* sql`ALTER TABLE shuv_supervision_edges DROP COLUMN revalidation_pending_at`;
         yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 12`;
 
         yield* runMigrations();
@@ -404,7 +409,7 @@ describe("runMigrations", () => {
         const pendingPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN
           SELECT event_key FROM shuv_supervisor_deliveries
-          WHERE state = 'pending'
+          WHERE admission_origin = 'local' AND state = 'pending'
             AND (next_retry_at IS NULL OR next_retry_at <= '2026-12-30T00:01:00.000Z')
           ORDER BY created_at
         `;
@@ -418,7 +423,7 @@ describe("runMigrations", () => {
         const dispatchedPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN
           SELECT event_key FROM shuv_supervisor_deliveries
-          WHERE state IN ('dispatched', 'cancelling', 'superseding')
+          WHERE admission_origin = 'local' AND state IN ('dispatched', 'cancelling', 'superseding')
             AND recipient_home_environment_id = 'env-1'
             AND recipient_lead_id = 'lead-a'
         `;
@@ -432,13 +437,15 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "preserves queued deliveries and constrains the fork 0013 mode and cancellation fields",
+    "preserves queued deliveries, edge revisions and mode fences through fork migrations 0013 and 0014",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations();
         const upstream = yield* history;
+        yield* sql`DROP TABLE shuv_supervisor_inbound_fences`;
         yield* sql`DROP TABLE shuv_supervisor_deliveries`;
+        yield* sql`ALTER TABLE shuv_supervision_edges DROP COLUMN revalidation_pending_at`;
         yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 13`;
         yield* supervisorDelivery0012;
         yield* sql`
@@ -477,7 +484,29 @@ describe("runMigrations", () => {
             ('observed', 'target', 4, 'codex', 'codex', 'failed', 't',
             '{"userMessageId":"observed","startedAt":"t"}')
         `;
+        yield* supervisorModes0013;
+        yield* sql`INSERT INTO ${sql(FORK_MIGRATIONS_TABLE)} (migration_id,name) VALUES (13,'SupervisorModeAndQueueFences')`;
+        yield* sql`UPDATE shuv_supervisor_deliveries SET admitted_child_key = 'worker', admitted_edge_revision = 5,
+          state = 'cancelling', cancellation_kind = 'final', attempt_count = 7 WHERE event_key = 'early'`;
         yield* runMigrations();
+        assert.deepStrictEqual(
+          yield* sql`
+          SELECT admission_origin,inbound_peer_session_id,admitted_child_key,admitted_edge_revision,state,cancellation_kind,attempt_count
+          FROM shuv_supervisor_deliveries WHERE event_key = 'early'`,
+          [
+            {
+              admission_origin: "local",
+              inbound_peer_session_id: null,
+              admitted_child_key: "worker",
+              admitted_edge_revision: 5,
+              state: "cancelling",
+              cancellation_kind: "final",
+              attempt_count: 7,
+            },
+          ],
+        );
+        yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'dispatched', cancellation_kind = NULL WHERE event_key = 'early'`;
+
         assert.deepStrictEqual(yield* runMigrations(), []);
         assert.deepStrictEqual(yield* history, upstream);
         assert.deepStrictEqual(
@@ -508,7 +537,23 @@ describe("runMigrations", () => {
         yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'superseding', cancellation_kind = 'transfer'`;
         yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling', cancellation_kind = 'final',
         required_runtime_mode = 'auto', required_interaction_mode = 'default'`;
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              sql`UPDATE shuv_supervisor_deliveries SET admission_origin = 'inbound'`,
+            ),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              sql`UPDATE shuv_supervisor_deliveries SET inbound_peer_session_id = 'session'`,
+            ),
+          ),
+        );
+        yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'unresolved', admission_origin = 'inbound', inbound_peer_session_id = 'session'`;
         for (const column of [
+          "admission_origin",
           "state",
           "required_runtime_mode",
           "required_interaction_mode",

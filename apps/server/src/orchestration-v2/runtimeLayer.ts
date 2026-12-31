@@ -486,6 +486,7 @@ const layerProjectOrchestration = ProjectOrchestration.layer.pipe(
 const layerLeadSupervisionProvided = LeadSupervision.layer.pipe(
   Layer.provide(layerOrchestratorProvided),
   Layer.provide(ProjectionStore.layer),
+  Layer.provide(layerPeerMcp),
 );
 
 const layerSupervisorDeliveryProvided = SupervisorDelivery.layer.pipe(
@@ -493,6 +494,7 @@ const layerSupervisorDeliveryProvided = SupervisorDelivery.layer.pipe(
   Layer.provide(layerOrchestratorProvided),
   Layer.provide(ProjectionStore.layer),
   Layer.provide(layerCommandReceiptStoreProvided),
+  Layer.provide(layerPeerMcp),
 );
 
 export const layerProduction = Layer.mergeAll(

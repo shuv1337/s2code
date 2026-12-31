@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import {
   isInteractionModeAbove,
@@ -30,6 +30,7 @@ export const DispatchModeLimit = Context.Reference<DispatchModeLimitValue | unde
 );
 
 interface MinimumModes {
+  readonly expectedProjectId?: ProjectId;
   readonly minRuntimeMode: RuntimeMode | null;
   readonly minInteractionMode: ProviderInteractionMode | null;
 }

@@ -24,14 +24,17 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
     interaction_mode: ProviderInteractionMode | null;
   }>`
     SELECT wake.state, required_runtime_mode, required_interaction_mode, source.runtime_mode, source.interaction_mode,
-      EXISTS (
+      CASE WHEN wake.admission_origin = 'inbound' THEN EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads AS target
+        WHERE target.thread_id = ${threadId} AND target.project_id = wake.claimed_target_project_id
+      ) ELSE EXISTS (
         SELECT 1 FROM shuv_lead_bindings AS binding
         WHERE binding.home_environment_id = wake.recipient_home_environment_id
           AND binding.lead_id = wake.recipient_lead_id AND binding.state = 'active'
           AND binding.generation = wake.claimed_generation
           AND binding.target_environment_id = wake.claimed_target_environment_id
           AND binding.target_thread_id = ${threadId}
-      ) AS active
+      ) END AS active
     FROM shuv_supervisor_deliveries AS wake
     LEFT JOIN shuv_supervision_edges AS edge ON edge.child_key = wake.admitted_child_key
       AND edge.revision = wake.admitted_edge_revision
@@ -41,6 +44,16 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
       AND wake.source_environment_id = wake.claimed_target_environment_id
       AND source.thread_id = wake.source_thread_id
     WHERE claimed_target_thread_id = ${threadId} AND delivery_receipt_id = ${messageId}
+    UNION ALL
+    SELECT 'dispatched', required_runtime_mode, required_interaction_mode,
+      json_extract(pending_retarget_json, '$.requiredRuntimeMode'),
+      json_extract(pending_retarget_json, '$.requiredInteractionMode'),
+      EXISTS (SELECT 1 FROM orchestration_v2_projection_threads AS target
+        WHERE target.thread_id = ${threadId} AND target.project_id = json_extract(pending_retarget_json, '$.target.projectId'))
+    FROM shuv_supervisor_deliveries
+    WHERE admission_origin = 'inbound' AND state = 'superseding'
+      AND json_extract(pending_retarget_json, '$.receipt') = ${messageId}
+      AND json_extract(pending_retarget_json, '$.target.threadId') = ${threadId}
   `;
   // A transferred or retried claim no longer owns its old receipt.
   if (row === undefined) {
