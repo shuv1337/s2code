@@ -396,8 +396,8 @@ describe("SupervisorDelivery", () => {
     }).pipe(Effect.provide(makeTestLayer())),
   );
 
-  it.effect.each(["queue", "provider", "replacement"] as const)(
-    "enforces the authenticated inbound ceiling at %s start after a mode raise",
+  it.effect.each(["queue", "provider", "replacement", "probe"] as const)(
+    "enforces the authenticated inbound ceiling on a mode raise (%s)",
     (phase) =>
       Effect.gen(function* () {
         const {
@@ -447,13 +447,31 @@ describe("SupervisorDelivery", () => {
           maxInteractionMode: "default",
           generation: PositiveInt.make(1),
         } as const;
-        const receipt = yield* delivery.receiveInboundWake(input);
+        const wide = { ...input, maxRuntimeMode: "full-access" } as const;
+        const receipt = yield* delivery.receiveInboundWake(phase === "probe" ? wide : input);
         const queued = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(
           (r) => r.userMessageId === receipt.deliveryReceiptId,
         )!;
         expect(queued.status).toBe("queued");
         const allowed = { runtimeMode: "auto", interactionMode: "default" } as const;
         const elevated = { ...allowed, runtimeMode: "full-access" } as const;
+        if (phase === "probe") {
+          expect(yield* delivery.receiveInboundWake(input)).toEqual(receipt);
+          expect(
+            yield* delivery.receiveInboundWake({ ...wide, maxInteractionMode: "plan" }),
+          ).toEqual(receipt);
+          expect(yield* delivery.receiveInboundWake(wide)).toEqual(receipt);
+          const plan = { ...allowed, interactionMode: "plan" } as const;
+          expect(yield* readSupervisorWakeGate(sql, threadId, queued.userMessageId!, plan)).toEqual(
+            { refusal: undefined },
+          );
+          for (const modes of [allowed, { ...elevated, interactionMode: "plan" as const }]) {
+            expect(
+              yield* readSupervisorWakeGate(sql, threadId, queued.userMessageId!, modes),
+            ).toEqual({ refusal: WAKE_MODE_REFUSAL });
+          }
+          return;
+        }
         expect(
           yield* readSupervisorWakeGate(sql, threadId, queued.userMessageId!, allowed, allowed),
         ).toEqual({ refusal: undefined });

@@ -1787,15 +1787,13 @@ const make = Effect.gen(function* () {
           Effect.uninterruptible(
             Effect.gen(function* () {
               const after = yield* collectRemoteTargetsForCommand(command);
-              if (
-                after.key !== before.key ||
-                !(yield* verifyCachedRemoteLinks(after.targets, inspected))
-              )
-                return null;
+              if (!(yield* verifyCachedRemoteLinks(before.targets, inspected))) return null;
+              let superseded = false;
               for (const [key, entry] of inspected) {
-                if (entry.kind === "active" && !entry.aboveCeiling)
-                  rememberVerified(key, before.token, entry);
+                if ((latestInspections.get(key)?.token ?? 0) > before.token) superseded = true;
+                else rememberInspection(key, before.token, entry);
               }
+              if (superseded || after.key !== before.key) return null;
               return yield* commitTransactionLocked(inspected);
             }),
           ),
@@ -2212,11 +2210,11 @@ const make = Effect.gen(function* () {
   });
 
   let inspectionSequence = 0;
-  type ActiveInspection = Extract<RemoteInspectionEntry, { kind: "active" }>;
-  const verifiedInspections = new Map<string, { token: number; entry: ActiveInspection }>();
-  const rememberVerified = (key: string, token: number, entry: ActiveInspection) => {
-    if (token > (verifiedInspections.get(key)?.token ?? 0))
-      verifiedInspections.set(key, { token, entry });
+  const latestInspections = new Map<string, { token: number; entry: RemoteInspectionEntry }>();
+  const rememberInspection = (key: string, token: number, entry: RemoteInspectionEntry) => {
+    // A peer's answer orders inspections even if incompatible. Transport failures do not.
+    if (entry.kind === "active" || (entry.kind === "cleanup_allowed" && entry.confirmedUnavailable))
+      latestInspections.set(key, { token, entry });
   };
   const prepareRevalidation = (threadId: ThreadId) =>
     lock.withPermits(1)(
@@ -2240,23 +2238,16 @@ const make = Effect.gen(function* () {
       Effect.uninterruptible(
         Effect.gen(function* () {
           const current = yield* remoteParent(threadId);
-          if (current?.key !== parent.key) return detached;
           const key = remoteTargetKey(parent.target);
           // Siblings share parent facts, but each child must finish its own pending check.
-          const verified = verifiedInspections.get(key);
-          const latest =
-            verified && verified.token > prepared.token
-              ? new Map([[key, verified.entry]])
-              : inspected;
+          const previous = latestInspections.get(key);
+          const superseded = previous !== undefined && previous.token > prepared.token;
+          const latest = superseded ? new Map([[key, previous.entry]]) : inspected;
           if (!(yield* verifyCachedRemoteLinks([parent.target], latest))) return detached;
+          const entry = inspected.get(key);
+          if (!superseded && entry) rememberInspection(key, prepared.token, entry);
+          if (current?.key !== parent.key) return detached;
           const result = yield* revalidateEdgesLocked(threadId, latest);
-          const entry = latest.get(key);
-          if (
-            entry?.kind === "active" &&
-            entry.projectId === parent.target.projectId &&
-            !entry.aboveCeiling
-          )
-            rememberVerified(key, prepared.token, entry);
           return [...detached, ...result];
         }),
       ),

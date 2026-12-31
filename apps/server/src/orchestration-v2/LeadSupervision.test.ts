@@ -2327,6 +2327,22 @@ describe("LeadSupervision", () => {
             reparentCmd("cmd:r1-f7-adopt", workerSubject(workerF7), null, 0, leadF7),
           );
 
+          const candidate = ThreadId.make("thread:full-access-candidate");
+          yield* createThread(candidate, { runtimeMode: "full-access" });
+          peer.inspect = () => {
+            const original = live();
+            peer.inspect = () =>
+              live().pipe(Effect.map((info) => ({ ...info, runtimeMode: "auto" as const })));
+            return supervision
+              .revalidateThreadModes(workerF7)
+              .pipe(Effect.orDie, Effect.andThen(original));
+          };
+          const adoption = reparentCmd("stale-adoption", workerSubject(candidate), null, 0, leadF7);
+          expect((yield* Effect.flip(supervision.dispatch(adoption))).reason).toBe(
+            "capability_denied",
+          );
+          expect(yield* supervision.getEdgeForSubject(workerSubject(candidate))).toBeNull();
+
           const authFailure = () =>
             Effect.fail(
               new OrchestratorMcpFailure({
@@ -2350,6 +2366,7 @@ describe("LeadSupervision", () => {
               runtimeMode: "full-access",
               interactionMode: "default",
             });
+          const moved = peer.inspect;
           yield* supervision.revalidateThreadModes(workerF7);
           const edgeAfterProjMismatch = yield* supervision.getEdgeForSubject(
             workerSubject(workerF7),
@@ -2416,6 +2433,19 @@ describe("LeadSupervision", () => {
           expect(
             (yield* supervision.getEdgeForSubject(workerSubject(workerF7)))?.revalidationPending,
           ).toBeUndefined();
+          for (const older of [live, missing]) {
+            peer.inspect = () => {
+              peer.inspect = moved;
+              return supervision
+                .revalidateThreadModes(sibling)
+                .pipe(Effect.orDie, Effect.andThen(older()));
+            };
+            expect(yield* supervision.revalidateThreadModes(workerF7)).toHaveLength(0);
+            expect(yield* supervision.getEdgeForSubject(workerSubject(workerF7))).toMatchObject({
+              parent: leadF7,
+              revalidationPending: true,
+            });
+          }
           peer.inspect = missing;
           const detachedMissing = yield* supervision.revalidateThreadModes(workerF7);
           expect(detachedMissing).toHaveLength(2);

@@ -153,6 +153,8 @@ interface DeliveryRow {
   readonly uncertain_replacement_generation: number | null;
   readonly required_runtime_mode: RuntimeMode | null;
   readonly required_interaction_mode: ProviderInteractionMode | null;
+  readonly max_runtime_mode: RuntimeMode | null;
+  readonly max_interaction_mode: ProviderInteractionMode | null;
   readonly attempt_count: number;
   readonly next_retry_at: string | null;
   readonly last_error: string | null;
@@ -1209,10 +1211,22 @@ const make = Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
         if (row && generation === claimedGeneration && row.state === "dispatched") {
           if (input.authorizeTarget) yield* input.authorizeTarget(target.threadId);
-          yield* sql`UPDATE shuv_supervisor_deliveries SET required_runtime_mode = ${modes.requiredRuntimeMode},
-          required_interaction_mode = ${modes.requiredInteractionMode} WHERE event_key = ${key}`.pipe(
-            mapPersistenceError("Failed to strengthen inbound modes."),
-          );
+          const maxRuntimeMode =
+            row.max_runtime_mode !== null &&
+            isRuntimeModeAbove(row.max_runtime_mode, input.maxRuntimeMode)
+              ? input.maxRuntimeMode
+              : row.max_runtime_mode;
+          const maxInteractionMode =
+            row.max_interaction_mode !== null &&
+            isInteractionModeAbove(row.max_interaction_mode, input.maxInteractionMode)
+              ? input.maxInteractionMode
+              : row.max_interaction_mode;
+          yield* sql`
+            UPDATE shuv_supervisor_deliveries SET required_runtime_mode = ${modes.requiredRuntimeMode},
+              required_interaction_mode = ${modes.requiredInteractionMode},
+              max_runtime_mode = ${maxRuntimeMode}, max_interaction_mode = ${maxInteractionMode}
+            WHERE event_key = ${key}
+          `.pipe(mapPersistenceError("Failed to strengthen inbound modes."));
           const outcome = yield* reconcileLocalDispatchedRowLocked(row, {
             lead: wake.recipient,
             role: "lead",
