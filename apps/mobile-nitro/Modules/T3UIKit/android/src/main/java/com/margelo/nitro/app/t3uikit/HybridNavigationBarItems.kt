@@ -6,7 +6,11 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.Menu
@@ -313,9 +317,13 @@ private constructor(
       gravity = Gravity.CENTER_VERTICAL
       contentDescription = "s2code"
     }
+    val brandText = SpannableStringBuilder("s2code").apply {
+      setSpan(StyleSpan(Typeface.BOLD), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      setSpan(ForegroundColorSpan(palette.headerFg), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
     val brandLabel = TextView(context).apply {
-      text = "s2code"
-      setTextColor(palette.headerFg)
+      text = brandText
+      setTextColor(palette.headerMuted)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
       letterSpacing = -0.024f
