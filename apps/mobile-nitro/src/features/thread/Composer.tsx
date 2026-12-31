@@ -217,7 +217,6 @@ import {
   orchestratorComposerSendTarget,
   resolveComposerSubmission,
 } from "./orchestratorComposer.logic.ts";
-import { orchestratorStatusSection } from "./orchestratorStatusSection.ts";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
 import { useDictation } from "./dictation.ts";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
@@ -627,7 +626,7 @@ function writeDraft(composerKey: string, draftKey: string, text: string) {
   else setComposerDraftText(draftKey, text);
 }
 
-export function hasQueuedDictationSend(key: string) {
+function hasQueuedDictationSend(key: string) {
   return globalVoiceSession.getSnapshot().pendingSend?.ownerKey === key;
 }
 
@@ -1634,7 +1633,6 @@ export const Composer = memo(function Composer(props: {
       clearDraft();
       navigation.push("OrchestratorStatus", {
         environmentId,
-        section: orchestratorStatusSection(current.command),
       });
       return;
     }

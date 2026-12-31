@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   orchestratorStatusDismissalsAtom,
   withoutOrchestratorStatusDismissal,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+} from "@t3tools/client-runtime/state/orchestrator-status";
 import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";

@@ -576,14 +576,7 @@ function OpenCommandPaletteContent() {
             kind: "action",
             title: m(ORCHESTRATOR_STATUS_TITLE),
             ...onEnvironment,
-            searchTerms: [
-              "weights",
-              "confidence",
-              "rubric",
-              "trials",
-              "orchestrator",
-              m(projectOrchestrationKeywords),
-            ],
+            searchTerms: ["orchestrator", m(projectOrchestrationKeywords)],
             run: () => {
               void openProjectOrchestrator(environmentId, () => {
                 openTabDetail(threadDetailTab(), "OrchestratorStatus", { environmentId });

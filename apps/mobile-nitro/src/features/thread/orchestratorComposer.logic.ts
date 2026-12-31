@@ -1,4 +1,4 @@
-import { parseOrchestratorSlashCommand } from "@t3tools/client-runtime/state/orchestrator-weights";
+import { isOrchestratorCommand } from "@t3tools/client-runtime/state/orchestrator-status";
 
 /**
  * Where the text in the thread composer is going.
@@ -32,18 +32,8 @@ export function resolveComposerSubmission(input: {
   readonly target: OrchestratorComposerTarget;
   readonly sendBlocked: boolean;
 }) {
-  if (input.orchestratorThread && input.target === "message") {
-    const command = parseOrchestratorSlashCommand(input.text);
-    if (command !== null) return { kind: "status", command } as const;
+  if (input.orchestratorThread && input.target === "message" && isOrchestratorCommand(input.text)) {
+    return { kind: "status" } as const;
   }
   return input.sendBlocked ? ({ kind: "blocked" } as const) : ({ kind: "send" } as const);
-}
-
-/** A comparison may be added only to the thread's own composer, after its saved text has loaded. */
-export function comparisonDraftAllowed(
-  target: OrchestratorComposerTarget,
-  draftsReady: boolean,
-  sendQueued: boolean,
-): boolean {
-  return draftsReady && !sendQueued && target === "message";
 }

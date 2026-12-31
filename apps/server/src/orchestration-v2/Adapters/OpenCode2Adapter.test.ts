@@ -95,7 +95,6 @@ import * as LaunchNotices from "../../mcp/LaunchNotices.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import { mcpToolSession } from "../../mcp/AcpMcpStdioBridge.ts";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
-import * as OrchestratorWeights from "../OrchestratorWeights.ts";
 import * as ThreadLaunchService from "../ThreadLaunchService.ts";
 import * as ThreadManagementService from "../ThreadManagementService.ts";
 
@@ -8285,7 +8284,6 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
 
   const layerOrchestratorMcpToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
     Layer.provide(HandoffTestkit.layerUnused),
-    Layer.provide(Layer.mock(OrchestratorWeights.OrchestratorWeights)({})),
     Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
     Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
   );

@@ -1393,11 +1393,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     () => (
       <>
         {showOrchestratorStatus ? (
-          <OrchestratorStatusCard
-            environmentId={environmentId}
-            threadId={threadId}
-            visible={focused}
-          />
+          <OrchestratorStatusCard environmentId={environmentId} threadId={threadId} />
         ) : null}
         {shell && missingWorkspace ? (
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
@@ -1451,7 +1447,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       accessory,
       approval,
       backgroundTasks.length,
-      focused,
       showOrchestratorStatus,
       canOperate,
       canUseInspectorColumn,

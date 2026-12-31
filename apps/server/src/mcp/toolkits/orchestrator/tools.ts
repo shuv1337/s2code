@@ -47,11 +47,6 @@ import {
   OrchestratorMcpThreadReadPage,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
-  OrchestratorClearTrialsInput,
-  OrchestratorRecordTrialsInput,
-  OrchestratorWeightsSnapshot,
-} from "@t3tools/contracts/orchestratorWeights";
-import {
   LeadSupervisionSnapshot,
   LeadTargetInspectInput,
   LeadTargetInspectResult,
@@ -72,7 +67,6 @@ import * as Toolkit from "effect/ai/Toolkit";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import * as OrchestratorWeights from "../../../orchestration-v2/OrchestratorWeights.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -103,11 +97,6 @@ const threadMetadataDependencies = [
   ThreadManagementService.ThreadManagementService,
   ThreadMetadataMcpService.ThreadMetadataMcpService,
 ];
-const weightsDependencies = [
-  McpInvocationContext.McpInvocationContext,
-  ThreadManagementService.ThreadManagementService,
-  OrchestratorWeights.OrchestratorWeights,
-];
 
 const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   description:
@@ -135,47 +124,6 @@ const OrchestratorUsageLimitsTool = Tool.make("orchestrator_usage_limits", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
-
-const OrchestratorWeightsTool = Tool.make("orchestrator_weights", {
-  description:
-    "Read measured model weights, rubric defaults, recent trials, and trial-count confidence. Advisory only.",
-  success: OrchestratorWeightsSnapshot,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies: weightsDependencies,
-})
-  .annotate(Tool.Title, "Read measured model weights")
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutProjectOrchestration);
-
-const OrchestratorRecordTrialsTool = Tool.make("orchestrator_record_trials", {
-  description:
-    "Record 0-100 scores only for trials that ran (no estimates). Needs threadId or trialKey; retries replace. Advisory only.",
-  parameters: OrchestratorRecordTrialsInput,
-  success: OrchestratorWeightsSnapshot,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies: weightsDependencies,
-})
-  .annotate(Tool.Title, "Record measured model trials")
-  .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutProjectOrchestration);
-
-const OrchestratorClearTrialsTool = Tool.make("orchestrator_clear_trials", {
-  description:
-    "Delete recorded trials by trialIds, or omit trialIds to clear all. Only when asked.",
-  parameters: OrchestratorClearTrialsInput,
-  success: OrchestratorWeightsSnapshot,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies: weightsDependencies,
-})
-  .annotate(Tool.Title, "Clear recorded model trials")
-  .annotate(Tool.Destructive, true)
-  .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutProjectOrchestration);
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
@@ -560,9 +508,6 @@ const LeadWakeCancelTool = Tool.make("t3_lead_wake_cancel", {
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   OrchestratorUsageLimitsTool,
-  OrchestratorWeightsTool,
-  OrchestratorRecordTrialsTool,
-  OrchestratorClearTrialsTool,
   DelegateTaskTool,
   DispatchProjectsTool,
   TaskStatusTool,

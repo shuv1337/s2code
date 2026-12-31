@@ -4,22 +4,19 @@ import {
   AuthOrchestrationReadScope,
   mcpClientScopes,
 } from "@t3tools/contracts/auth";
-import { isProjectAssignment, projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import { isProjectAssignment } from "@t3tools/contracts/environment";
 import {
-  isProjectDispatchParent,
   linkOriginIsFenced,
   isProviderNativeSubagentThread,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { LeadSupervisionError } from "@t3tools/contracts/leadSupervision";
-import type { OrchestratorWeightsError } from "@t3tools/contracts/orchestratorWeights";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { DispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as LeadSupervision from "../../../orchestration-v2/LeadSupervision.ts";
-import * as OrchestratorWeights from "../../../orchestration-v2/OrchestratorWeights.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as SupervisorDelivery from "../../../orchestration-v2/SupervisorDelivery.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -49,12 +46,6 @@ const UNMATCHED_WAIT_CODES = {
   never_listed: "task_not_found_never_listed",
   foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
-
-const mapWeightsError = (error: OrchestratorWeightsError) =>
-  new OrchestratorMcpFailure({
-    code: error.reason === "disabled" ? "capability_denied" : "orchestration_error",
-    message: error.message,
-  });
 
 const mapLeadSupervisionError = (error: LeadSupervisionError) =>
   new OrchestratorMcpFailure({
@@ -160,24 +151,6 @@ const makeLinkedPeerCancelAuthorizer =
       ),
     );
 
-const requireOrchestratorWeightsWriter = Effect.gen(function* () {
-  const { scope, caller } = yield* readCaller();
-  if (
-    scope.client !== undefined ||
-    scope.thread === undefined ||
-    scope.thread.subagent ||
-    scope.thread.threadId !== projectOrchestratorThreadId(scope.environmentId) ||
-    caller === undefined ||
-    !isProjectDispatchParent(caller)
-  ) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message:
-        "Manage Orchestrator model weights from this environment's Orchestrator conversation.",
-    });
-  }
-});
-
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
@@ -201,27 +174,6 @@ const handlers = {
       }
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       return yield* service.usageLimits(scope);
-    }),
-  ),
-  orchestrator_weights: McpToolAccess.reads(() =>
-    Effect.gen(function* () {
-      yield* readCaller();
-      const weights = yield* OrchestratorWeights.OrchestratorWeights;
-      return yield* weights.snapshot().pipe(Effect.mapError(mapWeightsError));
-    }),
-  ),
-  orchestrator_record_trials: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      yield* requireOrchestratorWeightsWriter;
-      const weights = yield* OrchestratorWeights.OrchestratorWeights;
-      return yield* weights.recordTrials(input).pipe(Effect.mapError(mapWeightsError));
-    }),
-  ),
-  orchestrator_clear_trials: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      yield* requireOrchestratorWeightsWriter;
-      const weights = yield* OrchestratorWeights.OrchestratorWeights;
-      return yield* weights.clearTrials(input).pipe(Effect.mapError(mapWeightsError));
     }),
   ),
   delegate_task: McpToolAccess.actsAsCaller((input) =>

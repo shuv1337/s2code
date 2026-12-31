@@ -2,10 +2,6 @@ import {
   isProjectOrchestrator,
   projectOrchestratorPrompt,
 } from "@t3tools/client-runtime/state/project-orchestration";
-import {
-  orchestratorComparisonDraft,
-  type OrchestratorSlashCommand,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
 import { OrchestratorStatusCard } from "./OrchestratorStatus";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
@@ -680,9 +676,9 @@ function ThreadDetailBody(
   const navigation = useNavigation();
   const isOrchestrator =
     !props.draftMode && isProjectOrchestrator(props.serverConfig, props.selectedThread.id);
-  const openOrchestratorStatus = (section: OrchestratorSlashCommand) => {
+  const openOrchestratorStatus = () => {
     Keyboard.dismiss();
-    navigation.navigate("OrchestratorStatus", { environmentId: props.environmentId, section });
+    navigation.navigate("OrchestratorStatus", { environmentId: props.environmentId });
   };
   const openLinkedThread = useOpenLinkedThread();
   const openInspector = useOpenThreadInspector();
@@ -1340,15 +1336,6 @@ function ThreadDetailBody(
     activeUserInputRequestId !== null ||
     props.creationState?.kind === "failed" ||
     threadHandoffClosesComposer(props.selectedThread.handoff);
-  const draftComparison = async () => {
-    const draftKey = props.composerDraftKey;
-    if (draftKey === null) return;
-    const stillOnSourcePage = watchShownPage();
-    const flushed = await composerEditorRef.current?.flushPendingInput();
-    if (!flushed || !stillOnSourcePage() || getQueuedRunEdit(selectedThreadKey)) return;
-    const next = orchestratorComparisonDraft(getComposerDraftSnapshot(draftKey).text);
-    if (next !== null) props.onChangeDraftMessage(next);
-  };
   const pendingMessageEditBlocked =
     composerSlotHidden ||
     queuedRunEditBlockedReason(
@@ -2190,15 +2177,7 @@ function ThreadDetailBody(
                     {isOrchestrator ? (
                       <OrchestratorStatusCard
                         environmentId={props.environmentId}
-                        onOpenDetails={() => openOrchestratorStatus("orchestrator")}
-                        onDraftComparison={
-                          !composerSlotHidden &&
-                          composerHoldsNextMessage &&
-                          props.composerDraftKey !== null &&
-                          pendingSendOwnerKey !== props.composerDraftKey
-                            ? () => void draftComparison()
-                            : undefined
-                        }
+                        onOpenDetails={openOrchestratorStatus}
                       />
                     ) : null}
                     {props.queuedRunEdit !== null ? (

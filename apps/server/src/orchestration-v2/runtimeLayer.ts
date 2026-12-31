@@ -54,7 +54,6 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as ProviderSwitchService from "./ProviderSwitchService.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
-import * as OrchestratorWeights from "./OrchestratorWeights.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
 import * as SupervisorDelivery from "./SupervisorDelivery.ts";
 import * as ProjectOrchestration from "./ProjectOrchestration.ts";
@@ -501,7 +500,6 @@ export const layerProduction = Layer.mergeAll(
   layerCommandReceiptStoreProvided,
   WorktreeBranchSync.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   layerCore.pipe(Layer.provideMerge(layerProjectOrchestration)),
-  OrchestratorWeights.layer,
   layerLeadSupervisionProvided,
   layerSupervisorDeliveryProvided,
   layerManagedProjectFoldersProvided,

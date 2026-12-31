@@ -152,7 +152,10 @@ import {
   projectOrchestrationDescription,
   projectOrchestrationKeywords,
 } from "@t3tools/client-runtime/state/project-orchestration";
-import { ORCHESTRATOR_SLASH_COMMANDS } from "@t3tools/client-runtime/state/orchestrator-weights";
+import {
+  ORCHESTRATOR_COMMAND,
+  orchestratorCommandDescription,
+} from "@t3tools/client-runtime/state/orchestrator-status";
 import {
   projectOrchestratorEnvironmentIdsAtom,
   useOpenProjectOrchestrator,
@@ -1649,17 +1652,16 @@ function OpenCommandPaletteDialog(props: {
       value: `action:orchestrator-status:${environmentId}`,
       searchTerms: [
         orchestratorLabel,
-        ...ORCHESTRATOR_SLASH_COMMANDS,
-        gt`access trials rubric model comparison`,
+        ORCHESTRATOR_COMMAND,
+        messages(orchestratorCommandDescription),
         ...(environmentLabel ? [environmentLabel] : []),
       ],
       title: gt`Orchestrator status`,
-      description: environmentLabel ?? gt`Show its access, model weights and confidence`,
+      description: environmentLabel ?? messages(orchestratorCommandDescription),
       icon: <GaugeIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await openProjectOrchestrator(environmentId, {
-          onBeforeNavigate: (threadRef) =>
-            openOrchestratorStatusDialog(scopedThreadKey(threadRef), "orchestrator"),
+          onBeforeNavigate: (threadRef) => openOrchestratorStatusDialog(scopedThreadKey(threadRef)),
         });
       },
     });

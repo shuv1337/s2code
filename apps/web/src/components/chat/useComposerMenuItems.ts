@@ -14,10 +14,10 @@ import {
   settleComposerSearch,
 } from "@t3tools/client-runtime/composer-editor/trigger-continuation";
 import {
-  ORCHESTRATOR_SLASH_COMMANDS,
-  orchestratorSlashCommandDescription,
-  parseOrchestratorSlashCommand,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+  ORCHESTRATOR_COMMAND,
+  orchestratorCommandDescription,
+  isOrchestratorCommand,
+} from "@t3tools/client-runtime/state/orchestrator-status";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -305,13 +305,15 @@ export function useComposerMenuItems({
           description: messages(WRAPPED_COMMAND_DESCRIPTION),
         },
         ...(orchestratorCommandsAvailable
-          ? ORCHESTRATOR_SLASH_COMMANDS.map((command) => ({
-              id: `slash:${command}`,
-              type: "slash-command" as const,
-              command,
-              label: `/${command}`,
-              description: orchestratorSlashCommandDescription(command, messages),
-            }))
+          ? ([
+              {
+                id: `slash:${ORCHESTRATOR_COMMAND}`,
+                type: "slash-command",
+                command: ORCHESTRATOR_COMMAND,
+                label: `/${ORCHESTRATOR_COMMAND}`,
+                description: messages(orchestratorCommandDescription),
+              },
+            ] as const)
           : []),
         ...(secretAvailable
           ? ([
@@ -400,7 +402,7 @@ export function useComposerMenuItems({
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
           item.command.name !== "fork" &&
           (item.command.name !== "clear" || !freshSessionAvailable) &&
-          (!orchestratorCommandsAvailable || parseOrchestratorSlashCommand(item.label) === null),
+          (!orchestratorCommandsAvailable || !isOrchestratorCommand(item.label)),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],

@@ -6,10 +6,9 @@ import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { appThreadOpens } from "@t3tools/client-runtime/state/thread-search";
 import {
-  ORCHESTRATOR_SLASH_COMMANDS,
-  orchestratorSlashCommandDescription,
-  type OrchestratorSlashCommand,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+  ORCHESTRATOR_COMMAND,
+  orchestratorCommandDescription,
+} from "@t3tools/client-runtime/state/orchestrator-status";
 import {
   type ComposerEnvironmentCandidate,
   matchComposerEnvironmentItems,
@@ -127,7 +126,6 @@ import { type Theme, useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
 import { useComposerLocalCommands } from "./composerLocalCommands.ts";
 import { clearOrchestratorStatusDismissal } from "./orchestratorStatusDismissal.ts";
-import { orchestratorStatusSection } from "./orchestratorStatusSection.ts";
 
 // apps/mobile's useComposerPathSearch.
 const PATH_SEARCH_DEBOUNCE_MS = 200;
@@ -157,7 +155,6 @@ type CommandItem =
       readonly id: string;
       /** Opens the Orchestrator status sheet. The draft is cleared and nothing is sent. */
       readonly type: "orchestrator-command";
-      readonly command: OrchestratorSlashCommand;
       readonly label: string;
       readonly description: string;
     }
@@ -364,17 +361,13 @@ function slashItems(input: {
   if (input.atPromptStart && input.local.offersFreshSession) {
     local("clear", resolve(msg("Start a fresh session")));
   }
-  if (input.atPromptStart && input.offersOrchestrator) {
-    for (const command of ORCHESTRATOR_SLASH_COMMANDS) {
-      if (!command.includes(query)) continue;
-      items.push({
-        id: `orch:${command}`,
-        type: "orchestrator-command",
-        command,
-        label: `/${command}`,
-        description: orchestratorSlashCommandDescription(command, resolve),
-      });
-    }
+  if (input.atPromptStart && input.offersOrchestrator && ORCHESTRATOR_COMMAND.includes(query)) {
+    items.push({
+      id: `orch:${ORCHESTRATOR_COMMAND}`,
+      type: "orchestrator-command",
+      label: `/${ORCHESTRATOR_COMMAND}`,
+      description: resolve(orchestratorCommandDescription),
+    });
   }
   if (input.atPromptStart && input.provider) {
     const commands = getProviderSlashCommandsForSlashMenu(
@@ -386,13 +379,7 @@ function slashItems(input: {
       if (!foldSearchText(command.name).includes(query)) continue;
       if (command.name.toLowerCase() === "fork") continue;
       if (command.name === "clear" && input.local.offersFreshSession) continue;
-      // The Orchestrator handles these locally. A provider command of the same name would be sent.
-      if (
-        input.offersOrchestrator &&
-        (ORCHESTRATOR_SLASH_COMMANDS as ReadonlyArray<string>).includes(command.name.toLowerCase())
-      ) {
-        continue;
-      }
+      if (input.offersOrchestrator && command.name.toLowerCase() === ORCHESTRATOR_COMMAND) continue;
       // Opens the Usage tab; sent as text, the provider would not know it.
       if (command.name === USAGE_LIMITS_COMMAND.name) {
         if (input.local.offersUsageLimits) local("usage", command.description ?? "");
@@ -1114,7 +1101,6 @@ function MenuPopover(props: {
       if (props.onEdit(trigger, "")) {
         navigation.push("OrchestratorStatus", {
           environmentId: props.threadRef.environmentId,
-          section: orchestratorStatusSection(item.command),
         });
       }
       return;
@@ -1243,7 +1229,7 @@ export const ComposerCommandMenu = memo(
     readonly onExpandSkill: ComposerSkillExpand;
     /** Null where `/secret` is unavailable; otherwise must keep its identity across renders. */
     readonly onAddSecret: (() => void) | null;
-    /** Local `/weights`, `/confidence`, and `/orchestrator` commands, only in that thread. */
+    /** Local `/orchestrator` command, only in that thread. */
     readonly offersOrchestrator: boolean;
   }) {
     const { picks, local, project, cwd } = props;

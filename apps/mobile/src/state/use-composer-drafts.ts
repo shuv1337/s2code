@@ -30,7 +30,7 @@ import { ModelOptionMemory } from "@t3tools/client-runtime/model-option-memory";
 import {
   orchestratorStatusDismissalsAtom,
   withoutOrchestratorStatusDismissal,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+} from "@t3tools/client-runtime/state/orchestrator-status";
 import {
   ModelSelection as ModelSelectionSchema,
   type ModelSelection,
