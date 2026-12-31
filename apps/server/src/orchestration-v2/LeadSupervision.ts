@@ -161,6 +161,7 @@ interface VerifiedTargetInfo {
 }
 
 type RemoteInspectionEntry =
+  | { readonly kind: "stale" }
   | {
       readonly kind: "active";
       readonly projectId: ProjectId;
@@ -463,6 +464,7 @@ const make = Effect.gen(function* () {
     for (const target of targets) {
       if (target.environmentId === hereId) continue;
       const entry = remoteCache.get(remoteTargetKey(target));
+      if (entry?.kind === "stale") return false;
       if (entry?.linkIdentity === undefined) continue;
       const snap = yield* resolvePeerLinkSnapshot(target.environmentId);
       if (
@@ -551,6 +553,7 @@ const make = Effect.gen(function* () {
         failureOpt !== undefined && failureOpt._tag === "Fail"
           ? (failureOpt.error as OrchestratorMcpFailure)
           : undefined;
+      if (PeerMcpClient.isPeerLinkChanged(err)) return { kind: "stale" };
       return {
         kind: "cleanup_allowed",
         reason: err?.code === "capability_denied" ? "capability_denied" : "target_unavailable",
@@ -622,6 +625,8 @@ const make = Effect.gen(function* () {
         );
       }
       const entry = remoteCache.get(remoteTargetKey(target));
+      if (entry?.kind === "stale")
+        return yield* failSupervision("stale_binding", "Peer link changed during inspection.");
       if (entry === undefined) {
         if (allowInactiveLocal) return null;
         return yield* failSupervision(
@@ -858,6 +863,33 @@ const make = Effect.gen(function* () {
     return yield* Effect.forEach(rows, (row) => detachEdgeRow(row, lead, nowIso));
   });
 
+  const retireBindingLocked = Effect.fnUntraced(function* (
+    active: LeadBinding,
+    nowIso: IsoDateTime,
+  ) {
+    yield* sql`
+      UPDATE shuv_lead_bindings
+      SET state = 'retired', retired_at = ${nowIso}
+      WHERE home_environment_id = ${active.lead.homeEnvironmentId}
+        AND lead_id = ${active.lead.leadId} AND generation = ${active.generation}
+    `.pipe(mapPersistenceError("Failed to retire lead binding."));
+    yield* supersedeDeliveries(active.lead, nowIso);
+    const detachedChildren = yield* detachDirectChildren(active.lead, nowIso);
+    const retiredBinding: LeadBinding = { ...active, state: "retired", retiredAt: nowIso };
+    return { retiredBinding, detachedChildren };
+  });
+
+  const runRetirementHooks = Effect.fnUntraced(function* (retiredBinding: LeadBinding) {
+    const event = { lead: retiredBinding.lead, retiredBinding };
+    for (const hook of yield* Ref.get(retirementHooks)) {
+      yield* hook(event).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("lead retirement hook failed", { lead: event.lead, cause }),
+        ),
+      );
+    }
+  });
+
   const queryPreviouslyDetachedChildEdges = Effect.fnUntraced(function* (lead: LeadRef) {
     const rows = yield* sql<SupervisionEdgeRow>`
       SELECT child_key, child_kind, child_environment_id, child_thread_id, child_json,
@@ -1090,7 +1122,7 @@ const make = Effect.gen(function* () {
       ) {
         const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
         let rotation: LeadRotationEvent | null = null;
-        let retirement: LeadRetirementEvent | null = null;
+        let retirement: LeadBinding | null = null;
 
         const txResult = yield* sql
           .withTransaction(
@@ -1643,20 +1675,11 @@ const make = Effect.gen(function* () {
                       });
                     }
                   }
-                  yield* sql`
-                    UPDATE shuv_lead_bindings
-                    SET state = 'retired', retired_at = ${nowIso}
-                    WHERE home_environment_id = ${active.lead.homeEnvironmentId}
-                      AND lead_id = ${active.lead.leadId} AND generation = ${active.generation}
-                  `.pipe(mapPersistenceError("Failed to retire lead binding."));
-                  yield* supersedeDeliveries(command.lead, nowIso);
-                  const detachedChildren = yield* detachDirectChildren(command.lead, nowIso);
-                  const retiredBinding: LeadBinding = {
-                    ...active,
-                    state: "retired",
-                    retiredAt: nowIso,
-                  };
-                  retirement = { lead: command.lead, retiredBinding };
+                  const { retiredBinding, detachedChildren } = yield* retireBindingLocked(
+                    active,
+                    nowIso,
+                  );
+                  retirement = retiredBinding;
                   committed = {
                     commandId: command.commandId,
                     replayed: false,
@@ -1709,19 +1732,7 @@ const make = Effect.gen(function* () {
               );
             }
           }
-          if (retirement !== null) {
-            const hooks = yield* Ref.get(retirementHooks);
-            for (const hook of hooks) {
-              yield* hook(retirement).pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("lead retirement hook failed", {
-                    lead: retirement?.lead,
-                    cause,
-                  }),
-                ),
-              );
-            }
-          }
+          if (retirement !== null) yield* runRetirementHooks(retirement);
           yield* markCommittedAndPublish();
           if (rotation !== null) yield* PubSub.publish(rotationHub, rotation);
         } else {
@@ -1796,15 +1807,9 @@ const make = Effect.gen(function* () {
                   threadId,
                 });
                 if (activeBinding !== null) {
-                  yield* sql`
-                    UPDATE shuv_lead_bindings
-                    SET state = 'retired', retired_at = ${nowIso}
-                    WHERE home_environment_id = ${activeBinding.lead.homeEnvironmentId}
-                      AND lead_id = ${activeBinding.lead.leadId} AND generation = ${activeBinding.generation}
-                  `.pipe(mapPersistenceError("Failed to retire removed thread lead binding."));
-                  yield* supersedeDeliveries(activeBinding.lead, nowIso);
-                  detached.push(...(yield* detachDirectChildren(activeBinding.lead, nowIso)));
-                  retiredBinding = { ...activeBinding, state: "retired", retiredAt: nowIso };
+                  const retired = yield* retireBindingLocked(activeBinding, nowIso);
+                  detached.push(...retired.detachedChildren);
+                  retiredBinding = retired.retiredBinding;
                   changed = true;
                 }
 
@@ -1850,23 +1855,7 @@ const make = Effect.gen(function* () {
                   ),
               ),
             );
-          if (txResult.retiredBinding !== null) {
-            const hooks = yield* Ref.get(retirementHooks);
-            const event: LeadRetirementEvent = {
-              lead: txResult.retiredBinding.lead,
-              retiredBinding: txResult.retiredBinding,
-            };
-            for (const hook of hooks) {
-              yield* hook(event).pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("lead retirement hook failed", {
-                    lead: event.lead,
-                    cause,
-                  }),
-                ),
-              );
-            }
-          }
+          if (txResult.retiredBinding !== null) yield* runRetirementHooks(txResult.retiredBinding);
           if (txResult.changed) {
             yield* markCommittedAndPublish();
           }
@@ -1981,6 +1970,7 @@ const make = Effect.gen(function* () {
               changed: false,
               detached: [] as Array<SupervisionEdge>,
               cancellingEventKeys: [] as Array<string>,
+              retiredBindings: [] as Array<LeadBinding>,
             };
           }
           const threadModes: VerifiedTargetInfo = {
@@ -1989,6 +1979,7 @@ const make = Effect.gen(function* () {
           };
           const detached: Array<SupervisionEdge> = [];
           const cancellingEventKeys: Array<string> = [];
+          const retiredBindings: LeadBinding[] = [];
           let markerChanged = false;
           const emptyRemoteCache: RemoteInspectionMap = new Map();
           const ignoreUnavailable = <A>(ef: Effect.Effect<A, LeadSupervisionError>) =>
@@ -2020,7 +2011,9 @@ const make = Effect.gen(function* () {
             if (parentActive.target.environmentId !== hereId) {
               const entry = inspected?.get(remoteTargetKey(parentActive.target));
               if (entry?.kind === "cleanup_allowed" && entry.confirmedUnavailable) {
-                yield* detachForModeViolation(edgeRow, parentRef, source);
+                const retired = yield* retireBindingLocked(parentActive, nowIso);
+                detached.push(...retired.detachedChildren);
+                retiredBindings.push(retired.retiredBinding);
               } else if (
                 entry?.kind === "active" &&
                 entry.projectId === parentActive.target.projectId &&
@@ -2135,6 +2128,7 @@ const make = Effect.gen(function* () {
 
           return {
             changed: detached.length > 0 || markerChanged,
+            retiredBindings,
             detached,
             cancellingEventKeys,
           };
@@ -2157,6 +2151,7 @@ const make = Effect.gen(function* () {
             ),
         ),
       );
+    for (const binding of txResult.retiredBindings) yield* runRetirementHooks(binding);
     yield* runModeDetachHooks(threadId, txResult.cancellingEventKeys);
     if (txResult.changed) {
       yield* markCommittedAndPublish();

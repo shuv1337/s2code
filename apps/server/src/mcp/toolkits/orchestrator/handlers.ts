@@ -16,6 +16,7 @@ import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { DispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as LeadSupervision from "../../../orchestration-v2/LeadSupervision.ts";
 import * as OrchestratorWeights from "../../../orchestration-v2/OrchestratorWeights.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
@@ -624,10 +625,18 @@ const handlers = {
             message: "Supervisor delivery service is unavailable on this environment.",
           });
         }
+        const limit = yield* DispatchModeLimit;
+        if (!limit)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "A linked wake requires an authenticated dispatch limit.",
+          });
         return yield* deliveryOption.value
           .receiveInboundWake({
             peerSessionId,
             ...input,
+            maxRuntimeMode: limit.runtimeMode,
+            maxInteractionMode: limit.interactionMode,
             authorizeTarget: makeLinkedPeerTargetAuthorizer(caller),
             authorizeCancelTarget: makeLinkedPeerCancelAuthorizer(caller),
           })

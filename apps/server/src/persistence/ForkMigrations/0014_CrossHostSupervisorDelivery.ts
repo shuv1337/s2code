@@ -30,6 +30,8 @@ export default Effect.gen(function* () {
       admitted_edge_revision INTEGER,
       required_runtime_mode TEXT CHECK (required_runtime_mode IN ('approval-required', 'auto-accept-edits', 'auto', 'full-access')),
       required_interaction_mode TEXT CHECK (required_interaction_mode IN ('plan', 'default')),
+      max_runtime_mode TEXT CHECK (max_runtime_mode IN ('approval-required', 'auto-accept-edits', 'auto', 'full-access')),
+      max_interaction_mode TEXT CHECK (max_interaction_mode IN ('plan', 'default')),
       cancellation_kind TEXT CHECK (cancellation_kind IN ('transfer', 'final')),
       admission_origin TEXT NOT NULL DEFAULT 'local' CHECK (admission_origin IN ('local', 'inbound')),
       inbound_peer_session_id TEXT,

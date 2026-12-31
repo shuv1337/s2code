@@ -3,9 +3,13 @@ import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/pr
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-import { belowMinimumModes, type DispatchModes } from "./DispatchModeLimit.ts";
+import {
+  belowMinimumModes,
+  exceededDispatchModeLimit,
+  type DispatchModes,
+} from "./DispatchModeLimit.ts";
 
-export const WAKE_MODE_REFUSAL = "Supervisor wake requires a broader execution mode.";
+export const WAKE_MODE_REFUSAL = "Supervisor wake is outside the permitted execution modes.";
 export const WAKE_WITHDRAWN = "Supervisor wake was withdrawn.";
 
 export const readSupervisorWakeGate = Effect.fnUntraced(function* (
@@ -17,13 +21,16 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
 ) {
   const [row] = yield* sql<{
     state: string;
+    admission_origin: string;
+    max_runtime_mode: RuntimeMode | null;
+    max_interaction_mode: ProviderInteractionMode | null;
     active: number;
     required_runtime_mode: RuntimeMode | null;
     required_interaction_mode: ProviderInteractionMode | null;
     runtime_mode: RuntimeMode | null;
     interaction_mode: ProviderInteractionMode | null;
   }>`
-    SELECT wake.state, required_runtime_mode, required_interaction_mode, source.runtime_mode, source.interaction_mode,
+    SELECT wake.state, wake.admission_origin, max_runtime_mode, max_interaction_mode, required_runtime_mode, required_interaction_mode, source.runtime_mode, source.interaction_mode,
       CASE WHEN wake.admission_origin = 'inbound' THEN EXISTS (
         SELECT 1 FROM orchestration_v2_projection_threads AS target
         WHERE target.thread_id = ${threadId} AND target.project_id = wake.claimed_target_project_id
@@ -45,7 +52,8 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
       AND source.thread_id = wake.source_thread_id
     WHERE claimed_target_thread_id = ${threadId} AND delivery_receipt_id = ${messageId}
     UNION ALL
-    SELECT 'dispatched', required_runtime_mode, required_interaction_mode,
+    SELECT 'dispatched', admission_origin, json_extract(pending_retarget_json, '$.maxRuntimeMode'),
+      json_extract(pending_retarget_json, '$.maxInteractionMode'), required_runtime_mode, required_interaction_mode,
       json_extract(pending_retarget_json, '$.requiredRuntimeMode'),
       json_extract(pending_retarget_json, '$.requiredInteractionMode'),
       EXISTS (SELECT 1 FROM orchestration_v2_projection_threads AS target
@@ -63,6 +71,16 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
   }
   if (!row.active || (row.state !== "dispatched" && row.state !== "acknowledged")) {
     return { refusal: WAKE_WITHDRAWN };
+  }
+  if (row.admission_origin === "inbound") {
+    if (row.max_runtime_mode === null || row.max_interaction_mode === null)
+      return { refusal: WAKE_MODE_REFUSAL };
+    const limit = { runtimeMode: row.max_runtime_mode, interactionMode: row.max_interaction_mode };
+    if (
+      exceededDispatchModeLimit(limit, modes) ||
+      (turnModes && exceededDispatchModeLimit(limit, turnModes))
+    )
+      return { refusal: WAKE_MODE_REFUSAL };
   }
   const minimum = {
     minRuntimeMode: row.required_runtime_mode,

@@ -557,6 +557,8 @@ describe("runMigrations", () => {
           "state",
           "required_runtime_mode",
           "required_interaction_mode",
+          "max_runtime_mode",
+          "max_interaction_mode",
           "cancellation_kind",
         ]) {
           assert.isTrue(

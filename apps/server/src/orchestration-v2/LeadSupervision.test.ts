@@ -1510,6 +1510,7 @@ describe("LeadSupervision", () => {
   it.effect(
     "allows an authorized controller with caller mode ceilings to retire, rotate away from, or detach a remote lead after link removal, expiry, disable, or read-only downgrade",
     () => {
+      let changedBeforeSend = false;
       const linksState = new Map<EnvironmentId, PeerLink>();
       let linksDisabled: string | undefined = undefined;
       const remoteThreads = new Map<
@@ -1559,6 +1560,16 @@ describe("LeadSupervision", () => {
         PeerMcpClient.PeerMcpClient,
         PeerMcpClient.PeerMcpClient.of({
           call: (input) => {
+            if (changedBeforeSend) {
+              changedBeforeSend = false;
+              return Effect.fail(
+                new PeerMcpClient.PeerLinkChanged({
+                  beforeSend: true,
+                  code: "capability_denied",
+                  message: "Re-paired during inspection",
+                }),
+              );
+            }
             const threadId = input.arguments.threadId as ThreadId;
             const found = remoteThreads.get(`${input.environmentId}:${threadId}`);
             if (found === undefined) {
@@ -1662,6 +1673,7 @@ describe("LeadSupervision", () => {
           fullControllerOpts,
         );
 
+        changedBeforeSend = true;
         const liveDenied = yield* Effect.flip(
           supervision.dispatch(
             {

@@ -45,6 +45,7 @@ import {
   supervisorWakeEventKey,
   supervisedSubjectKey,
 } from "@t3tools/contracts/leadSupervision";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
@@ -371,6 +372,150 @@ describe("SupervisorDelivery", () => {
     ).pipe(Effect.provide(makeTestLayer())),
   );
 
+  it.effect("retains a remote claim without a receipt when the drain scanned a local target", () =>
+    Effect.gen(function* () {
+      const { queue, supervision, delivery, sql } = yield* busySupervisor;
+      yield* queue("rotating");
+      // Another drain completed the transfer after this scan and lost the peer's reply.
+      const lock = supervision.withLock;
+      using _lock = vi
+        .spyOn(supervision, "withLock")
+        .mockImplementationOnce(<A, E, R>(work: Effect.Effect<A, E, R>) =>
+          lock(
+            sql`UPDATE shuv_supervisor_deliveries SET claimed_target_environment_id = ${REMOTE_ENV},
+          claimed_peer_link_id = 'original', claimed_target_project_id = ${PROJECT_A}, claimed_generation = 2,
+          delivery_receipt_id = NULL`.pipe(Effect.orDie, Effect.andThen(work)),
+          ),
+        );
+      yield* delivery.drain();
+      expect(yield* delivery.getDelivery(TrimmedNonEmptyString.make("rotating"))).toMatchObject({
+        state: "dispatched",
+        claimedGeneration: 2,
+        deliveryReceiptId: null,
+      });
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect.each(["queue", "provider", "replacement"] as const)(
+    "enforces the authenticated inbound ceiling at %s start after a mode raise",
+    (phase) =>
+      Effect.gen(function* () {
+        const {
+          engine,
+          delivery,
+          threadId,
+          worker,
+          now,
+          finish,
+          start,
+          promote,
+          projections,
+          sql,
+        } = yield* busySupervisor;
+        const setMode = (runtimeMode: "auto" | "full-access") =>
+          engine.dispatch({
+            type: "thread.runtime-mode.set",
+            threadId,
+            runtimeMode,
+            commandId: CommandId.make("mode:" + runtimeMode),
+          });
+        yield* setMode("auto");
+        const taskId = NodeId.make("task:ceiling");
+        const wake = {
+          eventKey: supervisorWakeEventKey({
+            sourceEnvironmentId: REMOTE_ENV,
+            sourceThreadId: worker,
+            eventKind: "completion",
+            subjectId: taskId,
+            terminalOccurrence: "settled",
+          }),
+          recipient: leadRef("lead:peer", REMOTE_ENV),
+          source: { environmentId: REMOTE_ENV, threadId: worker },
+          kind: "completion" as const,
+          taskId,
+          summary: TrimmedNonEmptyString.make("Completed"),
+          text: TrimmedNonEmptyString.make("Done"),
+          createdAt: IsoDateTime.make(DateTime.formatIso(now)),
+        };
+        const input = {
+          wake,
+          peerSessionId: "ceiling",
+          target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId },
+          requiredRuntimeMode: "auto",
+          requiredInteractionMode: "plan",
+          maxRuntimeMode: "auto",
+          maxInteractionMode: "default",
+          generation: PositiveInt.make(1),
+        } as const;
+        const receipt = yield* delivery.receiveInboundWake(input);
+        const queued = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(
+          (r) => r.userMessageId === receipt.deliveryReceiptId,
+        )!;
+        expect(queued.status).toBe("queued");
+        const allowed = { runtimeMode: "auto", interactionMode: "default" } as const;
+        const elevated = { ...allowed, runtimeMode: "full-access" } as const;
+        expect(
+          yield* readSupervisorWakeGate(sql, threadId, queued.userMessageId!, allowed, allowed),
+        ).toEqual({ refusal: undefined });
+        expect(
+          yield* readSupervisorWakeGate(sql, threadId, queued.userMessageId!, allowed, elevated),
+        ).toEqual({ refusal: WAKE_MODE_REFUSAL });
+        const deny = () =>
+          Effect.fail(
+            new SupervisorDelivery.SupervisorDeliveryError({
+              reason: "capability_denied",
+              detail: TrimmedNonEmptyString.make("Denied"),
+            }),
+          );
+        for (const auth of [{ authorizeTarget: deny }, { authorizeCancelTarget: deny }]) {
+          expect(
+            (yield* Effect.flip(
+              delivery.receiveInboundWake({ ...input, ...auth, generation: PositiveInt.make(2) }),
+            )).reason,
+          ).toBe("capability_denied");
+          expect(
+            yield* sql`SELECT state,pending_retarget_json FROM shuv_supervisor_deliveries`,
+          ).toEqual([{ state: "dispatched", pending_retarget_json: null }]);
+        }
+        if (phase === "replacement") {
+          // Dispatch committed before the receiver promoted its pending receipt.
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'superseding',
+              pending_retarget_json = ${JSON.stringify({ ...input, receipt: queued.userMessageId, maxInteractionMode: "plan" })},
+              delivery_receipt_id = NULL, max_runtime_mode = 'full-access'`;
+          const plan = { ...allowed, interactionMode: "plan" } as const;
+          expect(yield* readSupervisorWakeGate(sql, threadId, queued.userMessageId!, plan)).toEqual(
+            { refusal: undefined },
+          );
+          expect(
+            yield* readSupervisorWakeGate(sql, threadId, queued.userMessageId!, allowed),
+          ).toEqual({ refusal: WAKE_MODE_REFUSAL });
+          expect(
+            yield* readSupervisorWakeGate(sql, threadId, queued.userMessageId!, {
+              ...elevated,
+              interactionMode: "plan",
+            }),
+          ).toEqual({ refusal: WAKE_MODE_REFUSAL });
+        }
+        if (phase !== "provider") {
+          yield* setMode("full-access");
+          expect(yield* Effect.flip(promote(queued.id, "ceiling-steer"))).toMatchObject({
+            cause: WAKE_MODE_REFUSAL,
+          });
+        }
+        yield* finish;
+        yield* start(queued.id);
+        if (phase === "provider") {
+          expect((yield* projections.getRun(threadId, queued.id))?.status).toBe("starting");
+          yield* setMode("full-access");
+          yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain(10);
+        }
+        expect(yield* projections.getRun(threadId, queued.id)).toMatchObject({
+          status: "cancelled",
+          startedAt: null,
+        });
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
   it.effect(
     "checks both started modes even when the thread now allows full access and default interaction",
     () =>
@@ -415,7 +560,7 @@ describe("SupervisorDelivery", () => {
           }
           expect(yield* Effect.flip(promote(queued.id, "same-command"))).toMatchObject({
             _tag: "OrchestratorDispatchError",
-            cause: expect.stringContaining("broader execution mode"),
+            cause: WAKE_MODE_REFUSAL,
           });
         }
       }).pipe(Effect.provide(makeTestLayer())),
@@ -2954,6 +3099,8 @@ describe("SupervisorDelivery", () => {
 
           const firstFailure = yield* Effect.flip(
             delivery.receiveInboundWake({
+              maxRuntimeMode: "full-access",
+              maxInteractionMode: "default",
               requiredRuntimeMode: "full-access",
               requiredInteractionMode: "default",
               peerSessionId,
@@ -2980,6 +3127,8 @@ describe("SupervisorDelivery", () => {
           expect(seenCommandIds).toHaveLength(1);
 
           const secondResult = yield* delivery.receiveInboundWake({
+            maxRuntimeMode: "full-access",
+            maxInteractionMode: "default",
             peerSessionId,
             wake,
             target,
@@ -3022,6 +3171,8 @@ describe("SupervisorDelivery", () => {
           ]);
           const deliver = (generation: number, to = target) =>
             delivery.receiveInboundWake({
+              maxRuntimeMode: "full-access",
+              maxInteractionMode: "default",
               peerSessionId,
               wake,
               target: to,
@@ -3045,8 +3196,17 @@ describe("SupervisorDelivery", () => {
           });
           expect(
             yield* sql`SELECT json_extract(pending_retarget_json, '$.requiredRuntimeMode') AS runtime,
-            json_extract(pending_retarget_json, '$.requiredInteractionMode') AS interaction FROM shuv_supervisor_deliveries`,
-          ).toEqual([{ runtime: "full-access", interaction: "default" }]);
+            json_extract(pending_retarget_json, '$.requiredInteractionMode') AS interaction,
+            json_extract(pending_retarget_json, '$.maxRuntimeMode') AS maxRuntime,
+            json_extract(pending_retarget_json, '$.maxInteractionMode') AS maxInteraction FROM shuv_supervisor_deliveries`,
+          ).toEqual([
+            {
+              runtime: "full-access",
+              interaction: "default",
+              maxRuntime: "full-access",
+              maxInteraction: "default",
+            },
+          ]);
           expect((yield* deliver(4)).claimedGeneration).toBe(4);
           duringReplacement = undefined;
           const weak = ThreadId.make("thread:weak");
@@ -3325,6 +3485,8 @@ describe("SupervisorDelivery", () => {
       let loseReplacement = false;
       let onReply: Effect.Effect<void> | undefined;
       let narrow = false;
+      let archived = false;
+      let offline = false;
       const calls: Array<{
         environmentId: EnvironmentId;
         tool: string;
@@ -3345,10 +3507,18 @@ describe("SupervisorDelivery", () => {
         PeerMcpClient.PeerMcpClient.of({
           call: (input) => {
             expect(input.expectedLinkIdentity).toBe(paired);
+            if (input.tool === "t3_lead_target_inspect" && offline)
+              return Effect.fail(
+                PeerMcpClient.PeerTransportFailure.from({
+                  kind: "unreachable",
+                  label: "offline",
+                  urls: ["https://offline.example"],
+                }),
+              );
             if (input.tool === "t3_lead_target_inspect")
               return Effect.succeed({
                 exists: true,
-                active: true,
+                active: !archived,
                 projectId: PROJECT_A,
                 linkAccess: "full-access",
                 runtimeMode: narrow ? "approval-required" : "full-access",
@@ -3381,6 +3551,13 @@ describe("SupervisorDelivery", () => {
                 claimedGeneration: input.arguments.expectedGeneration,
                 fenced: true,
               } as never);
+            if (input.arguments.generation === 8)
+              return Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "thread_not_sendable",
+                  message: "Replacement refused",
+                }),
+              );
             if (loseReplacement)
               return Effect.fail(PeerMcpClient.PeerTransportFailure.from({ kind: "replyLost" }));
             return Effect.succeed({
@@ -3434,8 +3611,19 @@ describe("SupervisorDelivery", () => {
         });
         yield* createThread(worker);
         yield* bind(1, target(a, 1), null);
+        yield* supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("attach-initial"),
+          child: workerSubject(worker),
+          expectedParent: null,
+          expectedRevision: 0,
+          parent: lead,
+        });
         const { eventKey } = wake("task:original");
-        yield* delivery.enqueueWake(wake("task:original"));
+        yield* delivery.enqueueWake({
+          ...wake("task:original"),
+          expectedEdge: { childKey: supervisedSubjectKey(workerSubject(worker)), revision: 1 },
+        });
         yield* drainHung;
         expect(yield* delivery.getDelivery(eventKey)).toMatchObject({
           state: "dispatched",
@@ -3483,17 +3671,37 @@ describe("SupervisorDelivery", () => {
           },
         });
         yield* bind(4, target(a, 4), target(a, 3));
+        offline = true;
+        yield* supervision.revalidateThreadModes(worker);
+        expect(
+          (yield* supervision.getSupervisorForThread(wake("task:original").source))?.edge
+            .revalidationPending,
+        ).toBe(true);
+        offline = false;
         loseReplacement = true;
         yield* delivery.drain();
+        expect(calls.at(-1)).toMatchObject({
+          tool: "t3_lead_wake_deliver",
+          arguments: { generation: 4 },
+        });
         expect(
           yield* sql`SELECT claimed_generation, uncertain_replacement_generation FROM shuv_supervisor_deliveries`,
         ).toEqual([{ claimed_generation: 3, uncertain_replacement_generation: 4 }]);
-        yield* supervision.dispatch({
-          type: "lead.retire",
-          commandId: CommandId.make("retire:4"),
-          lead,
-          expectedGeneration: PositiveInt.make(4),
-        });
+        archived = true;
+        expect(yield* supervision.revalidateThreadModes(worker)).toHaveLength(1);
+        expect(yield* supervision.getActiveBinding(lead)).toBeNull();
+        expect(
+          yield* sql`SELECT state, cancellation_kind, required_runtime_mode, required_interaction_mode
+          FROM shuv_supervisor_deliveries`,
+        ).toEqual([
+          {
+            state: "superseding",
+            cancellation_kind: "transfer",
+            required_runtime_mode: "full-access",
+            required_interaction_mode: "default",
+          },
+        ]);
+        archived = false;
         yield* TestClock.adjust(Duration.minutes(6));
         yield* delivery.drain();
         expect(calls.at(-1)).toMatchObject({
@@ -3504,6 +3712,14 @@ describe("SupervisorDelivery", () => {
         yield* bind(5, target(a, 5), null);
         yield* TestClock.adjust(Duration.minutes(6));
         yield* delivery.drain();
+        expect(calls.at(-1)).toMatchObject({
+          tool: "t3_lead_wake_deliver",
+          arguments: {
+            generation: 5,
+            requiredRuntimeMode: "full-access",
+            requiredInteractionMode: "default",
+          },
+        });
         const before = calls.length;
         paired = "different";
         yield* TestClock.adjust(Duration.minutes(6));
@@ -3529,7 +3745,7 @@ describe("SupervisorDelivery", () => {
           commandId: CommandId.make("attach-topology"),
           child: workerSubject(worker),
           expectedParent: null,
-          expectedRevision: NonNegativeInt.make(0),
+          expectedRevision: NonNegativeInt.make(2),
           parent: lead,
         });
         narrow = true;
@@ -3545,6 +3761,28 @@ describe("SupervisorDelivery", () => {
           arguments: { reason: "final", expectedGeneration: 6 },
         });
         expect((yield* delivery.getDelivery(late.eventKey))?.state).toBe("cancelled");
+
+        // Rotate between claiming the first send and planning its peer call.
+        narrow = false;
+        const refused = wake("task:refused");
+        yield* delivery.enqueueWake(refused);
+        const lock = supervision.withLock;
+        using _lock = vi
+          .spyOn(supervision, "withLock")
+          .mockImplementationOnce(<A, E, R>(work: Effect.Effect<A, E, R>) =>
+            lock(work).pipe(Effect.tap(bind(8, target(a, 8), target(a, 7)).pipe(Effect.orDie))),
+          );
+        yield* delivery.drain();
+        expect(yield* delivery.getDelivery(refused.eventKey)).toMatchObject({
+          state: "cancelling",
+          claimedGeneration: 7,
+        });
+        yield* delivery.drain();
+        expect(calls.at(-1)).toMatchObject({
+          tool: "t3_lead_wake_cancel",
+          arguments: { reason: "transfer", expectedGeneration: 8 },
+        });
+        expect((yield* delivery.getDelivery(refused.eventKey))?.state).toBe("blocked");
       }).pipe(Effect.provide(makeTestLayer().pipe(Layer.provide(layers))));
     },
   );

@@ -5958,6 +5958,11 @@ it.effect(
         const deliveredJson = JSON.parse((delivered.content[0] as { text: string }).text);
         expect(["queued", "observed"]).toContain(deliveredJson.status);
         expect(deliveredJson.claimedGeneration).toBe(1);
+        const sql = Context.get(database, SqlClient.SqlClient);
+        expect(
+          yield* sql`SELECT max_runtime_mode, max_interaction_mode FROM shuv_supervisor_deliveries
+          WHERE inbound_peer_session_id = ${fencedLinkSession}`,
+        ).toEqual([{ max_runtime_mode: "auto", max_interaction_mode: "default" }]);
 
         yield* a.orchestrator.dispatch({
           type: "thread.runtime-mode.set",
