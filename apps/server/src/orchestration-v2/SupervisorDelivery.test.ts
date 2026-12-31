@@ -470,6 +470,10 @@ describe("SupervisorDelivery", () => {
               yield* readSupervisorWakeGate(sql, threadId, queued.userMessageId!, modes),
             ).toEqual({ refusal: WAKE_MODE_REFUSAL });
           }
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'pending', delivery_receipt_id = NULL`;
+          expect((yield* Effect.flip(delivery.receiveInboundWake(wide))).reason).toBe(
+            "persistence_error",
+          );
           return;
         }
         expect(
@@ -3522,7 +3526,7 @@ describe("SupervisorDelivery", () => {
       let paired = "original";
       let hang = true;
       let loseReplacement = false;
-      let onReply: Effect.Effect<void> | undefined;
+      let onReply: Effect.Effect<void, OrchestratorMcpFailure> | undefined;
       let narrow = false;
       let archived = false;
       let offline = false;
@@ -3590,7 +3594,7 @@ describe("SupervisorDelivery", () => {
                 claimedGeneration: input.arguments.expectedGeneration,
                 fenced: true,
               } as never);
-            if (input.arguments.generation === 8)
+            if (archived || input.arguments.generation === 8)
               return Effect.fail(
                 new OrchestratorMcpFailure({
                   code: "thread_not_sendable",
@@ -3755,11 +3759,12 @@ describe("SupervisorDelivery", () => {
           arguments: { generation: 4 },
         });
         archived = true;
-        expect(yield* supervision.revalidateThreadModes(worker)).toHaveLength(1);
+        yield* delivery.enqueueWake(wake("task:archived"));
+        yield* delivery.drain();
         expect(yield* supervision.getActiveBinding(lead)).toBeNull();
         expect(
           yield* sql`SELECT state, cancellation_kind, required_runtime_mode, required_interaction_mode
-          FROM shuv_supervisor_deliveries`,
+          FROM shuv_supervisor_deliveries WHERE event_key = ${eventKey}`,
         ).toEqual([
           {
             state: "superseding",
@@ -3779,7 +3784,10 @@ describe("SupervisorDelivery", () => {
         yield* bind(5, target(a, 5), null);
         yield* TestClock.adjust(Duration.minutes(6));
         yield* delivery.drain();
-        expect(calls.at(-1)).toMatchObject({
+        const original = calls.findLast(
+          (call) => (call.arguments.wake as SupervisorWakePayload)?.eventKey === eventKey,
+        );
+        expect(original).toMatchObject({
           tool: "t3_lead_wake_deliver",
           arguments: {
             generation: 5,
@@ -3850,6 +3858,14 @@ describe("SupervisorDelivery", () => {
           arguments: { reason: "transfer", expectedGeneration: 8 },
         });
         expect((yield* delivery.getDelivery(refused.eventKey))?.state).toBe("blocked");
+        const unsent = wake("task:unsent");
+        yield* delivery.enqueueWake(unsent);
+        onReply = bind(9, target(b, 9), target(a, 8)).pipe(
+          Effect.orDie,
+          Effect.andThen(PeerMcpClient.PeerTransportFailure.from({ kind: "sessionNotStarted" })),
+        );
+        yield* delivery.drain();
+        expect((yield* delivery.getDelivery(unsent.eventKey))?.state).toBe("pending");
       }).pipe(Effect.provide(makeTestLayer().pipe(Layer.provide(layers))));
     },
   );

@@ -7,6 +7,7 @@ import {
 import { isProjectAssignment, projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import {
   isProjectDispatchParent,
+  linkOriginIsFenced,
   isProviderNativeSubagentThread,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
@@ -604,8 +605,20 @@ const handlers = {
         thread.archivedAt === null &&
         thread.handoff?.state !== "departed" &&
         !isProviderNativeSubagentThread(thread);
+      const effectiveLimits = isProjectAssignment(thread.id)
+        ? yield* resolveProjectAssignmentLimits(caller.scope, caller.limits, thread.projectId)
+        : caller.limits;
+      if (active && thread.linkOrigin && linkOriginIsFenced(thread.linkOrigin))
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "A fenced thread cannot answer requests in the source environment.",
+        });
       return {
-        linkAccess,
+        linkAccess:
+          linkAccess === "read-only" ||
+          (effectiveLimits.interactionMode === "plan" && thread.interactionMode !== "plan")
+            ? "read-only"
+            : effectiveLimits.runtimeMode,
         exists: true,
         active,
         projectId: thread.projectId,

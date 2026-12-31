@@ -5844,13 +5844,20 @@ it.effect(
           interactionMode: "default",
         });
 
+        const capped = yield* a.call(
+          "t3_lead_target_inspect",
+          { threadId: parentThreadId },
+          McpInvocationContext.withRuntimeModeCeiling(fullPeerScope, "auto"),
+        );
+        const result = JSON.parse((capped.content[0] as { text: string }).text);
+        expect(result).toEqual({ ...inspectedJson, linkAccess: "auto" });
         expect(
           (yield* a.call(
             "t3_lead_target_inspect",
             { threadId: linkedAutoThread },
             fencedAutoPeerScope,
           )).isError,
-        ).toBe(false);
+        ).toBe(true);
         expect(
           (yield* a.call(
             "t3_lead_target_inspect",

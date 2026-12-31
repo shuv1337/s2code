@@ -1209,24 +1209,30 @@ const make = Effect.gen(function* () {
 
         const modes = strictestModes(row, pending, input);
         const now = DateTime.formatIso(yield* DateTime.now);
-        if (row && generation === claimedGeneration && row.state === "dispatched") {
+        let { maxRuntimeMode, maxInteractionMode } = input;
+        if (row && generation === highest) {
+          const runtime = pending?.maxRuntimeMode ?? row.max_runtime_mode;
+          const interaction = pending?.maxInteractionMode ?? row.max_interaction_mode;
+          if (!runtime || !interaction)
+            return yield* failDelivery("capability_denied", "Missing inbound wake limits.");
+          if (isRuntimeModeAbove(maxRuntimeMode, runtime)) maxRuntimeMode = runtime;
+          if (isInteractionModeAbove(maxInteractionMode, interaction))
+            maxInteractionMode = interaction;
+        }
+        const waiting =
+          row?.state === "pending" &&
+          generation === highest &&
+          row.next_retry_at &&
+          row.next_retry_at > now;
+        if (row && (waiting || (generation === claimedGeneration && row.state === "dispatched"))) {
           if (input.authorizeTarget) yield* input.authorizeTarget(target.threadId);
-          const maxRuntimeMode =
-            row.max_runtime_mode !== null &&
-            isRuntimeModeAbove(row.max_runtime_mode, input.maxRuntimeMode)
-              ? input.maxRuntimeMode
-              : row.max_runtime_mode;
-          const maxInteractionMode =
-            row.max_interaction_mode !== null &&
-            isInteractionModeAbove(row.max_interaction_mode, input.maxInteractionMode)
-              ? input.maxInteractionMode
-              : row.max_interaction_mode;
           yield* sql`
             UPDATE shuv_supervisor_deliveries SET required_runtime_mode = ${modes.requiredRuntimeMode},
               required_interaction_mode = ${modes.requiredInteractionMode},
               max_runtime_mode = ${maxRuntimeMode}, max_interaction_mode = ${maxInteractionMode}
             WHERE event_key = ${key}
           `.pipe(mapPersistenceError("Failed to strengthen inbound modes."));
+          if (waiting) return { ...prior, status: "queued", deliveryReceiptId: null };
           const outcome = yield* reconcileLocalDispatchedRowLocked(row, {
             lead: wake.recipient,
             role: "lead",
@@ -1250,13 +1256,6 @@ const make = Effect.gen(function* () {
           }
           return { ...prior, status: "queued" };
         }
-        if (
-          row?.state === "pending" &&
-          generation === highest &&
-          row.next_retry_at &&
-          row.next_retry_at > now
-        )
-          return { ...prior, status: "queued", deliveryReceiptId: null };
         if (row?.state === "blocked" && generation === highest)
           return { ...prior, status: "blocked" };
 
@@ -1270,7 +1269,6 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.result);
         if (valid._tag === "Failure" && (!row || valid.failure.reason === "persistence_error"))
           return yield* valid.failure;
-        const { maxRuntimeMode, maxInteractionMode } = input;
         const intent = { target, generation, ...modes, maxRuntimeMode, maxInteractionMode };
         const encoded = yield* encodePendingRetargetJson(intent).pipe(
           mapPersistenceError("Invalid supervisor replacement."),
@@ -1338,6 +1336,11 @@ const make = Effect.gen(function* () {
             creationSource: "mcp",
           })
           .pipe(
+            Effect.provideService(DispatchModeLimit, {
+              ...(yield* DispatchModeLimit),
+              runtimeMode: maxRuntimeMode,
+              interactionMode: maxInteractionMode,
+            }),
             Effect.provideService(DispatchMinTargetModes, {
               minRuntimeMode: modes.requiredRuntimeMode,
               minInteractionMode: modes.requiredInteractionMode,
@@ -1617,10 +1620,27 @@ const make = Effect.gen(function* () {
         arguments: { wake, target, generation: plan.generation, ...plan.modes },
       })
       .pipe(Effect.timeout(remoteCallTimeout), Effect.interruptible, Effect.result);
+    let revalidate = false;
     yield* leadSupervision.withLock(
       Effect.gen(function* () {
         const row = yield* queryRowByKey(key);
         if (!row || (row.state !== "dispatched" && row.state !== "superseding")) return;
+        const initialClaim = firstSend && row.claimed_generation === plan.generation;
+        const err = response._tag === "Failure" ? response.failure : undefined;
+        if (
+          initialClaim &&
+          (PeerMcpClient.isPeerLinkChanged(err) ||
+            (PeerMcpClient.isPeerTransportFailure(err) &&
+              (err.loss.kind === "sessionNotStarted" ||
+                err.loss.kind === "unreachable" ||
+                (err.loss.kind === "gateway" && !err.loss.toolRequestSent))))
+        ) {
+          return yield* resetToPending(key, {
+            nextRetryAt:
+              row.state === "superseding" ? null : yield* nextBackoffIso(row.attempt_count),
+            lastError: "Wake did not reach the peer.",
+          });
+        }
         const active = yield* leadSupervision
           .getActiveBinding(payload.recipient)
           .pipe(mapPersistenceError("Failed to verify remote generation."));
@@ -1632,18 +1652,16 @@ const make = Effect.gen(function* () {
             row.required_interaction_mode !== plan.modes.requiredInteractionMode
           )
             return;
-          const err = response.failure;
-          if (
-            row.state === "superseding" &&
-            err._tag !== "TimeoutError" &&
+          const refused =
+            response.failure._tag !== "TimeoutError" &&
             [
               "runtime_mode_escalation_denied",
               "interaction_mode_escalation_denied",
               "thread_not_sendable",
               "thread_not_found",
               "capability_denied",
-            ].includes(err.code)
-          ) {
+            ].includes(response.failure.code);
+          if (row.state === "superseding" && refused) {
             // writesThreads can refuse before the receiver sees a replacement. Withdraw the
             // previous generation explicitly, and never assume the earlier send did not commit.
             yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling', cancellation_kind = 'transfer',
@@ -1653,31 +1671,8 @@ const make = Effect.gen(function* () {
             yield* Queue.offer(drainSignal, undefined);
             return;
           }
-          const initialClaim =
-            firstSend && row.state === "dispatched" && row.claimed_generation === plan.generation;
-          if (
-            initialClaim &&
-            (PeerMcpClient.isPeerLinkChanged(err) ||
-              (PeerMcpClient.isPeerTransportFailure(err) &&
-                (err.loss.kind === "sessionNotStarted" ||
-                  err.loss.kind === "unreachable" ||
-                  (err.loss.kind === "gateway" && !err.loss.toolRequestSent))))
-          ) {
-            return yield* resetToPending(key, {
-              nextRetryAt: yield* nextBackoffIso(row.attempt_count),
-              lastError: "Wake did not reach the peer.",
-            });
-          }
-          if (
-            initialClaim &&
-            err._tag !== "TimeoutError" &&
-            [
-              "runtime_mode_escalation_denied",
-              "interaction_mode_escalation_denied",
-              "thread_not_sendable",
-              "thread_not_found",
-            ].includes(err.code)
-          ) {
+          if (initialClaim && refused) {
+            revalidate = true;
             return yield* markBlocked(key, "Remote target refused supervisor wake.");
           }
           return yield* recordRemoteClaimBackoff(row, "Remote wake outcome unknown.");
@@ -1685,6 +1680,7 @@ const make = Effect.gen(function* () {
         const reply = response.success;
         if (reply.status === "observed") return yield* markAcknowledged(key);
         if (reply.status === "blocked" || reply.status === "cancelled") {
+          revalidate = initialClaim && reply.status === "blocked";
           yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'blocked', next_retry_at = NULL,
           last_error = 'Receiver refused supervisor wake.' WHERE event_key = ${key}`.pipe(
             mapPersistenceError("Failed to record remote refusal."),
@@ -1707,6 +1703,10 @@ const make = Effect.gen(function* () {
       `.pipe(mapPersistenceError("Failed to confirm remote supervisor claim."));
       }),
     );
+    if (revalidate && payload.source.environmentId === hereId)
+      yield* leadSupervision
+        .revalidateThreadModes(payload.source.threadId)
+        .pipe(Effect.catch(() => Effect.void));
   });
 
   const processPendingRow = Effect.fnUntraced(function* (eventKey: string) {
