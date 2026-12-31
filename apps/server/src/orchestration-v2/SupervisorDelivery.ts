@@ -41,6 +41,7 @@ import {
   isInteractionModeAbove,
 } from "@t3tools/contracts/providerPolicy";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -484,7 +485,7 @@ const make = Effect.gen(function* () {
     const targetThreadId = ThreadId.make(row.claimed_target_thread_id);
     const receiptMessageId = MessageId.make(row.delivery_receipt_id);
     const finishFailedStart = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
-      if (run.status === "interrupted") return yield* finishUnobserved(isSuperseded);
+      if (run.status !== "failed") return yield* finishUnobserved(isSuperseded);
       if (!isSuperseded) {
         const items = yield* projections
           .getThreadRecords(targetThreadId, ["turnItems"], {
@@ -565,13 +566,26 @@ const make = Effect.gen(function* () {
             Effect.map((opt) => (Option.isSome(opt) ? opt.value : ("read_failed" as const))),
           ));
       if (ownerRun === "read_failed") return "retained";
+      if (ownerRun && ownerRun.userMessageId !== receiptMessageId) {
+        const items = yield* projections
+          .getThreadRecords(targetThreadId, ["turnItems"], {
+            turnItemId: derive.userTurnItem({ messageId: receiptMessageId }),
+          })
+          .pipe(Effect.result);
+        if (items._tag === "Failure") return "retained";
+        const item = items.success.turnItems[0];
+        if (item?.status === "pending") return "retained";
+        if (item?.status === "cancelled") return yield* finishUnobserved(isSuperseded);
+      }
       if (ownerRun !== undefined && isObservedRunStatus(ownerRun.status)) {
         const ackExit = yield* Effect.exit(markAcknowledged(row.event_key));
         return ackExit._tag === "Success" ? "acknowledged" : "retained";
       }
       if (
         ownerRun !== undefined &&
-        (ownerRun.status === "failed" || ownerRun.status === "interrupted") &&
+        (ownerRun.status === "failed" ||
+          ownerRun.status === "interrupted" ||
+          ownerRun.status === "cancelled") &&
         ownerRun.startedAt !== null
       ) {
         // Steering restarts retain the previous prompt's run-level start time.
@@ -648,6 +662,7 @@ const make = Effect.gen(function* () {
         }
         const rereadRun = rereadOpt.value.runs.find((candidate) => candidate.id === run.id);
         if (rereadRun === undefined) return "retained";
+        if (rereadRun.status === "cancelled" && rereadRun.startedAt !== null) return "retained";
         if (isObservedRunStatus(rereadRun.status)) {
           const ackExit = yield* Effect.exit(markAcknowledged(row.event_key));
           return ackExit._tag === "Success" ? "acknowledged" : "retained";
@@ -661,8 +676,7 @@ const make = Effect.gen(function* () {
         }
         return "retained";
       }
-      if (run.status === "cancelled") return yield* finishUnobserved(isSuperseded);
-      if (run.status === "failed" || run.status === "interrupted") {
+      if (run.status === "failed" || run.status === "interrupted" || run.status === "cancelled") {
         if (run.startedAt === null) return yield* finishFailedStart(run);
         const ackExit = yield* Effect.exit(markAcknowledged(row.event_key));
         return ackExit._tag === "Success" ? "acknowledged" : "retained";
@@ -1185,11 +1199,11 @@ const make = Effect.gen(function* () {
                 yield* markCancelled(eventKey);
                 return;
               }
-              if (row.state === "dispatched" || row.state === "superseding") {
+              if (["dispatched", "superseding", "acknowledged"].includes(row.state)) {
                 yield* sql`
                   UPDATE shuv_supervisor_deliveries
                   SET state = 'cancelling', cancellation_kind = 'final'
-                  WHERE event_key = ${eventKey} AND state IN ('dispatched', 'superseding')
+                  WHERE event_key = ${eventKey} AND state IN ('dispatched', 'superseding', 'acknowledged')
                 `.pipe(mapPersistenceError("Failed to withdraw supervisor question."));
               }
               yield* cancelInLock(eventKey);

@@ -29,6 +29,7 @@ import {
 } from "@t3tools/contracts/leadSupervision";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -357,7 +358,10 @@ describe("SupervisorDelivery", () => {
     () =>
       Effect.gen(function* () {
         const { queue, promote, sink, active, attempt, now, threadId } = yield* busySupervisor;
+        const sql = yield* SqlClient.SqlClient;
         const queued = yield* queue("completion");
+        // The source has widened since admission, before the asynchronous detach.
+        yield* sql`UPDATE shuv_supervisor_deliveries SET required_runtime_mode = 'auto', required_interaction_mode = 'plan'`;
         for (const startedModes of [
           { runtimeMode: "auto", interactionMode: "default" },
           { runtimeMode: "full-access", interactionMode: "plan" },
@@ -956,6 +960,19 @@ describe("SupervisorDelivery", () => {
         ],
       });
       expect(yield* history).toEqual([active.userMessageId]);
+      const tail = projections.getTurnItemTail(threadId, {
+        runIds: [run.id],
+        types: ["user_message"],
+        limit: 1,
+      });
+      expect(yield* tail).toHaveLength(0);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = json_set(payload_json, '$.userMessageId', 'replacement') WHERE run_id = ${run.id}`;
+      expect(yield* history).toContain(run.userMessageId);
+      expect(yield* tail).toHaveLength(1);
+      const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+      yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'superseding'`;
+      yield* delivery.drain();
+      expect((yield* delivery.listDeliveries())[0]?.state).toBe("acknowledged");
     }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -2685,6 +2702,20 @@ describe("SupervisorDelivery", () => {
             SET payload_json = json_set(payload_json, '$.runId', ${activeRun.id})
             WHERE thread_id = ${leadG1} AND message_id = ${promoMsg.id}
           `;
+
+          const id = derive.userTurnItem({ messageId: promoMsg.id });
+          yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+            SELECT ${id}, thread_id, ${activeRun.id}, 100, type, 'pending', updated_at,
+              json_set(payload_json, '$.id', ${id}, '$.messageId', ${promoMsg.id}, '$.runId', ${activeRun.id}, '$.status', 'pending')
+            FROM orchestration_v2_projection_turn_items WHERE thread_id = ${leadG1} AND type = 'user_message' LIMIT 1`;
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(promoKey))?.state).toBe("dispatched");
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling', cancellation_kind = 'final' WHERE event_key = ${promoKey}`;
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(promoKey))?.state).toBe("cancelling");
+          yield* sql`UPDATE orchestration_v2_projection_turn_items SET status = 'completed', payload_json = json_set(payload_json, '$.status', 'completed')
+            WHERE json_extract(payload_json, '$.messageId') = ${promoMsg.id}`;
 
           // Rotate leadG1 -> leadG2 -> promoted wake must stay acknowledged on gen 1, NOT resent to leadG2!
           yield* supervision.dispatch({

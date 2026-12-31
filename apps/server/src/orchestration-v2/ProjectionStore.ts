@@ -8769,6 +8769,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }
     });
 
+    const abandonedWake = (
+      runId: RunId | Statement.Fragment,
+      messageId: MessageId | Statement.Fragment,
+    ) => sql`
+      SELECT 1 FROM orchestration_v2_projection_runs AS r
+      LEFT JOIN orchestration_v2_projection_run_attempts AS a
+        ON a.attempt_id = json_extract(r.payload_json, '$.activeAttemptId')
+      WHERE r.run_id = ${runId} AND r.status IN ('failed', 'interrupted', 'cancelled')
+        AND (json_extract(r.payload_json, '$.startedAt') IS NULL OR
+          (json_extract(r.payload_json, '$.userMessageId') = ${messageId}
+            AND json_extract(a.payload_json, '$.reason') = 'steering_restart'
+            AND json_extract(a.payload_json, '$.startedAt') IS NULL))
+    `;
+
     // Sort only keys, never payloads. A single SQLite snapshot keeps rowids stable across pages.
     const visitHistory = Effect.fn("ProjectionStore.visitHistory")(
       function* (
@@ -8790,15 +8804,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             item.messageId.startsWith("message:supervisor-wake:")
           ) {
             if (item.status !== "completed" || item.runId === null) return;
-            const [abandoned] = yield* sql`
-              SELECT 1 FROM orchestration_v2_projection_runs AS r
-              LEFT JOIN orchestration_v2_projection_run_attempts AS a
-                ON a.attempt_id = json_extract(r.payload_json, '$.activeAttemptId')
-              WHERE r.run_id = ${item.runId} AND r.status IN ('failed', 'interrupted', 'cancelled')
-                AND (json_extract(r.payload_json, '$.startedAt') IS NULL OR
-                  (json_extract(r.payload_json, '$.userMessageId') = ${item.messageId}
-                    AND a.attempt_id IS NOT NULL AND json_extract(a.payload_json, '$.startedAt') IS NULL))
-            `;
+            const [abandoned] = yield* abandonedWake(item.runId, item.messageId);
             if (abandoned) return;
           }
           consume(item);
@@ -8981,7 +8987,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         // rows are rejected without a table read. A list of matching rowids (the run index, or a
         // UNION for imported rows) would be built in full before the limit applies.
         const rows = yield* sql<PayloadRow>`
-          SELECT payload_json FROM orchestration_v2_projection_turn_items
+          SELECT payload_json FROM orchestration_v2_projection_turn_items AS item
             INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
           WHERE thread_id = ${threadId}
             AND inline_work_output >= 0
@@ -9001,6 +9007,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     FROM json_each(${encodeIdList(runIds)}) AS wanted
                   )`
             }
+            AND CASE WHEN type = 'user_message' AND json_extract(payload_json, '$.messageId') GLOB 'message:supervisor-wake:*'
+              THEN run_id IS NOT NULL AND json_extract(payload_json, '$.status') = 'completed'
+                AND NOT EXISTS (${abandonedWake(sql`item.run_id`, sql`json_extract(item.payload_json, '$.messageId')`)})
+              ELSE 1 END
           ORDER BY ordinal DESC, turn_item_id DESC
           LIMIT ${input.limit}
         `;

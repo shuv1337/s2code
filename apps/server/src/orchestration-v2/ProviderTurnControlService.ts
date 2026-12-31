@@ -1,6 +1,7 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
+  EventId,
   MessageId,
   ProviderSessionId,
   ProviderThreadId,
@@ -11,12 +12,14 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
-import type * as DateTime from "effect/DateTime";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -25,6 +28,7 @@ import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { readSupervisorWakeGate } from "./SupervisorWakeGate.ts";
 
 const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
 
@@ -108,6 +112,7 @@ export const layer: Layer.Layer<
   ProviderTurnControlServiceV2,
   never,
   | EventSink.EventSinkV2
+  | SqlClient.SqlClient
   | McpAppModelContext.McpAppModelContext
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
@@ -115,6 +120,7 @@ export const layer: Layer.Layer<
   ProviderTurnControlServiceV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
@@ -444,6 +450,38 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          if (input.messageId.startsWith("message:supervisor-wake:")) {
+            const { threadId, messageId } = input;
+            const { thread, attempts, turnItems } = yield* projections.getThreadRecords(
+              threadId,
+              ["attempts", "turnItems"],
+              {
+                attemptIds: run.activeAttemptId ? [run.activeAttemptId] : [],
+                turnItemId: derive.userTurnItem({ messageId }),
+              },
+            );
+            const item = turnItems[0];
+            if (item?.type !== "user_message" || item.runId !== run.id) return;
+            if (item.status === "cancelled") return;
+            const modes = attempts[0]?.startedModes ?? null;
+            const gate = yield* readSupervisorWakeGate(sql, threadId, messageId, thread, modes);
+            if (gate?.refusal) {
+              const now = yield* DateTime.now;
+              yield* eventSink.write({
+                events: [
+                  {
+                    id: EventId.make(`event:refused-steer:${messageId}`),
+                    type: "turn-item.updated",
+                    threadId,
+                    runId: run.id,
+                    occurredAt: now,
+                    payload: { ...item, status: "cancelled", updatedAt: now },
+                  },
+                ],
+              });
+              return;
+            }
+          }
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,

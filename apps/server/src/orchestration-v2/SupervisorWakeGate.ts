@@ -20,8 +20,10 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
     active: number;
     required_runtime_mode: RuntimeMode | null;
     required_interaction_mode: ProviderInteractionMode | null;
+    runtime_mode: RuntimeMode | null;
+    interaction_mode: ProviderInteractionMode | null;
   }>`
-    SELECT wake.state, required_runtime_mode, required_interaction_mode,
+    SELECT wake.state, required_runtime_mode, required_interaction_mode, source.runtime_mode, source.interaction_mode,
       EXISTS (
         SELECT 1 FROM shuv_lead_bindings AS binding
         WHERE binding.home_environment_id = wake.recipient_home_environment_id
@@ -31,6 +33,13 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
           AND binding.target_thread_id = ${threadId}
       ) AS active
     FROM shuv_supervisor_deliveries AS wake
+    LEFT JOIN shuv_supervision_edges AS edge ON edge.child_key = wake.admitted_child_key
+      AND edge.revision = wake.admitted_edge_revision
+      AND edge.parent_lead_id = wake.recipient_lead_id
+      AND edge.parent_home_environment_id = wake.recipient_home_environment_id
+    LEFT JOIN orchestration_v2_projection_threads AS source ON edge.child_key IS NOT NULL
+      AND wake.source_environment_id = wake.claimed_target_environment_id
+      AND source.thread_id = wake.source_thread_id
     WHERE claimed_target_thread_id = ${threadId} AND delivery_receipt_id = ${messageId}
   `;
   // A transferred or retried claim no longer owns its old receipt.
@@ -46,13 +55,16 @@ export const readSupervisorWakeGate = Effect.fnUntraced(function* (
     minRuntimeMode: row.required_runtime_mode,
     minInteractionMode: row.required_interaction_mode,
   };
+  const live = { minRuntimeMode: row.runtime_mode, minInteractionMode: row.interaction_mode };
   // A legacy claim without a source projection or an attempt without started modes
   // cannot prove it meets the wake's floor.
   const incompatible =
     minimum.minRuntimeMode === null ||
     minimum.minInteractionMode === null ||
     belowMinimumModes(minimum, modes) ||
+    belowMinimumModes(live, modes) ||
     turnModes === null ||
-    (turnModes !== undefined && belowMinimumModes(minimum, turnModes));
+    (turnModes !== undefined &&
+      (belowMinimumModes(minimum, turnModes) || belowMinimumModes(live, turnModes)));
   return { refusal: incompatible ? WAKE_MODE_REFUSAL : undefined };
 });
