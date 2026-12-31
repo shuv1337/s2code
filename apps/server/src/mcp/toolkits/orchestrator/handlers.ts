@@ -625,6 +625,7 @@ const handlers = {
             eventKey: input.eventKey,
             expectedGeneration: input.expectedGeneration,
             target: input.target,
+            reason: input.reason ?? "final",
             authorizeTarget: makeLinkedPeerTargetAuthorizer(caller),
           })
           .pipe(Effect.mapError(mapSupervisorDeliveryError));

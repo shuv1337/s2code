@@ -28,6 +28,8 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -35,6 +37,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -1291,6 +1294,15 @@ describe("LeadSupervision", () => {
           interactionMode: "default",
         });
 
+        const autoRemoteLeadThread = ThreadId.make("thread:remote-auto-lead");
+        remoteThreads.set(`${remoteEnvB}:${autoRemoteLeadThread}`, {
+          exists: true,
+          active: true,
+          projectId: PROJECT_A,
+          runtimeMode: "auto",
+          interactionMode: "default",
+        });
+
         const inactiveRemoteThread = ThreadId.make("thread:remote-archived");
         remoteThreads.set(`${REMOTE_ENV}:${inactiveRemoteThread}`, {
           exists: true,
@@ -1339,7 +1351,25 @@ describe("LeadSupervision", () => {
           reparentCmd("cmd:adopt-narrow-ok", workerSubject(narrowWorker), null, 0, narrowLead),
         );
 
-        // 2. Link access ceiling also applies: auto link -> full-access remote thread => effective auto!
+        // 2. Fail closed at lead.bind when remote thread mode exceeds link.access (full-access thread over auto link)!
+        const overLinkDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:bind-remote-exceeds-link"),
+            lead: leadRef("lead:remote-exceeds-link"),
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: remoteEnvB,
+              projectId: PROJECT_A,
+              threadId: fullRemoteLeadThread,
+            },
+          }),
+        );
+        expect(overLinkDenied.reason).toBe("capability_denied");
+
+        // Binding an auto remote thread over an auto link succeeds, rejects a full-access child, and accepts an auto child.
         const cappedLead = leadRef("lead:remote-auto-capped");
         yield* supervision.dispatch({
           type: "lead.bind",
@@ -1351,7 +1381,7 @@ describe("LeadSupervision", () => {
           target: {
             environmentId: remoteEnvB,
             projectId: PROJECT_A,
-            threadId: fullRemoteLeadThread,
+            threadId: autoRemoteLeadThread,
           },
         });
         const cappedDenied = yield* Effect.flip(
@@ -1696,6 +1726,241 @@ describe("LeadSupervision", () => {
           controllerOpts,
         );
         expect(yield* supervision.getActiveBinding(leadDisabled)).toBeNull();
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "persists pending revalidation when remote inspection is unavailable, rejects remote child lead adoption, and inspects remote peers outside the global lock with bounded timeout",
+    () => {
+      const linksState = new Map<EnvironmentId, PeerLink>();
+      let remoteReachable = true;
+      let remoteRuntimeMode: RuntimeMode = "auto";
+      let stallRemoteInspect: Deferred.Deferred<void> | null = null;
+      let inspectStarted: Deferred.Deferred<void> | null = null;
+
+      const makePeerLink = (
+        envId: EnvironmentId,
+        access: AuthMcpClientAccess,
+        expiresAt: DateTime.Utc,
+      ): PeerLink => ({
+        environmentId: envId,
+        label: `Peer ${envId}`,
+        urls: ["https://peer.example"],
+        access,
+        linkedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+        expiresAt,
+        lastReachedAt: null,
+        lastError: null,
+      });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      );
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-r1-fixes" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) => Effect.succeed(Option.fromNullishOr(linksState.get(envId))),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: () =>
+            Effect.gen(function* () {
+              if (inspectStarted !== null) {
+                yield* Deferred.succeed(inspectStarted, undefined);
+              }
+              if (stallRemoteInspect !== null) {
+                yield* Deferred.await(stallRemoteInspect);
+              }
+              if (!remoteReachable) {
+                return yield* PeerMcpClient.PeerTransportFailure.from({
+                  kind: "unreachable",
+                  label: "Remote",
+                  urls: ["https://peer.example"],
+                });
+              }
+              const result: LeadTargetInspectResult = {
+                exists: true,
+                active: true,
+                projectId: PROJECT_A,
+                runtimeMode: remoteRuntimeMode,
+                interactionMode: "default",
+              };
+              return result as never;
+            }),
+        }),
+      );
+      const layerBase = Layer.mergeAll(
+        layerDatabase,
+        layerIdentity,
+        layerProjection,
+        layerHarness,
+        layerPeerLinks,
+        layerPeerMcp,
+      );
+      const layer = LeadSupervision.layer.pipe(
+        Layer.provideMerge(layerBase),
+        Layer.provide(
+          Layer.succeed(LeadSupervision.LeadSupervisionRemoteInspectTimeout, Duration.millis(50)),
+        ),
+      );
+
+      return Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const future = DateTime.add(yield* DateTime.now, { hours: 24 });
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", future));
+
+        const localPmThread = ThreadId.make("thread:r1-local-pm");
+        const localChildLeadThread = ThreadId.make("thread:r1-local-child-lead");
+        const localOtherThread = ThreadId.make("thread:r1-local-other");
+        const localWorker = ThreadId.make("thread:r1-local-worker");
+        yield* createThread(localPmThread, { runtimeMode: "full-access" });
+        yield* createThread(localChildLeadThread, { runtimeMode: "auto" });
+        yield* createThread(localOtherThread, { runtimeMode: "auto" });
+        yield* createThread(localWorker, { runtimeMode: "auto" });
+
+        // 1. Reject adopting a remote child lead AND reject binding an attached child lead to a remote target (Fix #9).
+        const pm = leadRef("lead:r1-pm");
+        const remoteChildLead = leadRef("lead:r1-remote-child");
+        const localChildLead = leadRef("lead:r1-local-child");
+        yield* supervision.dispatch(bindCmd("cmd:r1-bind-pm", pm, "pm", localPmThread));
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:r1-bind-remote-child"),
+          lead: remoteChildLead,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: {
+            environmentId: REMOTE_ENV,
+            projectId: PROJECT_A,
+            threadId: ThreadId.make("thread:remote-child-1"),
+          },
+        });
+        const adoptRemoteChildErr = yield* Effect.flip(
+          supervision.dispatch(
+            reparentCmd(
+              "cmd:r1-adopt-remote-child-denied",
+              { kind: "lead", lead: remoteChildLead },
+              null,
+              0,
+              pm,
+            ),
+          ),
+        );
+        expect(adoptRemoteChildErr.reason).toBe("target_unavailable");
+
+        yield* supervision.dispatch(
+          bindCmd("cmd:r1-bind-local-child", localChildLead, "lead", localChildLeadThread),
+        );
+        yield* supervision.dispatch(
+          reparentCmd(
+            "cmd:r1-adopt-local-child",
+            { kind: "lead", lead: localChildLead },
+            null,
+            0,
+            pm,
+          ),
+        );
+        const rotateChildToRemoteErr = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-rotate-child-remote-denied"),
+            lead: localChildLead,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: HOME_ENV, threadId: localChildLeadThread },
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: ThreadId.make("thread:remote-child-2"),
+            },
+          }),
+        );
+        expect(rotateChildToRemoteErr.reason).toBe("target_unavailable");
+
+        // 2. Persist pending revalidation when local worker promotes above unreachable remote supervisor (Fix #8).
+        yield* supervision.dispatch(
+          reparentCmd(
+            "cmd:r1-adopt-worker-under-remote",
+            workerSubject(localWorker),
+            null,
+            0,
+            remoteChildLead,
+          ),
+        );
+        remoteReachable = false;
+        yield* engine.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("cmd:r1-promote-worker"),
+          threadId: localWorker,
+          runtimeMode: "full-access",
+        });
+        yield* supervision.revalidateThreadModes(localWorker);
+        const pendingEdge = yield* supervision.getEdgeForSubject(workerSubject(localWorker));
+        expect(pendingEdge?.parent).toEqual(remoteChildLead);
+        expect(pendingEdge?.revalidationPending).toBe(true);
+
+        // Once remote peer recovers and still runs in 'auto' (< worker's 'full-access'), revalidation detaches it!
+        remoteReachable = true;
+        remoteRuntimeMode = "auto";
+        const detached = yield* supervision.revalidateThreadModes(localWorker);
+        expect(detached).toHaveLength(1);
+        const afterDetach = yield* supervision.getEdgeForSubject(workerSubject(localWorker));
+        expect(afterDetach?.parent).toBeNull();
+        expect(afterDetach?.revalidationPending).toBeUndefined();
+
+        // 3. Remote peer inspection runs OUTSIDE the global lock and times out cleanly (Fix #10).
+        stallRemoteInspect = yield* Deferred.make<void>();
+        inspectStarted = yield* Deferred.make<void>();
+        const remoteBindFiber = yield* Effect.forkChild(
+          Effect.flip(
+            supervision.dispatch({
+              type: "lead.bind",
+              commandId: CommandId.make("cmd:r1-stalled-remote-bind"),
+              lead: leadRef("lead:r1-stalled"),
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: {
+                environmentId: REMOTE_ENV,
+                projectId: PROJECT_A,
+                threadId: ThreadId.make("thread:remote-stalled"),
+              },
+            }),
+          ),
+        );
+        yield* Deferred.await(inspectStarted);
+
+        // Concurrent local dispatch succeeds IMMEDIATELY while remote inspection is stalled!
+        const concurrentLocal = yield* supervision.dispatch(
+          bindCmd(
+            "cmd:r1-concurrent-local",
+            leadRef("lead:r1-concurrent"),
+            "lead",
+            localOtherThread,
+          ),
+        );
+        expect(concurrentLocal.binding?.target.threadId).toBe(localOtherThread);
+
+        // Advancing test clock past remoteInspectTimeout (50ms) fails the stalled remote bind cleanly!
+        yield* TestClock.adjust(Duration.millis(100));
+        const timedOutErr = yield* Fiber.join(remoteBindFiber);
+        expect(timedOutErr.reason).toBe("target_unavailable");
+        expect(timedOutErr.detail).toContain("timed out");
+        stallRemoteInspect = null;
+        inspectStarted = null;
       }).pipe(Effect.provide(layer));
     },
   );

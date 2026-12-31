@@ -606,6 +606,34 @@ describe("runMigrations", () => {
           ),
           inflightPlan.map((row) => row.detail).join("\n"),
         );
+
+        // Inbound cancellation fence table & edge revalidation_pending_at column exist and enforce constraints.
+        yield* sql`
+          INSERT INTO shuv_supervisor_inbound_fences (
+            row_key, inbound_peer_session_id, event_key, fenced_generation, reason,
+            created_at, updated_at
+          ) VALUES (
+            'fence-1', 'peer-1', 'evt-1', 1, 'transfer',
+            '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+          )
+        `;
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_inbound_fences (
+                row_key, inbound_peer_session_id, event_key, fenced_generation, reason,
+                created_at, updated_at
+              ) VALUES (
+                'fence-bad', 'peer-1', 'evt-2', 0, 'transfer',
+                '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+        const edgeCols = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(shuv_supervision_edges)
+        `;
+        assert.isTrue(edgeCols.some((c) => c.name === "revalidation_pending_at"));
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

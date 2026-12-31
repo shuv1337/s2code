@@ -77,6 +77,7 @@ export const SupervisionEdge = Schema.Struct({
   revision: NonNegativeInt,
   ownership: SupervisionOwnership,
   changedAt: IsoDateTime,
+  revalidationPending: Schema.optionalKey(Schema.Boolean),
 });
 export type SupervisionEdge = typeof SupervisionEdge.Type;
 
@@ -198,8 +199,12 @@ export const SupervisorDeliveryState = Schema.Literals([
   "acknowledged",
   "blocked",
   "cancelled",
+  "unresolved",
 ]);
 export type SupervisorDeliveryState = typeof SupervisorDeliveryState.Type;
+
+export const LeadWakeCancelReason = Schema.Literals(["transfer", "final"]);
+export type LeadWakeCancelReason = typeof LeadWakeCancelReason.Type;
 
 export const SupervisorWakePayload = Schema.Struct({
   eventKey: TrimmedNonEmptyString,
@@ -229,6 +234,7 @@ export const SupervisorDeliveryRecord = Schema.Struct({
   claimedTargetEnvironmentId: Schema.NullOr(EnvironmentId),
   claimedTargetProjectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
   claimedTargetThreadId: Schema.NullOr(ThreadId),
+  claimedPeerLinkId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   deliveryReceiptId: Schema.NullOr(TrimmedNonEmptyString),
   attemptCount: NonNegativeInt,
   nextRetryAt: Schema.NullOr(IsoDateTime),
@@ -280,6 +286,7 @@ export const LeadWakeCancelInput = Schema.Struct({
   eventKey: TrimmedNonEmptyString,
   expectedGeneration: PositiveInt,
   target: LeadTarget,
+  reason: Schema.optionalKey(LeadWakeCancelReason),
 });
 export type LeadWakeCancelInput = typeof LeadWakeCancelInput.Type;
 
@@ -295,6 +302,7 @@ export type LeadWakeCancelStatus = typeof LeadWakeCancelStatus.Type;
 export const LeadWakeCancelResult = Schema.Struct({
   status: LeadWakeCancelStatus,
   claimedGeneration: Schema.NullOr(PositiveInt),
+  fenced: Schema.optionalKey(Schema.Boolean),
   detail: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type LeadWakeCancelResult = typeof LeadWakeCancelResult.Type;
