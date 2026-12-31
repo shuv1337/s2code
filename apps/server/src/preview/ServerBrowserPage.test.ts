@@ -24,7 +24,7 @@ import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 
 describe("snapshot retries and deadlines", () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -35,6 +35,9 @@ describe("snapshot retries and deadlines", () => {
   const changingFrameTree = { ...frameTree, childFrames: [{ frame: { id: "child" } }] };
   const takeSnapshot = (options: {
     readonly getFrameTree: () => Promise<unknown>;
+    readonly ariaSnapshot?: () => Promise<string>;
+    readonly events?: NodeEvents.EventEmitter;
+    readonly deadlineMs?: number;
     readonly renderScale?: "display";
     readonly assertActive?: () => void;
   }) => {
@@ -43,7 +46,7 @@ describe("snapshot retries and deadlines", () => {
       viewportSize: () => ({ width: 1280, height: 800 }),
       mainFrame: () => frame,
       frames: () => [frame],
-      on: () => {},
+      on: options.events?.on.bind(options.events) ?? (() => {}),
       locator: () => ({ count: async () => 0 }),
       evaluate: async () => ({
         url: "https://preview.test/destination",
@@ -51,7 +54,7 @@ describe("snapshot retries and deadlines", () => {
         loading: false,
         visibleText: "Ready",
       }),
-      ariaSnapshot: async () => '- button "Ready" [ref=e1]',
+      ariaSnapshot: options.ariaSnapshot ?? (async () => '- button "Ready" [ref=e1]'),
     } as unknown as Page;
     const cdp = {
       send: async (method: string) => {
@@ -67,6 +70,7 @@ describe("snapshot retries and deadlines", () => {
     return ServerBrowserPage.snapshot({
       page,
       cdp,
+      deadlineMs: options.deadlineMs,
       renderScale: options.renderScale ?? 1,
       consoleEntries: [],
       networkEntries: [],
@@ -75,15 +79,17 @@ describe("snapshot retries and deadlines", () => {
     });
   };
 
-  it("identifies a stalled metrics read", async () => {
+  it("identifies a stalled metrics read at the request deadline", async () => {
     const result = takeSnapshot({
       getFrameTree: () => new Promise<never>(() => {}),
       renderScale: "display",
+      deadlineMs: 250,
     }).catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(vi.getTimerCount()).toBe(0);
     expect(await result).toMatchObject({
       tag: "PreviewAutomationTimeoutError",
-      detail: { timeoutMs: 10_000, pendingStages: ["metrics"] },
+      detail: { timeoutMs: 250, pendingStages: ["metrics"] },
     });
   });
 
@@ -104,16 +110,55 @@ describe("snapshot retries and deadlines", () => {
     expect(getFrameTree).toHaveBeenCalledTimes(2);
   });
 
-  it("reports page changes after the retry if navigation never settles", async () => {
-    const getFrameTree = vi.fn(async () => changingFrameTree);
-    const result = takeSnapshot({ getFrameTree }).catch((error: unknown) => error);
+  it("retries a tree capture when Playwright reports navigation before the frame event", async () => {
+    let redirected = false;
+    const ariaSnapshot = vi.fn(async () => {
+      if (!redirected) {
+        throw new Error("page.ariaSnapshot: Execution context was destroyed");
+      }
+      return '- button "Ready" [ref=e1]';
+    });
+    const result = takeSnapshot({ getFrameTree: async () => frameTree, ariaSnapshot }).catch(
+      (error: unknown) => error,
+    );
+
+    await vi.advanceTimersByTimeAsync(50);
+    redirected = true;
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(await result).toMatchObject({
+      accessibilityTree: expect.stringContaining('button "Ready" [ref=t3-'),
+    });
+    expect(ariaSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports page changes when navigation invalidates both tree captures", async () => {
+    const events = new NodeEvents.EventEmitter();
+    const ariaSnapshot = vi.fn(async () => {
+      events.emit("framenavigated");
+      throw new Error("page.ariaSnapshot: Could not read the document");
+    });
+    const result = takeSnapshot({
+      getFrameTree: async () => frameTree,
+      ariaSnapshot,
+      events,
+    }).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(100);
 
     expect(await result).toMatchObject({
       tag: "PreviewAutomationExecutionError",
       message: "The page changed while capturing its snapshot. Take another snapshot.",
     });
+    expect(ariaSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves time for the retry when the request has less than 100ms left", async () => {
+    const getFrameTree = vi.fn(async () => frameTree).mockResolvedValueOnce(changingFrameTree);
+    const result = takeSnapshot({ getFrameTree, deadlineMs: 80 }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(80);
+
     expect(getFrameTree).toHaveBeenCalledTimes(2);
+    expect(await result).toMatchObject({ loading: false });
   });
 
   it("keeps the original deadline if the retry stalls", async () => {
@@ -143,6 +188,18 @@ describe("snapshot retries and deadlines", () => {
       tag: "PreviewAutomationTimeoutError",
       detail: { pendingStages: ["frames"] },
     });
+    expect(getFrameTree).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a closed CDP session error before Playwright reports the close", async () => {
+    const closed = new Error("cdpSession.send: Protocol error (Page.getFrameTree): Session closed");
+    const getFrameTree = vi.fn().mockRejectedValue(closed);
+    const result = takeSnapshot({ getFrameTree }).catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await result).toBe(closed);
     expect(getFrameTree).toHaveBeenCalledTimes(1);
   });
 

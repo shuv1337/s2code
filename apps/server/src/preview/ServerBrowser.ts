@@ -3725,6 +3725,7 @@ const make = Effect.gen(function* () {
         const generation = tab.control.generation;
         const rendering = {
           ...tab,
+          deadlineMs,
           renderScale: tab.desktop ? "display" : RENDER_SCALE,
           fullScreenshot: snapshotInput?.fullScreenshot,
           assertActive: () => {
