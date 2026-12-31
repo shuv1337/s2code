@@ -45,6 +45,7 @@ export class PeerMcpClient extends Context.Service<
       readonly tool: string;
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
+      readonly expectedLinkIdentity?: string | undefined;
       readonly questionCursor?: string | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
@@ -139,6 +140,11 @@ export class PeerTransportFailure extends OrchestratorMcpFailure.extend<PeerTran
   }
 }
 export const isPeerTransportFailure = Schema.is(PeerTransportFailure);
+
+export class PeerLinkChanged extends OrchestratorMcpFailure.extend<PeerLinkChanged>(
+  "PeerLinkChanged",
+)({ beforeSend: Schema.Literal(true) }) {}
+export const isPeerLinkChanged = Schema.is(PeerLinkChanged);
 
 /** The handshake's own transport failure, kept apart from one after the tool request left. */
 class PeerSessionNotStarted extends Schema.TaggedError<PeerSessionNotStarted>()(
@@ -286,6 +292,13 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      const id = resolved.linkIdentity ?? PeerLinks.identityOf(resolved.link);
+      if (input.expectedLinkIdentity !== undefined && id !== input.expectedLinkIdentity)
+        return yield* new PeerLinkChanged({
+          beforeSend: true,
+          code: "capability_denied",
+          message: "Peer link identity changed before request dispatch.",
+        });
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -309,7 +322,7 @@ const make = Effect.gen(function* () {
           `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
         ),
       };
-      const sessionKey = `${input.environmentId} ${resolved.url}`;
+      const sessionKey = `${input.environmentId} ${resolved.url} ${id}`;
       const callOnce = (sessionId: string) =>
         post(
           resolved.url,

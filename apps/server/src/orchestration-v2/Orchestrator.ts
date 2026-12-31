@@ -13602,7 +13602,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     answeredRunId?: RunId,
   ) {
-    if (!mayStartSubagentFollowup(command)) return;
+    if (
+      command.messageId.startsWith("message:supervisor-wake:") ||
+      !mayStartSubagentFollowup(command)
+    )
+      return;
     const pending = yield* Ref.get(events);
     const message = pending
       .flatMap((event) =>
@@ -22056,7 +22060,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       if (shell !== null) {
         yield* refuseAboveDispatchModeLimit(command, threadId, shell);
-        if (minimum !== undefined && belowMinimumModes(minimum, shell)) {
+        if (
+          minimum !== undefined &&
+          (belowMinimumModes(minimum, shell) ||
+            (minimum.expectedProjectId !== undefined &&
+              shell.projectId !== minimum.expectedProjectId))
+        ) {
           if (minimum.refused !== undefined) yield* Ref.set(minimum.refused, true);
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,

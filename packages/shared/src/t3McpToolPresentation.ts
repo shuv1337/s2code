@@ -474,6 +474,18 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Manage", "Managing", "Managed", "lead supervision"],
     "environment-update",
   ),
+  t3_lead_target_inspect: tool(
+    ["Inspect", "Inspecting", "Inspected", "a remote lead target"],
+    "thread-read",
+  ),
+  t3_lead_wake_deliver: tool(
+    ["Deliver", "Delivering", "Delivered", "a remote supervisor wake"],
+    "thread-send",
+  ),
+  t3_lead_wake_cancel: tool(
+    ["Cancel", "Cancelling", "Cancelled", "a remote supervisor wake"],
+    "queue-cancel",
+  ),
   t3_environment_preferences_update: tool(
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",

@@ -1,6 +1,11 @@
 import { isProjectAssignment, projectOrchestratorThreadId } from "@t3tools/contracts/environment";
-import { LeadId } from "@t3tools/contracts/leadSupervision";
+import {
+  LeadId,
+  inboundSupervisorWakeRowKey,
+  supervisorWakeEventKey,
+} from "@t3tools/contracts/leadSupervision";
 import * as LeadSupervision from "../orchestration-v2/LeadSupervision.ts";
+import * as SupervisorDelivery from "../orchestration-v2/SupervisorDelivery.ts";
 import * as OrchestratorWeights from "../orchestration-v2/OrchestratorWeights.ts";
 import * as ProjectOrchestration from "../orchestration-v2/ProjectOrchestration.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -100,6 +105,8 @@ import * as SourceControlRepositoryService from "../sourceControl/SourceControlR
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
+import { LeadTargetInspectResult } from "@t3tools/contracts/leadSupervision";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1269,13 +1276,25 @@ const makeLaptop = (
       ),
       Layer.provide(NodeCrypto.layer),
       Layer.provideMerge(
-        LeadSupervision.layer.pipe(
+        SupervisorDelivery.layer.pipe(
+          Layer.provideMerge(
+            LeadSupervision.layer.pipe(
+              Layer.provide(Layer.succeedContext(linking)),
+              Layer.provide(
+                Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+                  getEnvironmentId: Effect.succeed(laptop.environmentId),
+                }),
+              ),
+              Layer.provideMerge(layerMcpThreads),
+            ),
+          ),
+          Layer.provide(Layer.succeedContext(linking)),
           Layer.provide(
             Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
               getEnvironmentId: Effect.succeed(laptop.environmentId),
             }),
           ),
-          Layer.provideMerge(layerMcpThreads),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
         ),
       ),
       Layer.provide(localProviders),
@@ -1315,6 +1334,7 @@ const makeLaptop = (
       scratchProjects,
       management: Context.get(here, ProjectOrchestration.ProjectOrchestration),
       links: Context.get(linking, PeerLinks.PeerLinks),
+      peerClient: Context.get(linking, PeerMcpClient.PeerMcpClient),
       settings: Context.get(linking, ServerSettings.ServerSettingsService),
       threadSettings: Context.get(here, ServerSettings.ServerSettingsService),
       launch: Context.get(here, ThreadLaunch.ThreadLaunchService),
@@ -1324,6 +1344,7 @@ const makeLaptop = (
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       supervision: Context.get(here, LeadSupervision.LeadSupervision),
+      delivery: Context.get(here, SupervisorDelivery.SupervisorDelivery),
       sink: Context.get(here, EventSink.EventSinkV2),
       call: (name: string, args: Record<string, unknown>, scope = parentScope) =>
         server
@@ -5652,6 +5673,333 @@ it.effect(
           }),
         );
         expect(persistenceFailureCloses.code).toBe("target_required");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "enforces peer-only auth, link fencing, mode limits, and authoritative remote target inspection on t3_lead_target_inspect, t3_lead_wake_deliver, and t3_lead_wake_cancel",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const fullBoxThread = ThreadId.make("thread:box-full-lead");
+        yield* Ref.set(thread.launched, fullBoxThread);
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        const mismatch = yield* Effect.flip(
+          a.peerClient.call({
+            environmentId: box.environmentId,
+            tool: "t3_lead_target_inspect",
+            arguments: { threadId: fullBoxThread },
+            limits: { runtimeMode: "full-access", interactionMode: "default" },
+            expectedLinkIdentity: "previous-pairing",
+            success: LeadTargetInspectResult,
+          }),
+        );
+        expect(mismatch).toBeInstanceOf(PeerMcpClient.PeerLinkChanged);
+
+        const missingLead = {
+          homeEnvironmentId: laptop.environmentId,
+          leadId: LeadId.make("lead:box-missing"),
+        };
+        const missingBind = yield* Effect.flip(
+          a.supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:http-bind-box-missing"),
+            lead: missingLead,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: box.environmentId,
+              projectId: boxProject,
+              threadId: ThreadId.make("thread:box-does-not-exist"),
+            },
+          }),
+        );
+        expect(missingBind.reason).toBe("target_unavailable");
+
+        const fullRemoteLead = {
+          homeEnvironmentId: laptop.environmentId,
+          leadId: LeadId.make("lead:box-full"),
+        };
+        yield* a.supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:http-bind-box-full"),
+          lead: fullRemoteLead,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: {
+            environmentId: box.environmentId,
+            projectId: boxProject,
+            threadId: fullBoxThread,
+          },
+        });
+        yield* a.supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("cmd:http-adopt-full-ok"),
+          child: {
+            kind: "worker",
+            environmentId: laptop.environmentId,
+            projectId: ProjectId.make("project:laptop"),
+            threadId: parentThreadId,
+          },
+          expectedParent: null,
+          expectedRevision: 0 as never,
+          parent: fullRemoteLead,
+        });
+
+        const fencedLinkSession = "peer-session-fenced-auto";
+        const otherLinkSession = "peer-session-other";
+        const fullLinkSession = "peer-session-full";
+        const linkedAutoThread = ThreadId.make("thread:laptop-linked-auto");
+        yield* a.orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "mcp",
+          commandId: CommandId.make("cmd:create-linked-auto"),
+          threadId: linkedAutoThread,
+          projectId: ProjectId.make("project:laptop"),
+          title: "Linked Auto Thread",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          linkOrigin: { sessionId: fencedLinkSession, label: "Peer Auto", access: "auto" },
+        });
+
+        const makeClientScope = (
+          client: NonNullable<McpInvocationContext.McpInvocationScope["client"]>,
+        ): McpInvocationContext.McpInvocationScope => ({
+          environmentId: laptop.environmentId,
+          requestNamespace: `client:${client.sessionId}`,
+          thread: undefined,
+          client,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        });
+
+        const directControllerScope = makeClientScope({
+          sessionId: "direct-controller",
+          label: "Direct Controller",
+          access: "full-access",
+        });
+        const readOnlyPeerScope = makeClientScope({
+          sessionId: "peer-ro",
+          label: "ReadOnly Peer",
+          access: "read-only",
+          linked: true,
+        });
+        const fencedAutoPeerScope = makeClientScope({
+          sessionId: fencedLinkSession,
+          label: "Peer Auto",
+          access: "auto",
+          linked: true,
+        });
+        const otherAutoPeerScope = makeClientScope({
+          sessionId: otherLinkSession,
+          label: "Other Auto Peer",
+          access: "auto",
+          linked: true,
+        });
+        const fullPeerScope = makeClientScope({
+          sessionId: fullLinkSession,
+          label: "Full Peer",
+          access: "full-access",
+          linked: true,
+        });
+
+        const threadInspectDenied = yield* Effect.flip(
+          a.call("t3_lead_target_inspect", { threadId: parentThreadId }, parentScope),
+        );
+        expect(threadInspectDenied.message).toContain("not found");
+        const directInspectDenied = yield* Effect.flip(
+          a.call("t3_lead_target_inspect", { threadId: parentThreadId }, directControllerScope),
+        );
+        expect(directInspectDenied.message).toContain("not found");
+
+        const inspectedFull = yield* a.call(
+          "t3_lead_target_inspect",
+          { threadId: parentThreadId },
+          fullPeerScope,
+        );
+        expect(inspectedFull.isError, JSON.stringify(inspectedFull.content)).toBe(false);
+        const inspectedJson = JSON.parse((inspectedFull.content[0] as { text: string }).text);
+        expect(inspectedJson).toEqual({
+          linkAccess: "full-access",
+          exists: true,
+          active: true,
+          projectId: "project:laptop",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        expect(
+          (yield* a.call(
+            "t3_lead_target_inspect",
+            { threadId: linkedAutoThread },
+            fencedAutoPeerScope,
+          )).isError,
+        ).toBe(false);
+        expect(
+          (yield* a.call(
+            "t3_lead_target_inspect",
+            { threadId: linkedAutoThread },
+            otherAutoPeerScope,
+          )).isError,
+        ).toBe(true);
+
+        const validEventKey = supervisorWakeEventKey({
+          sourceEnvironmentId: box.environmentId,
+          sourceThreadId: fullBoxThread,
+          eventKind: "completion",
+          subjectId: "task:mcp-inbound-1",
+          terminalOccurrence: "settled",
+        });
+        const wakePayload = {
+          eventKey: validEventKey,
+          recipient: { homeEnvironmentId: box.environmentId, leadId: LeadId.make("lead:box-home") },
+          source: { environmentId: box.environmentId, threadId: fullBoxThread },
+          kind: "completion",
+          taskId: NodeId.make("task:mcp-inbound-1"),
+          terminalOccurrence: "settled",
+          summary: "Remote task completed",
+          text: "Hello from box peer!",
+          createdAt: "2026-12-30T00:00:00.000Z",
+        };
+        const autoTarget = {
+          environmentId: laptop.environmentId,
+          projectId: ProjectId.make("project:laptop"),
+          threadId: linkedAutoThread,
+        };
+        const fullTarget = {
+          environmentId: laptop.environmentId,
+          projectId: ProjectId.make("project:laptop"),
+          threadId: parentThreadId,
+        };
+
+        const limits = { requiredRuntimeMode: "auto", requiredInteractionMode: "default" };
+        expect(
+          (yield* a.call(
+            "t3_lead_wake_deliver",
+            { ...limits, wake: wakePayload, target: autoTarget, generation: 1 },
+            readOnlyPeerScope,
+          )).isError,
+        ).toBe(true);
+        expect(
+          (yield* a.call(
+            "t3_lead_wake_cancel",
+            { eventKey: validEventKey, expectedGeneration: 1, target: autoTarget, reason: "final" },
+            readOnlyPeerScope,
+          )).isError,
+        ).toBe(true);
+
+        expect(
+          (yield* a.call(
+            "t3_lead_wake_deliver",
+            { ...limits, wake: wakePayload, target: fullTarget, generation: 1 },
+            fencedAutoPeerScope,
+          )).isError,
+        ).toBe(true);
+
+        const modeRefused = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            ...limits,
+            wake: wakePayload,
+            target: autoTarget,
+            generation: 1,
+            requiredRuntimeMode: "full-access",
+          },
+          fencedAutoPeerScope,
+        );
+        expect(modeRefused.isError).toBe(true);
+        expect((modeRefused.content[0] as { text: string }).text).toContain(
+          "runtime_mode_escalation_denied",
+        );
+
+        expect(
+          (yield* a.call(
+            "t3_lead_wake_deliver",
+            { ...limits, wake: wakePayload, target: autoTarget, generation: 1 },
+            otherAutoPeerScope,
+          )).isError,
+        ).toBe(true);
+
+        expect(
+          (yield* a.call(
+            "t3_lead_wake_deliver",
+            {
+              ...limits,
+              wake: { ...wakePayload, eventKey: "forged-not-canonical" },
+              target: autoTarget,
+              generation: 1,
+            },
+            fencedAutoPeerScope,
+          )).isError,
+        ).toBe(true);
+
+        const delivered = yield* a.call(
+          "t3_lead_wake_deliver",
+          { ...limits, wake: wakePayload, target: autoTarget, generation: 1 },
+          fencedAutoPeerScope,
+        );
+        expect(delivered.isError, JSON.stringify(delivered.content)).toBe(false);
+        const deliveredJson = JSON.parse((delivered.content[0] as { text: string }).text);
+        expect(["queued", "observed"]).toContain(deliveredJson.status);
+        expect(deliveredJson.claimedGeneration).toBe(1);
+        const sql = Context.get(database, SqlClient.SqlClient);
+        expect(
+          yield* sql`SELECT max_runtime_mode, max_interaction_mode FROM shuv_supervisor_deliveries
+          WHERE inbound_peer_session_id = ${fencedLinkSession}`,
+        ).toEqual([{ max_runtime_mode: "auto", max_interaction_mode: "default" }]);
+
+        yield* a.orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("cmd:raise-auto-thread-for-cancel"),
+          threadId: linkedAutoThread,
+          runtimeMode: "full-access",
+        });
+        expect(
+          (yield* a.call(
+            "t3_lead_wake_cancel",
+            { eventKey: validEventKey, expectedGeneration: 1, target: autoTarget, reason: "final" },
+            otherAutoPeerScope,
+          )).isError,
+        ).toBe(true);
+        const cancelledAfterRaise = yield* a.call(
+          "t3_lead_wake_cancel",
+          { eventKey: validEventKey, expectedGeneration: 1, target: autoTarget, reason: "final" },
+          fencedAutoPeerScope,
+        );
+        expect(cancelledAfterRaise.isError, JSON.stringify(cancelledAfterRaise.content)).toBe(
+          false,
+        );
+
+        const namespacedKey = inboundSupervisorWakeRowKey(fencedLinkSession, validEventKey);
+        const storedRow = yield* a.delivery.getDelivery(namespacedKey);
+        expect(storedRow).not.toBeNull();
+        expect(storedRow?.admissionOrigin).toBe("inbound");
+
+        const cancelMissing = yield* a.call(
+          "t3_lead_wake_cancel",
+          { eventKey: "missing-event", expectedGeneration: 1, target: autoTarget, reason: "final" },
+          fencedAutoPeerScope,
+        );
+        expect(cancelMissing.isError, JSON.stringify(cancelMissing.content)).toBe(false);
+        expect(JSON.parse((cancelMissing.content[0] as { text: string }).text).status).toBe(
+          "not_found",
+        );
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
