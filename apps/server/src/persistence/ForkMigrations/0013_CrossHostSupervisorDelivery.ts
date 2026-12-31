@@ -28,6 +28,8 @@ export default Effect.gen(function* () {
       cancel_requested_generation INTEGER CHECK (cancel_requested_generation IS NULL OR cancel_requested_generation >= 1),
       cancellation_kind TEXT CHECK (cancellation_kind IS NULL OR cancellation_kind IN ('transfer', 'final')),
       uncertain_replacement_generation INTEGER CHECK (uncertain_replacement_generation IS NULL OR uncertain_replacement_generation >= 1),
+      required_runtime_mode TEXT CHECK (required_runtime_mode IS NULL OR required_runtime_mode IN ('approval-required', 'auto-accept-edits', 'auto', 'full-access')),
+      required_interaction_mode TEXT CHECK (required_interaction_mode IS NULL OR required_interaction_mode IN ('plan', 'default')),
       attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
       next_retry_at TEXT,
       last_error TEXT,
@@ -57,7 +59,7 @@ export default Effect.gen(function* () {
       claimed_generation, claimed_target_environment_id, claimed_target_project_id,
       claimed_target_thread_id, claimed_peer_link_id, delivery_receipt_id,
       pending_retarget_json, cancel_requested_at, cancel_requested_generation, cancellation_kind,
-      uncertain_replacement_generation,
+      uncertain_replacement_generation, required_runtime_mode, required_interaction_mode,
       attempt_count, next_retry_at, last_error,
       created_at, updated_at
     )
@@ -69,7 +71,7 @@ export default Effect.gen(function* () {
       claimed_generation, claimed_target_environment_id, NULL,
       claimed_target_thread_id, NULL, delivery_receipt_id,
       NULL, NULL, NULL, NULL,
-      NULL,
+      NULL, NULL, NULL,
       attempt_count, next_retry_at, last_error,
       created_at, updated_at
     FROM shuv_supervisor_deliveries

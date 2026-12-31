@@ -47,8 +47,8 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   isInteractionModeAbove,
   isRuntimeModeAbove,
-  type ProviderInteractionMode,
-  type RuntimeMode,
+  ProviderInteractionMode,
+  RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
@@ -73,6 +73,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { ServerActivation, forkParked } from "../serverActivation.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import { DispatchMinTargetModes } from "./DispatchModeLimit.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -116,6 +117,7 @@ export class SupervisorDeliveryError extends Schema.TaggedError<SupervisorDelive
     reason: SupervisorDeliveryErrorReason,
     detail: TrimmedNonEmptyString,
     cause: Schema.optionalKey(Schema.Defect()),
+    modeRefusal: Schema.optionalKey(Schema.Literals(["runtime", "interaction"])),
   },
 ) {
   override get message(): string {
@@ -146,6 +148,8 @@ interface DeliveryRow {
   readonly cancel_requested_generation: number | null;
   readonly cancellation_kind: LeadWakeCancelReason | null;
   readonly uncertain_replacement_generation: number | null;
+  readonly required_runtime_mode: RuntimeMode | null;
+  readonly required_interaction_mode: ProviderInteractionMode | null;
   readonly attempt_count: number;
   readonly next_retry_at: string | null;
   readonly last_error: string | null;
@@ -167,6 +171,8 @@ type PositiveIntValue = typeof PositiveInt.Type;
 const PendingRetarget = Schema.Struct({
   generation: PositiveInt,
   target: LeadTarget,
+  requiredRuntimeMode: Schema.optionalKey(RuntimeMode),
+  requiredInteractionMode: Schema.optionalKey(ProviderInteractionMode),
 });
 type PendingRetarget = typeof PendingRetarget.Type;
 
@@ -182,6 +188,7 @@ export interface EnqueueSupervisorWakeInput {
   readonly summary: TrimmedString;
   readonly text: TrimmedString;
   readonly createdAt?: IsoDateTime | undefined;
+  readonly expectedEdgeRevision?: number | undefined;
 }
 
 export interface EnqueueSupervisorWakeResult {
@@ -220,12 +227,18 @@ const decodePendingRetargetJson = Schema.decodeUnknownEffect(
 );
 const encodePendingRetargetJson = Schema.encodeEffect(Schema.fromJsonString(PendingRetarget));
 
-const failDelivery = (reason: SupervisorDeliveryErrorReason, detail: string, cause?: unknown) =>
+const failDelivery = (
+  reason: SupervisorDeliveryErrorReason,
+  detail: string,
+  cause?: unknown,
+  modeRefusal?: "runtime" | "interaction",
+) =>
   Effect.fail(
     new SupervisorDeliveryError({
       reason,
       detail: TrimmedNonEmptyString.make(detail),
       ...(cause === undefined ? {} : { cause }),
+      ...(modeRefusal === undefined ? {} : { modeRefusal }),
     }),
   );
 
@@ -458,6 +471,7 @@ const make = Effect.gen(function* () {
         claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
         delivery_receipt_id, pending_retarget_json, cancel_requested_at,
         cancel_requested_generation, cancellation_kind, uncertain_replacement_generation,
+        required_runtime_mode, required_interaction_mode,
         attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
@@ -633,7 +647,8 @@ const make = Effect.gen(function* () {
         cancel_requested_generation = NULL,
         next_retry_at = NULL,
         updated_at = ${nowIso}
-      WHERE event_key = ${rowKey} AND state IN ('dispatched', 'superseding')
+      WHERE event_key = ${rowKey}
+        AND state IN ('pending', 'dispatched', 'superseding', 'blocked', 'cancelled')
     `.pipe(mapPersistenceError("Failed to persist superseding intent."));
   });
 
@@ -690,7 +705,7 @@ const make = Effect.gen(function* () {
         updated_at = ${nowIso}
       WHERE event_key = ${rowKey}
         AND admission_origin = 'local'
-        AND state IN ('dispatched', 'superseding', 'cancelling')
+        AND state IN ('dispatched', 'superseding')
     `.pipe(mapPersistenceError("Failed to reset supervisor delivery to pending."));
   });
 
@@ -870,6 +885,66 @@ const make = Effect.gen(function* () {
               AND state IN ('dispatched', 'cancelling')
               AND claimed_generation = ${expectedGen}
           `.pipe(mapPersistenceError("Failed to conditionally cancel remote delivery."));
+        }
+        return false;
+      }),
+    );
+    if (shouldDrain) {
+      yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+    }
+  });
+
+  /**
+   * Applies a confirmed remote transfer-cancellation response atomically under `leadSupervision.withLock`,
+   * conditioned on `(state, claimed_generation)` so an in-flight transfer cancel can NEVER clear a
+   * concurrent final cancellation (`cancelling` / `cancellation_kind = 'final'`).
+   */
+  const handleRemoteTransferCancelledResponse = Effect.fnUntraced(function* (
+    eventKey: string,
+    expectedGen: number,
+    options?: {
+      readonly expectedStates?: ReadonlyArray<"dispatched" | "superseding"> | undefined;
+      readonly lastError?: string | null | undefined;
+    },
+  ) {
+    const allowedStates = options?.expectedStates ?? ["superseding"];
+    const shouldDrain = yield* leadSupervision.withLock(
+      Effect.gen(function* () {
+        const current = yield* queryRowByKey(eventKey);
+        if (current === null || current.claimed_generation !== expectedGen) return false;
+        if (current.state === "cancelling") {
+          yield* markCancelled(eventKey, "final");
+          return false;
+        }
+        if (
+          (current.state === "superseding" && allowedStates.includes("superseding")) ||
+          (current.state === "dispatched" && allowedStates.includes("dispatched"))
+        ) {
+          const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+          const lastError = options?.lastError == null ? null : truncateError(options.lastError);
+          yield* sql`
+            UPDATE shuv_supervisor_deliveries
+            SET state = 'pending',
+              claimed_generation = NULL,
+              claimed_target_environment_id = NULL,
+              claimed_target_project_id = NULL,
+              claimed_target_thread_id = NULL,
+              claimed_peer_link_id = NULL,
+              delivery_receipt_id = NULL,
+              pending_retarget_json = NULL,
+              cancel_requested_at = NULL,
+              cancel_requested_generation = NULL,
+              cancellation_kind = NULL,
+              uncertain_replacement_generation = NULL,
+              next_retry_at = NULL,
+              last_error = ${lastError},
+              updated_at = ${nowIso}
+            WHERE event_key = ${eventKey}
+              AND admission_origin = 'local'
+              AND state = ${current.state}
+              AND claimed_generation = ${expectedGen}
+          `.pipe(mapPersistenceError("Failed to conditionally reset transfer-cancelled delivery."));
+          return current.state === "superseding";
         }
         return false;
       }),
@@ -1186,6 +1261,7 @@ const make = Effect.gen(function* () {
         claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
         delivery_receipt_id, pending_retarget_json, cancel_requested_at,
         cancel_requested_generation, cancellation_kind, uncertain_replacement_generation,
+        required_runtime_mode, required_interaction_mode,
         attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
@@ -1293,6 +1369,7 @@ const make = Effect.gen(function* () {
         claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
         delivery_receipt_id, pending_retarget_json, cancel_requested_at,
         cancel_requested_generation, cancellation_kind, uncertain_replacement_generation,
+        required_runtime_mode, required_interaction_mode,
         attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
@@ -1889,6 +1966,36 @@ const make = Effect.gen(function* () {
               }
 
               if (activeBinding.target.environmentId === hereId) {
+                if (payload.source.environmentId === hereId) {
+                  const sourceModesOpt = yield* readLocalSourceModes(payload.source);
+                  const targetModesOpt = yield* readLocalSourceModes({
+                    environmentId: hereId,
+                    threadId: activeBinding.target.threadId,
+                  });
+                  if (Option.isNone(sourceModesOpt) || Option.isNone(targetModesOpt)) {
+                    yield* deferPendingRow(
+                      eventKey,
+                      row.attempt_count + 1,
+                      "Failed to verify source and target thread modes before local dispatch.",
+                    );
+                    return { _tag: "done" as const, plan: null };
+                  }
+                  if (
+                    sourceModesOpt.value !== null &&
+                    targetModesOpt.value !== null &&
+                    (isRuntimeModeAbove(
+                      sourceModesOpt.value.runtimeMode,
+                      targetModesOpt.value.runtimeMode,
+                    ) ||
+                      isInteractionModeAbove(
+                        sourceModesOpt.value.interactionMode,
+                        targetModesOpt.value.interactionMode,
+                      ))
+                  ) {
+                    yield* markCancelled(eventKey, "final");
+                    return { _tag: "done" as const, plan: null };
+                  }
+                }
                 yield* dispatchLocalUnderLock(row, payload, activeBinding);
                 return { _tag: "done" as const, plan: null };
               }
@@ -2273,8 +2380,11 @@ const make = Effect.gen(function* () {
       if (payload.source.environmentId !== hereId) return true;
       const read = leadSupervision.getSupervisorForThread(payload.source).pipe(Effect.option);
       let res = yield* read;
+      if (Option.isNone(res)) {
+        yield* recordRemoteClaimBackoff(eventKey, attempt, "Failed to verify supervision edge.");
+        return false;
+      }
       if (
-        Option.isSome(res) &&
         res.value !== null &&
         sameLeadRef(res.value.parentLead, recipient) &&
         (res.value.edge.revalidationPending === true ||
@@ -2295,21 +2405,34 @@ const make = Effect.gen(function* () {
           return false;
         }
         res = yield* read;
+        if (Option.isNone(res)) {
+          yield* recordRemoteClaimBackoff(eventKey, attempt, "Failed to verify supervision edge.");
+          return false;
+        }
       }
-      if (Option.isNone(res)) {
-        yield* recordRemoteClaimBackoff(eventKey, attempt, "Failed to verify supervision edge.");
+      const latestRow = yield* queryRowByKey(eventKey);
+      if (
+        latestRow === null ||
+        latestRow.state === "cancelling" ||
+        latestRow.state === "cancelled"
+      ) {
+        if (latestRow?.state === "cancelling") {
+          yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+        }
         return false;
       }
       const after = res.value;
-      if (!after || !sameLeadRef(after.parentLead, recipient)) {
-        yield* markCancelling(eventKey, "final").pipe(
-          Effect.andThen(Queue.offer(drainSignal, undefined)),
-        );
+      if (
+        after !== null &&
+        sameLeadRef(after.parentLead, recipient) &&
+        after.edge.revalidationPending === true
+      ) {
+        yield* recordRemoteClaimBackoff(eventKey, attempt, "Mode revalidation pending.");
         return false;
       }
-      if (!after.edge.revalidationPending) return true;
-      yield* recordRemoteClaimBackoff(eventKey, attempt, "Mode revalidation pending.");
-      return false;
+      // Preserve already-admitted remote wakes across ordinary worker detachment/reparenting;
+      // mode-violation detachment already atomically marked affected rows 'cancelling' above.
+      return true;
     });
 
     /**
@@ -2408,8 +2531,8 @@ const make = Effect.gen(function* () {
           return;
         }
         if (isConfirmedRemoteAbsent(res)) {
-          yield* resetToPending(eventKey, {
-            nextRetryAt: null,
+          yield* handleRemoteTransferCancelledResponse(eventKey, claimedGen, {
+            expectedStates: ["dispatched", "superseding"],
             lastError: "Supervisor lead retired; wake deferred until rebound.",
           });
           return;
@@ -2453,7 +2576,9 @@ const make = Effect.gen(function* () {
             return;
           }
           if (isConfirmedRemoteAbsent(res)) {
-            yield* resetToPending(eventKey, { nextRetryAt: null, lastError: null });
+            yield* handleRemoteTransferCancelledResponse(eventKey, claimedGen, {
+              expectedStates: ["superseding"],
+            });
             return;
           }
           yield* recordRemoteClaimBackoff(
@@ -2480,6 +2605,39 @@ const make = Effect.gen(function* () {
       // Same-peer rotation: persist uncertain_replacement_generation BEFORE calling t3_lead_wake_deliver
       // so a lost replacement reply followed by cross-env rotation still cancels up to retarget.generation!
       if (!(yield* passRevalidationGate(nextAttempt))) return;
+      const stillMatchesSupersede = yield* leadSupervision.withLock(
+        Effect.gen(function* () {
+          const rechecked = yield* queryRowByKey(eventKey);
+          const recheckedBinding = yield* leadSupervision
+            .getActiveBinding(recipient)
+            .pipe(Effect.orElseSucceed(() => undefined));
+          if (recheckedBinding === undefined) return "retry_later" as const;
+          if (
+            rechecked === null ||
+            rechecked.admission_origin !== "local" ||
+            rechecked.state !== "superseding" ||
+            rechecked.claimed_generation !== claimedGen ||
+            recheckedBinding === null ||
+            recheckedBinding.generation !== retarget.generation ||
+            recheckedBinding.target.environmentId !== retarget.target.environmentId ||
+            recheckedBinding.target.threadId !== retarget.target.threadId
+          ) {
+            return rechecked !== null &&
+              (rechecked.state === "dispatched" ||
+                rechecked.state === "superseding" ||
+                rechecked.state === "cancelling")
+              ? ("drain_again" as const)
+              : ("stop" as const);
+          }
+          return "ok" as const;
+        }),
+      );
+      if (stillMatchesSupersede !== "ok") {
+        if (stillMatchesSupersede === "drain_again") {
+          yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+        }
+        return;
+      }
       const supersedeModesOpt = yield* readLocalSourceModes(payload.source);
       if (Option.isNone(supersedeModesOpt)) {
         yield* recordRemoteClaimBackoff(
@@ -2712,6 +2870,42 @@ const make = Effect.gen(function* () {
       ? yield* incrementAttemptPersisted(eventKey)
       : current.attempt_count;
     if (!(yield* passRevalidationGate(probeAttempt))) return;
+    // Recheck claimed binding and delivery row under lock after async revalidation before probing.
+    const stillMatchesDispatched = yield* leadSupervision.withLock(
+      Effect.gen(function* () {
+        const rechecked = yield* queryRowByKey(eventKey);
+        const recheckedBinding = yield* leadSupervision
+          .getActiveBinding(recipient)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (recheckedBinding === undefined) return "retry_later" as const;
+        if (
+          rechecked === null ||
+          rechecked.admission_origin !== "local" ||
+          rechecked.state !== "dispatched" ||
+          rechecked.claimed_generation !== claimedGen ||
+          rechecked.claimed_target_environment_id !== claimedTarget.environmentId ||
+          rechecked.claimed_target_thread_id !== claimedTarget.threadId ||
+          recheckedBinding === null ||
+          recheckedBinding.generation !== claimedGen ||
+          recheckedBinding.target.environmentId !== claimedTarget.environmentId ||
+          recheckedBinding.target.threadId !== claimedTarget.threadId
+        ) {
+          return rechecked !== null &&
+            (rechecked.state === "dispatched" ||
+              rechecked.state === "superseding" ||
+              rechecked.state === "cancelling")
+            ? ("drain_again" as const)
+            : ("stop" as const);
+        }
+        return "ok" as const;
+      }),
+    );
+    if (stillMatchesDispatched !== "ok") {
+      if (stillMatchesDispatched === "drain_again") {
+        yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+      }
+      return;
+    }
     const probeModesOpt = yield* readLocalSourceModes(payload.source);
     if (Option.isNone(probeModesOpt)) {
       yield* recordRemoteClaimBackoff(
@@ -2813,6 +3007,7 @@ const make = Effect.gen(function* () {
         claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
         delivery_receipt_id, pending_retarget_json, cancel_requested_at,
         cancel_requested_generation, cancellation_kind, uncertain_replacement_generation,
+        required_runtime_mode, required_interaction_mode,
         attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
@@ -3000,6 +3195,22 @@ const make = Effect.gen(function* () {
       sql
         .withTransaction(
           Effect.gen(function* () {
+            if (input.expectedEdgeRevision !== undefined) {
+              const currentSup = yield* leadSupervision
+                .getSupervisorForThread(input.source)
+                .pipe(mapPersistenceError("Failed to verify supervision edge during admission."));
+              if (
+                currentSup === null ||
+                !sameLeadRef(currentSup.parentLead, input.recipient) ||
+                currentSup.edge.revision !== input.expectedEdgeRevision
+              ) {
+                return yield* failDelivery(
+                  "request_conflict",
+                  "Supervision edge changed or detached before wake admission committed.",
+                );
+              }
+            }
+
             const existing = yield* queryRowByKey(input.eventKey);
             if (existing !== null) {
               if (existing.payload_fingerprint !== fingerprint) {
@@ -3092,14 +3303,25 @@ const make = Effect.gen(function* () {
       );
     }
     if (
-      (requiredModes?.runtimeMode !== undefined &&
-        isRuntimeModeAbove(requiredModes.runtimeMode, thread.runtimeMode)) ||
-      (requiredModes?.interactionMode !== undefined &&
-        isInteractionModeAbove(requiredModes.interactionMode, thread.interactionMode))
+      requiredModes?.runtimeMode !== undefined &&
+      isRuntimeModeAbove(requiredModes.runtimeMode, thread.runtimeMode)
     ) {
       return yield* failDelivery(
         "capability_denied",
-        "Inbound supervisor wake target thread runs below the supervised source thread's mode.",
+        "Inbound supervisor wake target thread runs below the supervised source thread's runtime mode.",
+        undefined,
+        "runtime",
+      );
+    }
+    if (
+      requiredModes?.interactionMode !== undefined &&
+      isInteractionModeAbove(requiredModes.interactionMode, thread.interactionMode)
+    ) {
+      return yield* failDelivery(
+        "capability_denied",
+        "Inbound supervisor wake target thread runs below the supervised source thread's interaction mode.",
+        undefined,
+        "interaction",
       );
     }
     return thread;
@@ -3111,11 +3333,15 @@ const make = Effect.gen(function* () {
     readonly target: LeadTarget;
     readonly generation: PositiveIntValue;
     readonly messageId: MessageId;
+    readonly requiredRuntimeMode?: RuntimeMode | undefined;
+    readonly requiredInteractionMode?: ProviderInteractionMode | undefined;
     readonly lastError?: string | null | undefined;
     readonly cancellationKind?: LeadWakeCancelReason | null | undefined;
   }) {
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
     const boundedError = input.lastError == null ? null : truncateError(input.lastError);
+    const reqRuntime = input.requiredRuntimeMode ?? null;
+    const reqInteraction = input.requiredInteractionMode ?? null;
     yield* sql`
       UPDATE shuv_supervisor_deliveries
       SET state = ${input.state},
@@ -3128,6 +3354,8 @@ const make = Effect.gen(function* () {
         cancel_requested_at = NULL,
         cancel_requested_generation = NULL,
         cancellation_kind = ${input.state === "cancelled" ? (input.cancellationKind ?? "final") : null},
+        required_runtime_mode = COALESCE(${reqRuntime}, required_runtime_mode),
+        required_interaction_mode = COALESCE(${reqInteraction}, required_interaction_mode),
         next_retry_at = NULL,
         last_error = ${boundedError},
         updated_at = ${nowIso}
@@ -3255,11 +3483,15 @@ const make = Effect.gen(function* () {
     readonly existingAttemptCount: number;
     readonly insertNew: boolean;
     readonly preservePriorClaim?: boolean | undefined;
+    readonly requiredRuntimeMode?: RuntimeMode | undefined;
+    readonly requiredInteractionMode?: ProviderInteractionMode | undefined;
   }): Effect.fn.Return<LeadWakeDeliverResult, SupervisorDeliveryError> {
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
     const nextAttempt = input.existingAttemptCount + 1;
     const commandId = wakeCommandId(input.rowKey, input.generation, nextAttempt);
     const messageId = wakeMessageId(input.rowKey, input.generation);
+    const reqRuntime = input.requiredRuntimeMode ?? null;
+    const reqInteraction = input.requiredInteractionMode ?? null;
 
     if (input.insertNew) {
       yield* sql`
@@ -3272,6 +3504,7 @@ const make = Effect.gen(function* () {
           claimed_target_project_id, claimed_target_thread_id,
           delivery_receipt_id, pending_retarget_json, cancel_requested_at,
           cancel_requested_generation,
+          required_runtime_mode, required_interaction_mode,
           attempt_count, next_retry_at, last_error,
           created_at, updated_at
         ) VALUES (
@@ -3283,6 +3516,7 @@ const make = Effect.gen(function* () {
           ${input.target.projectId}, ${input.target.threadId},
           ${messageId}, NULL, NULL,
           NULL,
+          ${reqRuntime}, ${reqInteraction},
           ${nextAttempt}, NULL, NULL,
           ${nowIso}, ${nowIso}
         )
@@ -3294,6 +3528,8 @@ const make = Effect.gen(function* () {
       yield* sql`
         UPDATE shuv_supervisor_deliveries
         SET attempt_count = MAX(attempt_count, ${nextAttempt}),
+          required_runtime_mode = COALESCE(${reqRuntime}, required_runtime_mode),
+          required_interaction_mode = COALESCE(${reqInteraction}, required_interaction_mode),
           updated_at = ${nowIso}
         WHERE event_key = ${input.rowKey} AND admission_origin = 'inbound'
       `.pipe(mapPersistenceError("Failed to persist inbound replacement attempt count."));
@@ -3310,6 +3546,8 @@ const make = Effect.gen(function* () {
           cancel_requested_at = NULL,
           cancel_requested_generation = NULL,
           cancellation_kind = NULL,
+          required_runtime_mode = COALESCE(${reqRuntime}, required_runtime_mode),
+          required_interaction_mode = COALESCE(${reqInteraction}, required_interaction_mode),
           attempt_count = ${nextAttempt},
           next_retry_at = NULL,
           last_error = NULL,
@@ -3318,19 +3556,29 @@ const make = Effect.gen(function* () {
       `.pipe(mapPersistenceError("Failed to advance inbound supervisor delivery claim."));
     }
 
+    const minModeRefused = yield* Ref.make<"runtime" | "interaction" | undefined>(undefined);
+    const dispatchEffect = engine.dispatch({
+      type: "message.dispatch",
+      commandId,
+      threadId: input.target.threadId,
+      messageId,
+      text: input.wake.text,
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      explicitQueue: true,
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
     const dispatchExit = yield* Effect.exit(
-      engine.dispatch({
-        type: "message.dispatch",
-        commandId,
-        threadId: input.target.threadId,
-        messageId,
-        text: input.wake.text,
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        explicitQueue: true,
-        createdBy: "agent",
-        creationSource: "mcp",
-      }),
+      input.requiredRuntimeMode === undefined && input.requiredInteractionMode === undefined
+        ? dispatchEffect
+        : dispatchEffect.pipe(
+            Effect.provideService(DispatchMinTargetModes, {
+              runtimeMode: input.requiredRuntimeMode,
+              interactionMode: input.requiredInteractionMode,
+              refused: minModeRefused,
+            }),
+          ),
     );
 
     if (dispatchExit._tag === "Success") {
@@ -3343,6 +3591,8 @@ const make = Effect.gen(function* () {
           target: input.target,
           generation: input.generation,
           messageId,
+          requiredRuntimeMode: input.requiredRuntimeMode,
+          requiredInteractionMode: input.requiredInteractionMode,
         });
       } else if (isObserved) {
         yield* markAcknowledged(input.rowKey);
@@ -3355,6 +3605,27 @@ const make = Effect.gen(function* () {
     }
 
     const err = extractFailureError<Orchestrator.OrchestratorV2Error>(dispatchExit.cause);
+    const minModeShortfall = yield* Ref.get(minModeRefused);
+    if (minModeShortfall !== undefined) {
+      const detail =
+        err?.message ??
+        "Inbound supervisor wake target thread downgraded below required mode under dispatch lock.";
+      if (input.preservePriorClaim === true) {
+        yield* commitInboundClaim({
+          rowKey: input.rowKey,
+          state: "blocked",
+          target: input.target,
+          generation: input.generation,
+          messageId,
+          requiredRuntimeMode: input.requiredRuntimeMode,
+          requiredInteractionMode: input.requiredInteractionMode,
+          lastError: detail,
+        });
+      } else {
+        yield* markBlocked(input.rowKey, detail);
+      }
+      return yield* failDelivery("capability_denied", detail, err, minModeShortfall);
+    }
     if (err !== undefined && isTerminalLocalDispatchError(err)) {
       if (input.preservePriorClaim === true) {
         yield* commitInboundClaim({
@@ -3363,13 +3634,19 @@ const make = Effect.gen(function* () {
           target: input.target,
           generation: input.generation,
           messageId,
+          requiredRuntimeMode: input.requiredRuntimeMode,
+          requiredInteractionMode: input.requiredInteractionMode,
           lastError: err.message,
         });
       } else {
         yield* markBlocked(input.rowKey, err.message);
       }
       if (isModeEscalationLocalDispatchError(err)) {
-        return yield* failDelivery("capability_denied", err.message, err);
+        const modeRefusal =
+          err._tag === "OrchestratorThreadAboveModeLimitError" && err.mode === "interaction"
+            ? ("interaction" as const)
+            : ("runtime" as const);
+        return yield* failDelivery("capability_denied", err.message, err, modeRefusal);
       }
       return {
         status: "blocked",
@@ -3394,6 +3671,8 @@ const make = Effect.gen(function* () {
           target: input.target,
           generation: input.generation,
           messageId,
+          requiredRuntimeMode: input.requiredRuntimeMode,
+          requiredInteractionMode: input.requiredInteractionMode,
         });
         return {
           status: "observed",
@@ -3408,6 +3687,8 @@ const make = Effect.gen(function* () {
           target: input.target,
           generation: input.generation,
           messageId,
+          requiredRuntimeMode: input.requiredRuntimeMode,
+          requiredInteractionMode: input.requiredInteractionMode,
         });
         return {
           status: "queued",
@@ -3422,6 +3703,8 @@ const make = Effect.gen(function* () {
           target: input.target,
           generation: input.generation,
           messageId,
+          requiredRuntimeMode: input.requiredRuntimeMode,
+          requiredInteractionMode: input.requiredInteractionMode,
         });
         return {
           status: "cancelled",
@@ -3437,6 +3720,8 @@ const make = Effect.gen(function* () {
           target: input.target,
           generation: input.generation,
           messageId,
+          requiredRuntimeMode: input.requiredRuntimeMode,
+          requiredInteractionMode: input.requiredInteractionMode,
           lastError: failDetail,
         });
         return {
@@ -3568,6 +3853,8 @@ const make = Effect.gen(function* () {
             generation: input.generation,
             existingAttemptCount: 0,
             insertNew: true,
+            requiredRuntimeMode: input.requiredRuntimeMode,
+            requiredInteractionMode: input.requiredInteractionMode,
           });
         }
 
@@ -3596,10 +3883,45 @@ const make = Effect.gen(function* () {
             ? null
             : PositiveInt.make(existing.claimed_generation);
 
+        const resolveEffectiveRequiredModes = (retarget?: PendingRetarget) => {
+          const runtimeMode =
+            retarget?.requiredRuntimeMode ??
+            input.requiredRuntimeMode ??
+            existing.required_runtime_mode ??
+            undefined;
+          const interactionMode =
+            retarget?.requiredInteractionMode ??
+            input.requiredInteractionMode ??
+            existing.required_interaction_mode ??
+            undefined;
+          return runtimeMode === undefined && interactionMode === undefined
+            ? undefined
+            : { runtimeMode, interactionMode };
+        };
+
+        const makeRetarget = (
+          generation: PositiveIntValue,
+          target: LeadTarget,
+        ): PendingRetarget => {
+          const modes = resolveEffectiveRequiredModes();
+          return {
+            generation,
+            target,
+            ...(modes?.runtimeMode === undefined ? {} : { requiredRuntimeMode: modes.runtimeMode }),
+            ...(modes?.interactionMode === undefined
+              ? {}
+              : { requiredInteractionMode: modes.interactionMode }),
+          };
+        };
+
         const tryCommitExistingReplacement = Effect.fnUntraced(function* (
           target: LeadTarget,
           generation: PositiveIntValue,
           attemptCount: number,
+          modes?: {
+            readonly runtimeMode?: RuntimeMode | undefined;
+            readonly interactionMode?: ProviderInteractionMode | undefined;
+          },
         ): Effect.fn.Return<
           LeadWakeDeliverResult | "not_admitted" | "unknown",
           SupervisorDeliveryError
@@ -3619,6 +3941,8 @@ const make = Effect.gen(function* () {
               target,
               generation,
               messageId,
+              requiredRuntimeMode: modes?.runtimeMode,
+              requiredInteractionMode: modes?.interactionMode,
             });
             return {
               status: "observed",
@@ -3633,6 +3957,8 @@ const make = Effect.gen(function* () {
               target,
               generation,
               messageId,
+              requiredRuntimeMode: modes?.runtimeMode,
+              requiredInteractionMode: modes?.interactionMode,
             });
             return {
               status: "queued",
@@ -3647,6 +3973,8 @@ const make = Effect.gen(function* () {
               target,
               generation,
               messageId,
+              requiredRuntimeMode: modes?.runtimeMode,
+              requiredInteractionMode: modes?.interactionMode,
             });
             return {
               status: "cancelled",
@@ -3662,6 +3990,8 @@ const make = Effect.gen(function* () {
               target,
               generation,
               messageId,
+              requiredRuntimeMode: modes?.runtimeMode,
+              requiredInteractionMode: modes?.interactionMode,
               lastError: failDetail,
             });
             return {
@@ -3674,6 +4004,111 @@ const make = Effect.gen(function* () {
           return "not_admitted";
         });
 
+        // Unified superseding execution path: reconcile any crashed replacement admission first,
+        // cancel the prior target if still active, then validate & dispatch replacement while retaining prior claim until confirmed.
+        const runInboundSuperseding = Effect.fnUntraced(function* (
+          row: DeliveryRow,
+          retarget: PendingRetarget,
+          options?: { readonly priorAlreadyDead?: boolean | undefined },
+        ): Effect.fn.Return<LeadWakeDeliverResult, SupervisorDeliveryError> {
+          const oldReceipt =
+            row.delivery_receipt_id === null
+              ? null
+              : TrimmedNonEmptyString.make(row.delivery_receipt_id);
+          const oldGen =
+            row.claimed_generation === null ? null : PositiveInt.make(row.claimed_generation);
+          const retargetModes = resolveEffectiveRequiredModes(retarget);
+
+          const preCommitted = yield* tryCommitExistingReplacement(
+            retarget.target,
+            retarget.generation,
+            row.attempt_count,
+            retargetModes,
+          );
+          if (preCommitted === "unknown") {
+            return {
+              status: "queued",
+              deliveryReceiptId: oldReceipt,
+              claimedGeneration: oldGen,
+            };
+          }
+          if (preCommitted !== "not_admitted") return preCommitted;
+
+          if (options?.priorAlreadyDead !== true) {
+            if (row.claimed_target_thread_id !== null && input.authorizeTarget !== undefined) {
+              yield* input.authorizeTarget(ThreadId.make(row.claimed_target_thread_id));
+            }
+            const outcome = yield* reconcileLocalDispatchedRowLocked(row, null, {
+              forceCancelIfQueued: true,
+              allowResetToPending: false,
+              skipMarkCancelled: true,
+              reportUncommitted: true,
+            });
+            if (outcome === "acknowledged") {
+              return {
+                status: "observed",
+                deliveryReceiptId: oldReceipt,
+                claimedGeneration: oldGen,
+              };
+            }
+            if (outcome === "retained") {
+              // Old target could not be cancelled (still queued / promoted / read failed):
+              // remain in 'superseding' with old claimed_generation so caller NEVER advances claimed_generation!
+              return {
+                status: "queued",
+                deliveryReceiptId: oldReceipt,
+                claimedGeneration: oldGen,
+              };
+            }
+          }
+
+          // Old target is provably dead -> validate replacement target; if refused, commit blocked at retarget.generation.
+          const validateExit = yield* Effect.exit(
+            validateInboundTargetThread(retarget.target, retargetModes),
+          );
+          if (validateExit._tag === "Failure") {
+            const valErr = extractFailureError<SupervisorDeliveryError>(validateExit.cause);
+            if (
+              valErr !== undefined &&
+              (valErr.reason === "target_unavailable" || valErr.reason === "capability_denied")
+            ) {
+              const blockedMessageId = wakeMessageId(rowKey, retarget.generation);
+              yield* commitInboundClaim({
+                rowKey,
+                state: "blocked",
+                target: retarget.target,
+                generation: retarget.generation,
+                messageId: blockedMessageId,
+                requiredRuntimeMode: retargetModes?.runtimeMode,
+                requiredInteractionMode: retargetModes?.interactionMode,
+                lastError: valErr.detail,
+              });
+              return {
+                status: "blocked",
+                deliveryReceiptId: blockedMessageId,
+                claimedGeneration: retarget.generation,
+                detail: valErr.detail,
+              };
+            }
+            return yield* Effect.failCause(validateExit.cause);
+          }
+
+          return yield* dispatchInboundAttempt({
+            rowKey,
+            peerSessionId: input.peerSessionId,
+            wake: input.wake,
+            fingerprint,
+            payloadJson,
+            target: retarget.target,
+            generation: retarget.generation,
+            existingAttemptCount: row.attempt_count,
+            insertNew: false,
+            preservePriorClaim: true,
+            requiredRuntimeMode: retargetModes?.runtimeMode,
+            requiredInteractionMode: retargetModes?.interactionMode,
+          });
+        });
+
         // Terminal states: NEVER resurrect acknowledged or final-cancelled rows!
         if (existing.state === "acknowledged") {
           return {
@@ -3684,36 +4119,16 @@ const make = Effect.gen(function* () {
         }
         if (existing.state === "cancelled") {
           // A `transfer` cancellation only fenced `<= existingGen` (e.g. A -> B -> A before observation).
-          // A strictly higher generation returning to this host MUST be admitted and dispatched cleanly!
+          // Persist superseding intent BEFORE dispatching the higher-generation returning wake!
           if (
             existing.cancellation_kind === "transfer" &&
             (existingGen === null || input.generation > existingGen)
           ) {
-            const preCommitted = yield* tryCommitExistingReplacement(
-              input.target,
-              input.generation,
-              existing.attempt_count,
-            );
-            if (preCommitted === "unknown") {
-              return yield* failDelivery(
-                "persistence_error",
-                "Could not verify prior replacement admission before redispatch.",
-              );
-            }
-            if (preCommitted !== "not_admitted") return preCommitted;
-            yield* validateInboundTargetThread(input.target, requiredModes);
-            return yield* dispatchInboundAttempt({
-              rowKey,
-              peerSessionId: input.peerSessionId,
-              wake: input.wake,
-              fingerprint,
-              payloadJson,
-              target: input.target,
-              generation: input.generation,
-              existingAttemptCount: existing.attempt_count,
-              insertNew: false,
-              preservePriorClaim: true,
-            });
+            yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
+            const retarget = makeRetarget(input.generation, input.target);
+            yield* markSuperseding(rowKey, retarget);
+            const updatedRow = (yield* queryRowByKey(rowKey)) ?? existing;
+            return yield* runInboundSuperseding(updatedRow, retarget, { priorAlreadyDead: true });
           }
           return {
             status: "cancelled",
@@ -3722,11 +4137,7 @@ const make = Effect.gen(function* () {
           } satisfies LeadWakeDeliverResult;
         }
         if (existing.state === "blocked") {
-          if (
-            existingGen === null ||
-            input.generation <= existingGen ||
-            existing.claimed_target_thread_id === input.target.threadId
-          ) {
+          if (existingGen === null || input.generation <= existingGen) {
             return {
               status: "blocked",
               deliveryReceiptId: existingReceipt,
@@ -3736,32 +4147,42 @@ const make = Effect.gen(function* () {
                 : { detail: TrimmedNonEmptyString.make(existing.last_error) }),
             } satisfies LeadWakeDeliverResult;
           }
-          // Fresh higher-generation rotation onto a different active target thread after old target blocked.
-          const preCommitted = yield* tryCommitExistingReplacement(
-            input.target,
-            input.generation,
-            existing.attempt_count,
+          // Strictly higher generation (even rebound to the SAME thread) revalidates and dispatches via superseding!
+          // If still refused, commit blocked at input.generation so the sender does not infinite-backoff.
+          const effModes = resolveEffectiveRequiredModes();
+          const validateExit = yield* Effect.exit(
+            validateInboundTargetThread(input.target, effModes),
           );
-          if (preCommitted === "unknown") {
-            return yield* failDelivery(
-              "persistence_error",
-              "Could not verify prior replacement admission before redispatch.",
-            );
+          if (validateExit._tag === "Failure") {
+            const valErr = extractFailureError<SupervisorDeliveryError>(validateExit.cause);
+            if (
+              valErr !== undefined &&
+              (valErr.reason === "target_unavailable" || valErr.reason === "capability_denied")
+            ) {
+              const blockedMessageId = wakeMessageId(rowKey, input.generation);
+              yield* commitInboundClaim({
+                rowKey,
+                state: "blocked",
+                target: input.target,
+                generation: input.generation,
+                messageId: blockedMessageId,
+                requiredRuntimeMode: effModes?.runtimeMode,
+                requiredInteractionMode: effModes?.interactionMode,
+                lastError: valErr.detail,
+              });
+              return {
+                status: "blocked",
+                deliveryReceiptId: blockedMessageId,
+                claimedGeneration: input.generation,
+                detail: valErr.detail,
+              } satisfies LeadWakeDeliverResult;
+            }
+            return yield* Effect.failCause(validateExit.cause);
           }
-          if (preCommitted !== "not_admitted") return preCommitted;
-          yield* validateInboundTargetThread(input.target, requiredModes);
-          return yield* dispatchInboundAttempt({
-            rowKey,
-            peerSessionId: input.peerSessionId,
-            wake: input.wake,
-            fingerprint,
-            payloadJson,
-            target: input.target,
-            generation: input.generation,
-            existingAttemptCount: existing.attempt_count,
-            insertNew: false,
-            preservePriorClaim: true,
-          });
+          const retarget = makeRetarget(input.generation, input.target);
+          yield* markSuperseding(rowKey, retarget);
+          const updatedRow = (yield* queryRowByKey(rowKey)) ?? existing;
+          return yield* runInboundSuperseding(updatedRow, retarget, { priorAlreadyDead: true });
         }
         if (existing.state === "cancelling") {
           if (existing.claimed_target_thread_id !== null && input.authorizeTarget !== undefined) {
@@ -3805,16 +4226,11 @@ const make = Effect.gen(function* () {
               effectiveCancelGen > 0 &&
               input.generation > effectiveCancelGen
             ) {
-              yield* validateInboundTargetThread(input.target, requiredModes);
-              return yield* dispatchInboundAttempt({
-                ...input,
-                rowKey,
-                fingerprint,
-                payloadJson,
-                existingAttemptCount: existing.attempt_count,
-                insertNew: false,
-                preservePriorClaim: true,
-              });
+              yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
+              const retarget = makeRetarget(input.generation, input.target);
+              yield* markSuperseding(rowKey, retarget);
+              const updatedRow = (yield* queryRowByKey(rowKey)) ?? existing;
+              return yield* runInboundSuperseding(updatedRow, retarget, { priorAlreadyDead: true });
             }
             return {
               status: "cancelled",
@@ -3837,75 +4253,6 @@ const make = Effect.gen(function* () {
             claimedGeneration: existingGen,
           } satisfies LeadWakeDeliverResult;
         }
-
-        // Helper for executing superseding (cancel old target without writing terminal 'cancelled', then commit replacement).
-        const runInboundSuperseding = Effect.fnUntraced(function* (
-          row: DeliveryRow,
-          retarget: PendingRetarget,
-        ): Effect.fn.Return<LeadWakeDeliverResult, SupervisorDeliveryError> {
-          const oldReceipt =
-            row.delivery_receipt_id === null
-              ? null
-              : TrimmedNonEmptyString.make(row.delivery_receipt_id);
-          const oldGen =
-            row.claimed_generation === null ? null : PositiveInt.make(row.claimed_generation);
-
-          // Check whether a crashed replacement attempt ALREADY committed on retarget.target before retrying!
-          const preCommitted = yield* tryCommitExistingReplacement(
-            retarget.target,
-            retarget.generation,
-            row.attempt_count,
-          );
-          if (preCommitted === "unknown") {
-            return {
-              status: "queued",
-              deliveryReceiptId: oldReceipt,
-              claimedGeneration: oldGen,
-            };
-          }
-          if (preCommitted !== "not_admitted") return preCommitted;
-
-          if (row.claimed_target_thread_id !== null && input.authorizeTarget !== undefined) {
-            yield* input.authorizeTarget(ThreadId.make(row.claimed_target_thread_id));
-          }
-
-          const outcome = yield* reconcileLocalDispatchedRowLocked(row, null, {
-            forceCancelIfQueued: true,
-            allowResetToPending: false,
-            skipMarkCancelled: true,
-            reportUncommitted: true,
-          });
-          if (outcome === "acknowledged") {
-            return {
-              status: "observed",
-              deliveryReceiptId: oldReceipt,
-              claimedGeneration: oldGen,
-            };
-          }
-          if (outcome === "retained") {
-            // Old target could not be cancelled (still queued / promoted / read failed):
-            // remain in 'superseding' with old claimed_generation so caller NEVER advances claimed_generation!
-            return {
-              status: "queued",
-              deliveryReceiptId: oldReceipt,
-              claimedGeneration: oldGen,
-            };
-          }
-          // Old target is provably cancelled, uncommitted, or failed before starting -> validate & commit replacement!
-          yield* validateInboundTargetThread(retarget.target, requiredModes);
-          return yield* dispatchInboundAttempt({
-            rowKey,
-            peerSessionId: input.peerSessionId,
-            wake: input.wake,
-            fingerprint,
-            payloadJson,
-            target: retarget.target,
-            generation: retarget.generation,
-            existingAttemptCount: row.attempt_count,
-            insertNew: false,
-            preservePriorClaim: true,
-          });
-        });
 
         // Case 1: Resuming interrupted superseding replacement (crash between cancel and replacement!).
         if (existing.state === "superseding") {
@@ -3936,12 +4283,15 @@ const make = Effect.gen(function* () {
             );
           }
           let activeRow = existing;
+          let priorAlreadyDead = false;
           if (input.generation > retarget.generation) {
-            // Check if the prior retarget already committed before overwriting pending_retarget_json.
+            // Check if the prior retarget already committed before overwriting pending_retarget_json,
+            // and handle each committed status explicitly so we never fall through with a non-superseding row.
             const prevCommitted = yield* tryCommitExistingReplacement(
               retarget.target,
               retarget.generation,
               existing.attempt_count,
+              resolveEffectiveRequiredModes(retarget),
             );
             if (prevCommitted === "unknown") {
               return {
@@ -3951,16 +4301,41 @@ const make = Effect.gen(function* () {
               } satisfies LeadWakeDeliverResult;
             }
             if (prevCommitted !== "not_admitted") {
-              if (prevCommitted.status === "observed") return prevCommitted;
-              const committedRow = yield* queryRowByKey(rowKey);
-              if (committedRow !== null) activeRow = committedRow;
+              switch (prevCommitted.status) {
+                case "observed":
+                case "superseded":
+                  return prevCommitted;
+                case "queued": {
+                  yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
+                  if (input.authorizeTarget !== undefined) {
+                    yield* input.authorizeTarget(retarget.target.threadId);
+                  }
+                  retarget = makeRetarget(input.generation, input.target);
+                  yield* markSuperseding(rowKey, retarget);
+                  const reloaded = yield* queryRowByKey(rowKey);
+                  if (reloaded !== null) activeRow = reloaded;
+                  break;
+                }
+                case "cancelled":
+                case "blocked": {
+                  yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
+                  retarget = makeRetarget(input.generation, input.target);
+                  yield* markSuperseding(rowKey, retarget);
+                  const reloaded = yield* queryRowByKey(rowKey);
+                  if (reloaded !== null) activeRow = reloaded;
+                  priorAlreadyDead = true;
+                  break;
+                }
+              }
+            } else {
+              yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
+              retarget = makeRetarget(input.generation, input.target);
+              yield* markSuperseding(rowKey, retarget);
+              const reloaded = yield* queryRowByKey(rowKey);
+              if (reloaded !== null) activeRow = reloaded;
             }
-            retarget = { generation: input.generation, target: input.target };
-            yield* markSuperseding(rowKey, retarget);
-            const reloaded = yield* queryRowByKey(rowKey);
-            if (reloaded !== null) activeRow = reloaded;
           }
-          return yield* runInboundSuperseding(activeRow, retarget);
+          return yield* runInboundSuperseding(activeRow, retarget, { priorAlreadyDead });
         }
 
         // Case 2: Pending inbound row (previous dispatch failed before commit; attempt_count preserved!).
@@ -3980,20 +4355,14 @@ const make = Effect.gen(function* () {
           }
           const isHigherGenReplacement = existingGen !== null && input.generation > existingGen;
           if (isHigherGenReplacement) {
-            const preCommitted = yield* tryCommitExistingReplacement(
-              input.target,
-              input.generation,
-              existing.attempt_count,
-            );
-            if (preCommitted === "unknown") {
-              return yield* failDelivery(
-                "persistence_error",
-                "Could not verify prior replacement admission before redispatch.",
-              );
-            }
-            if (preCommitted !== "not_admitted") return preCommitted;
+            yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
+            const retarget = makeRetarget(input.generation, input.target);
+            yield* markSuperseding(rowKey, retarget);
+            const updatedRow = (yield* queryRowByKey(rowKey)) ?? existing;
+            return yield* runInboundSuperseding(updatedRow, retarget, { priorAlreadyDead: true });
           }
-          yield* validateInboundTargetThread(input.target, requiredModes);
+          const effModes = resolveEffectiveRequiredModes();
+          yield* validateInboundTargetThread(input.target, effModes);
           return yield* dispatchInboundAttempt({
             rowKey,
             peerSessionId: input.peerSessionId,
@@ -4004,7 +4373,9 @@ const make = Effect.gen(function* () {
             generation: input.generation,
             existingAttemptCount: existing.attempt_count,
             insertNew: false,
-            preservePriorClaim: isHigherGenReplacement,
+            preservePriorClaim: false,
+            requiredRuntimeMode: effModes?.runtimeMode,
+            requiredInteractionMode: effModes?.interactionMode,
           });
         }
 
@@ -4051,7 +4422,8 @@ const make = Effect.gen(function* () {
             } satisfies LeadWakeDeliverResult;
           }
           if (outcome === "uncommitted") {
-            yield* validateInboundTargetThread(input.target, requiredModes);
+            const effModes = resolveEffectiveRequiredModes();
+            yield* validateInboundTargetThread(input.target, effModes);
             return yield* dispatchInboundAttempt({
               rowKey,
               peerSessionId: input.peerSessionId,
@@ -4062,6 +4434,8 @@ const make = Effect.gen(function* () {
               generation: input.generation,
               existingAttemptCount: existing.attempt_count,
               insertNew: false,
+              requiredRuntimeMode: effModes?.runtimeMode,
+              requiredInteractionMode: effModes?.interactionMode,
             });
           }
           return {
@@ -4073,14 +4447,11 @@ const make = Effect.gen(function* () {
 
         // Case 4: Dispatched inbound row with HIGHER generation (same-peer rotation superseding).
         // Verify new target and re-authorize old target, then persist 'superseding' BEFORE cancelling old run!
-        yield* validateInboundTargetThread(input.target, requiredModes);
+        yield* validateInboundTargetThread(input.target, resolveEffectiveRequiredModes());
         if (existing.claimed_target_thread_id !== null && input.authorizeTarget !== undefined) {
           yield* input.authorizeTarget(ThreadId.make(existing.claimed_target_thread_id));
         }
-        const retarget: PendingRetarget = {
-          generation: input.generation,
-          target: input.target,
-        };
+        const retarget = makeRetarget(input.generation, input.target);
         yield* markSuperseding(rowKey, retarget);
         const updatedRow = (yield* queryRowByKey(rowKey)) ?? existing;
         return yield* runInboundSuperseding(updatedRow, retarget);
@@ -4161,6 +4532,8 @@ const make = Effect.gen(function* () {
               target: retarget.target,
               generation: retarget.generation,
               messageId: retargetMessageId,
+              requiredRuntimeMode: retarget.requiredRuntimeMode,
+              requiredInteractionMode: retarget.requiredInteractionMode,
             });
             return {
               status: "observed",
@@ -4174,6 +4547,8 @@ const make = Effect.gen(function* () {
               target: retarget.target,
               generation: retarget.generation,
               messageId: retargetMessageId,
+              requiredRuntimeMode: retarget.requiredRuntimeMode,
+              requiredInteractionMode: retarget.requiredInteractionMode,
             });
             const reloaded = yield* queryRowByKey(rowKey);
             if (reloaded !== null) existing = reloaded;
@@ -4184,6 +4559,8 @@ const make = Effect.gen(function* () {
               target: retarget.target,
               generation: retarget.generation,
               messageId: retargetMessageId,
+              requiredRuntimeMode: retarget.requiredRuntimeMode,
+              requiredInteractionMode: retarget.requiredInteractionMode,
             });
             const reloaded = yield* queryRowByKey(rowKey);
             if (reloaded !== null) existing = reloaded;
@@ -4194,6 +4571,8 @@ const make = Effect.gen(function* () {
               target: retarget.target,
               generation: retarget.generation,
               messageId: retargetMessageId,
+              requiredRuntimeMode: retarget.requiredRuntimeMode,
+              requiredInteractionMode: retarget.requiredInteractionMode,
               lastError: "Inbound supervisor wake queued run failed before starting.",
             });
             const reloaded = yield* queryRowByKey(rowKey);
@@ -4522,8 +4901,9 @@ const make = Effect.gen(function* () {
     readonly request: OrchestrationV2RuntimeRequest;
     readonly runId: RunId | undefined;
     readonly supervisorLead: LeadRef;
+    readonly expectedEdgeRevision?: number | undefined;
   }) {
-    const { child, request, runId, supervisorLead } = input;
+    const { child, request, runId, supervisorLead, expectedEdgeRevision } = input;
     const { runs } = yield* projections
       .getThreadRecords(
         child.id,
@@ -4557,8 +4937,8 @@ const make = Effect.gen(function* () {
         taskLabel = reportLabel(task.title?.trim() || task.prompt);
       }
     }
-    yield* enqueueIgnoringConflict(
-      buildQuestionWake({
+    yield* enqueueIgnoringConflict({
+      ...buildQuestionWake({
         recipient: supervisorLead,
         source: { environmentId: hereId, threadId: child.id },
         request,
@@ -4566,7 +4946,8 @@ const make = Effect.gen(function* () {
         taskId,
         taskLabel,
       }),
-    );
+      ...(expectedEdgeRevision === undefined ? {} : { expectedEdgeRevision }),
+    });
   });
 
   const isRunOwnedByDelegatedTask = Effect.fnUntraced(function* (
@@ -4602,6 +4983,7 @@ const make = Effect.gen(function* () {
     thread: OrchestrationV2AppThread,
     run: OrchestrationV2Run,
     supervisorLead: LeadRef,
+    expectedEdgeRevision?: number,
   ) {
     if (run.status !== "completed" && run.status !== "failed" && run.status !== "interrupted") {
       return;
@@ -4640,6 +5022,7 @@ const make = Effect.gen(function* () {
       text: TrimmedNonEmptyString.make(
         `Supervised thread ${thread.id} finished run ${run.id} with status ${run.status}.`,
       ),
+      ...(expectedEdgeRevision === undefined ? {} : { expectedEdgeRevision }),
     });
   });
 
@@ -4676,6 +5059,7 @@ const make = Effect.gen(function* () {
         text: TrimmedNonEmptyString.make(
           `Supervised thread ${threadId} pull request ${prSubjectId} (${pr.url}) reached terminal state: ${state}.`,
         ),
+        expectedEdgeRevision: supervisor.edge.revision,
       });
     }
   });
@@ -4758,7 +5142,12 @@ const make = Effect.gen(function* () {
               .getSupervisorForThread({ environmentId: hereId, threadId: thread.id })
               .pipe(mapPersistenceError("Failed to resolve supervisor for terminal run."));
             if (supervisor !== null) {
-              yield* enqueueWorkerRunCompletion(thread, event.payload, supervisor.parentLead);
+              yield* enqueueWorkerRunCompletion(
+                thread,
+                event.payload,
+                supervisor.parentLead,
+                supervisor.edge.revision,
+              );
             }
           }
         }
@@ -4789,13 +5178,14 @@ const make = Effect.gen(function* () {
 
         if (task.cancelledRunId !== undefined && task.status === "interrupted") return;
 
-        yield* enqueueIgnoringConflict(
-          buildTaskCompletionWake({
+        yield* enqueueIgnoringConflict({
+          ...buildTaskCompletionWake({
             recipient: supervisor.parentLead,
             source: sourceRef,
             task,
           }),
-        );
+          expectedEdgeRevision: supervisor.edge.revision,
+        });
         return;
       }
 
@@ -4826,6 +5216,7 @@ const make = Effect.gen(function* () {
           request,
           runId,
           supervisorLead: supervisor.parentLead,
+          expectedEdgeRevision: supervisor.edge.revision,
         });
         return;
       }
@@ -5105,6 +5496,7 @@ const make = Effect.gen(function* () {
         claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
         delivery_receipt_id, pending_retarget_json, cancel_requested_at,
         cancel_requested_generation, cancellation_kind, uncertain_replacement_generation,
+        required_runtime_mode, required_interaction_mode,
         attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries

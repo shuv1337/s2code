@@ -263,6 +263,8 @@ import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
+  belowMinimumTargetModes,
+  DispatchMinTargetModes,
   DispatchModeLimit,
   exceededDispatchModeLimit,
   narrowToCeiling,
@@ -3299,6 +3301,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const readInboundWakeMinimumModes = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    userMessageId: MessageId,
+  ) {
+    if (Option.isNone(sqlOption) || !userMessageId.startsWith("message:supervisor-wake:")) {
+      return null;
+    }
+    const rows = yield* sqlOption.value<{
+      readonly required_runtime_mode: RuntimeMode | null;
+      readonly required_interaction_mode: ProviderInteractionMode | null;
+    }>`
+      SELECT required_runtime_mode, required_interaction_mode
+      FROM shuv_supervisor_deliveries
+      WHERE admission_origin = 'inbound'
+        AND claimed_target_thread_id = ${threadId}
+        AND delivery_receipt_id = ${userMessageId}
+        AND (required_runtime_mode IS NOT NULL OR required_interaction_mode IS NOT NULL)
+      LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.orElseSucceed(() => []),
+    );
+    const row = rows[0];
+    if (row === undefined) return null;
+    return {
+      ...(row.required_runtime_mode === null ? {} : { runtimeMode: row.required_runtime_mode }),
+      ...(row.required_interaction_mode === null
+        ? {}
+        : { interactionMode: row.required_interaction_mode }),
+    };
+  });
+
   const failQueuedRunStart = Effect.fn("Orchestrator.failQueuedRunStart")(function* (
     threadId: ThreadId,
     cause: unknown,
@@ -3715,6 +3749,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       // Waits without a hold: lowering the thread's mode starts the queue again.
       if (isRuntimeModeAbove(projection.thread.runtimeMode, runtimeModeCeiling?.maxRuntimeMode)) {
+        return;
+      }
+      // Inbound supervisor wakes persist their required minimum target modes; refuse to start if target downgraded.
+      const inboundMinModes = yield* readInboundWakeMinimumModes(
+        threadId,
+        storedQueuedRun.userMessageId,
+      );
+      if (
+        inboundMinModes !== null &&
+        belowMinimumTargetModes(inboundMinModes, projection.thread) !== undefined
+      ) {
+        yield* failQueuedRunStart(
+          threadId,
+          `Target thread downgraded to ${projection.thread.runtimeMode}/${projection.thread.interactionMode}, below the inbound supervisor wake's required mode.`,
+          storedQueuedRun.id,
+        );
         return;
       }
       // Failed worktree creation would run queued work in the project checkout; wait for the user.
@@ -16012,6 +16062,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Automatic completion deliveries cannot be promoted to Steer.",
       });
     }
+    const inboundMinModes = yield* readInboundWakeMinimumModes(
+      command.threadId,
+      queuedRun.userMessageId,
+    );
+    if (
+      inboundMinModes !== null &&
+      belowMinimumTargetModes(inboundMinModes, projection.thread) !== undefined
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Target thread runs in ${projection.thread.runtimeMode}/${projection.thread.interactionMode}, below the inbound supervisor wake's required mode.`,
+      });
+    }
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -21885,6 +21949,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getThreadShell(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       if (shell !== null) yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+    }
+    // Recheck minimum target modes under the lock; target may have downgraded since preflight.
+    const minTargetModes = yield* DispatchMinTargetModes;
+    if (minTargetModes !== undefined && command.type === "message.dispatch") {
+      const shell = yield* projectionStore
+        .getThreadShell(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      if (shell !== null) {
+        const shortfall = belowMinimumTargetModes(minTargetModes, shell);
+        if (shortfall !== undefined) {
+          if (minTargetModes.refused !== undefined) {
+            yield* Ref.set(minTargetModes.refused, shortfall);
+          }
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Thread ${command.threadId} runs in ${shell.runtimeMode}/${shell.interactionMode}, below the required inbound supervisor wake mode.`,
+          });
+        }
+      }
     }
 
     // The run-end release can lag behind a new send; start the queue first so the send waits behind it.

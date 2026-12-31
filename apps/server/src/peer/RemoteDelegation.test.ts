@@ -5903,19 +5903,22 @@ it.effect(
           )).isError,
         ).toBe(true);
 
-        // Receiver enforces requiredRuntimeMode against downgraded auto target thread inside validateInboundTargetThread!
-        expect(
-          (yield* a.call(
-            "t3_lead_wake_deliver",
-            {
-              wake: wakePayload,
-              target: autoTarget,
-              generation: 1,
-              requiredRuntimeMode: "full-access",
-            },
-            fencedAutoPeerScope,
-          )).isError,
-        ).toBe(true);
+        // Receiver enforces requiredRuntimeMode against downgraded auto target thread inside validateInboundTargetThread
+        // and maps mode refusal cleanly to runtime_mode_escalation_denied!
+        const modeRefused = yield* a.call(
+          "t3_lead_wake_deliver",
+          {
+            wake: wakePayload,
+            target: autoTarget,
+            generation: 1,
+            requiredRuntimeMode: "full-access",
+          },
+          fencedAutoPeerScope,
+        );
+        expect(modeRefused.isError).toBe(true);
+        expect((modeRefused.content[0] as { text: string }).text).toContain(
+          "runtime_mode_escalation_denied",
+        );
 
         // Other fenced auto peer is refused from delivering to fencedLinkSession's thread (assertSameLink)!
         expect(
@@ -5949,6 +5952,30 @@ it.effect(
         const deliveredJson = JSON.parse((delivered.content[0] as { text: string }).text);
         expect(["queued", "observed"]).toContain(deliveredJson.status);
         expect(deliveredJson.claimedGeneration).toBe(1);
+
+        // Raise linkedAutoThread to full-access AFTER wake admission: t3_lead_wake_cancel MUST still succeed
+        // for the owning auto peer while still refusing a different link!
+        yield* a.orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("cmd:raise-auto-thread-for-cancel"),
+          threadId: linkedAutoThread,
+          runtimeMode: "full-access",
+        });
+        expect(
+          (yield* a.call(
+            "t3_lead_wake_cancel",
+            { eventKey: validEventKey, expectedGeneration: 1, target: autoTarget },
+            otherAutoPeerScope,
+          )).isError,
+        ).toBe(true);
+        const cancelledAfterRaise = yield* a.call(
+          "t3_lead_wake_cancel",
+          { eventKey: validEventKey, expectedGeneration: 1, target: autoTarget },
+          fencedAutoPeerScope,
+        );
+        expect(cancelledAfterRaise.isError, JSON.stringify(cancelledAfterRaise.content)).toBe(
+          false,
+        );
 
         const namespacedKey = inboundSupervisorWakeRowKey(fencedLinkSession, validEventKey);
         const storedRow = yield* a.delivery.getDelivery(namespacedKey);

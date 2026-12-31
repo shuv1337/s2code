@@ -501,10 +501,13 @@ describe("runMigrations", () => {
           readonly pending_retarget_json: string | null;
           readonly cancel_requested_at: string | null;
           readonly cancel_requested_generation: number | null;
+          readonly required_runtime_mode: string | null;
+          readonly required_interaction_mode: string | null;
           readonly attempt_count: number;
         }>`
           SELECT admission_origin, inbound_peer_session_id, claimed_target_project_id,
-            pending_retarget_json, cancel_requested_at, cancel_requested_generation, attempt_count
+            pending_retarget_json, cancel_requested_at, cancel_requested_generation,
+            required_runtime_mode, required_interaction_mode, attempt_count
           FROM shuv_supervisor_deliveries WHERE event_key = 'evt-pre-0013'
         `;
         assert.deepStrictEqual(migrated, [
@@ -515,6 +518,8 @@ describe("runMigrations", () => {
             pending_retarget_json: null,
             cancel_requested_at: null,
             cancel_requested_generation: null,
+            required_runtime_mode: null,
+            required_interaction_mode: null,
             attempt_count: 3,
           },
         ]);
@@ -606,6 +611,24 @@ describe("runMigrations", () => {
                 'env-1', 'lead-a', 'env-1', 'thread-w1', 'completion',
                 'fp-b5', '{}', 'pending',
                 2, 1, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_deliveries (
+                event_key, admission_origin, inbound_peer_session_id,
+                recipient_home_environment_id, recipient_lead_id,
+                source_environment_id, source_thread_id, event_kind,
+                payload_fingerprint, payload_json, state,
+                required_runtime_mode, attempt_count, created_at, updated_at
+              ) VALUES (
+                'evt-bad-req-mode', 'inbound', 'peer-sess-1',
+                'env-1', 'lead-a', 'env-1', 'thread-w1', 'completion',
+                'fp-b6', '{}', 'pending',
+                'not-a-mode', 1, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
               )
             `),
           ),

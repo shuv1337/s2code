@@ -2088,4 +2088,297 @@ describe("LeadSupervision", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect(
+    "rechecks peer link access/identity under lock before commit, keeps startup remote inspection off critical path, retains pending revalidation on peer auth failures, and detaches local children before remote parent inspection",
+    () => {
+      let currentLinkAccess: AuthMcpClientAccess = "full-access";
+      let currentLinkedAt = DateTime.makeUnsafe("2026-12-30T00:00:00.000Z");
+      let inspectBehavior: (
+        threadId: ThreadId,
+      ) => Effect.Effect<LeadTargetInspectResult, OrchestratorMcpFailure> = () =>
+        Effect.succeed({
+          exists: true,
+          active: true,
+          projectId: PROJECT_A,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-r1-fixes" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) =>
+          Effect.succeed(
+            envId === REMOTE_ENV
+              ? Option.some({
+                  environmentId: REMOTE_ENV,
+                  label: "Remote R1",
+                  urls: ["https://remote-r1.example"],
+                  access: currentLinkAccess,
+                  linkedAt: currentLinkedAt,
+                  expiresAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
+                  lastReachedAt: null,
+                  lastError: null,
+                } satisfies PeerLink)
+              : Option.none(),
+          ),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            if (input.tool === "t3_lead_target_inspect") {
+              return inspectBehavior(input.arguments.threadId as ThreadId) as never;
+            }
+            return Effect.die(`Unexpected peer tool ${input.tool}`);
+          },
+        }),
+      );
+      const layer = LeadSupervision.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            layerDatabase,
+            layerIdentity,
+            layerProjection,
+            layerHarness,
+            layerPeerLinks,
+            layerPeerMcp,
+          ),
+        ),
+        Layer.provide(
+          Layer.succeed(LeadSupervision.LeadSupervisionRemoteInspectTimeout, Duration.millis(50)),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const supervision = yield* LeadSupervision.LeadSupervision;
+          const engine = yield* Orchestrator.OrchestratorV2;
+
+          // Fix 5: Peer link downgraded to read-only while t3_lead_target_inspect is in flight MUST fail closed!
+          const inspectStarted = yield* Deferred.make<void>();
+          const releaseInspect = yield* Deferred.make<void>();
+          inspectBehavior = () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(inspectStarted, undefined);
+              yield* Deferred.await(releaseInspect);
+              return {
+                exists: true,
+                active: true,
+                projectId: PROJECT_A,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              };
+            });
+          const bindFiber = yield* Effect.forkChild(
+            Effect.flip(
+              supervision.dispatch({
+                type: "lead.bind",
+                commandId: CommandId.make("cmd:r1-f5-bind"),
+                lead: leadRef("lead:r1-f5"),
+                role: "lead",
+                expectedGeneration: null,
+                expectedThread: null,
+                target: {
+                  environmentId: REMOTE_ENV,
+                  projectId: PROJECT_A,
+                  threadId: ThreadId.make("thread:remote-f5"),
+                },
+              }),
+            ),
+          );
+          yield* Deferred.await(inspectStarted);
+          currentLinkAccess = "read-only";
+          currentLinkedAt = DateTime.makeUnsafe("2026-12-30T01:00:00.000Z");
+          yield* Deferred.succeed(releaseInspect, undefined);
+          const linkChangedErr = yield* Fiber.join(bindFiber);
+          expect(linkChangedErr.reason).toBe("capability_denied");
+
+          // Restore full-access link for subsequent tests.
+          currentLinkAccess = "full-access";
+          inspectBehavior = () =>
+            Effect.succeed({
+              exists: true,
+              active: true,
+              projectId: PROJECT_A,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            });
+
+          // Fix 7 & 13a: Peer auth capability_denied and remote projectId mismatch retain revalidationPending WITHOUT detaching!
+          const workerF7 = ThreadId.make("thread:r1-f7-worker");
+          yield* createThread(workerF7, { runtimeMode: "auto" });
+          const leadF7 = leadRef("lead:r1-f7");
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-f7-bind"),
+            lead: leadF7,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: ThreadId.make("thread:remote-f7"),
+            },
+          });
+          yield* supervision.dispatch(
+            reparentCmd("cmd:r1-f7-adopt", workerSubject(workerF7), null, 0, leadF7),
+          );
+
+          inspectBehavior = () =>
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: "Temporary peer link auth failure",
+              }),
+            );
+          const detachedAuthFail = yield* supervision.revalidateThreadModes(workerF7);
+          expect(detachedAuthFail).toHaveLength(0);
+          const edgeAfterAuthFail = yield* supervision.getEdgeForSubject(workerSubject(workerF7));
+          expect(edgeAfterAuthFail?.parent).toEqual(leadF7);
+          expect(edgeAfterAuthFail?.revalidationPending).toBe(true);
+
+          // Remote projectId mismatch during revalidation keeps revalidationPending=true (does NOT falsely clear it).
+          inspectBehavior = () =>
+            Effect.succeed({
+              exists: true,
+              active: true,
+              projectId: PROJECT_B,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            });
+          yield* supervision.revalidateThreadModes(workerF7);
+          const edgeAfterProjMismatch = yield* supervision.getEdgeForSubject(
+            workerSubject(workerF7),
+          );
+          expect(edgeAfterProjMismatch?.parent).toEqual(leadF7);
+          expect(edgeAfterProjMismatch?.revalidationPending).toBe(true);
+
+          // Confirmed missing/inactive remote target DOES detach.
+          inspectBehavior = () =>
+            Effect.succeed({
+              exists: false,
+              active: false,
+              projectId: null,
+              runtimeMode: null,
+              interactionMode: null,
+            });
+          const detachedMissing = yield* supervision.revalidateThreadModes(workerF7);
+          expect(detachedMissing).toHaveLength(1);
+          expect(
+            (yield* supervision.getEdgeForSubject(workerSubject(workerF7)))?.parent,
+          ).toBeNull();
+
+          // Fix 10: Local child edges detach synchronously BEFORE releasing lock to inspect a stalled remote parent!
+          inspectBehavior = () =>
+            Effect.succeed({
+              exists: true,
+              active: true,
+              projectId: PROJECT_A,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            });
+          const remotePm = leadRef("lead:r1-f10-pm");
+          const localChildLead = leadRef("lead:r1-f10-child-lead");
+          const localChildLeadThread = ThreadId.make("thread:r1-f10-lead");
+          const localGrandchildWorker = ThreadId.make("thread:r1-f10-worker");
+          yield* createThread(localChildLeadThread, { runtimeMode: "full-access" });
+          yield* createThread(localGrandchildWorker, { runtimeMode: "full-access" });
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:r1-f10-bind-pm"),
+            lead: remotePm,
+            role: "pm",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: ThreadId.make("thread:remote-f10-pm"),
+            },
+          });
+          yield* supervision.dispatch(
+            bindCmd("cmd:r1-f10-bind-child", localChildLead, "lead", localChildLeadThread),
+          );
+          yield* supervision.dispatch(
+            reparentCmd(
+              "cmd:r1-f10-adopt-lead",
+              { kind: "lead", lead: localChildLead },
+              null,
+              0,
+              remotePm,
+            ),
+          );
+          yield* supervision.dispatch(
+            reparentCmd(
+              "cmd:r1-f10-adopt-worker",
+              workerSubject(localGrandchildWorker),
+              null,
+              0,
+              localChildLead,
+            ),
+          );
+
+          // Downgrade localChildLeadThread to 'auto' while remote PM inspection stalls:
+          const pmInspectStarted = yield* Deferred.make<void>();
+          const pmInspectRelease = yield* Deferred.make<void>();
+          inspectBehavior = () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(pmInspectStarted, undefined);
+              yield* Deferred.await(pmInspectRelease);
+              return {
+                exists: true,
+                active: true,
+                projectId: PROJECT_A,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              };
+            });
+          yield* engine.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make("cmd:r1-f10-downgrade"),
+            threadId: localChildLeadThread,
+            runtimeMode: "auto",
+          });
+          const revalFiber = yield* Effect.forkChild(
+            supervision.revalidateThreadModes(localChildLeadThread),
+          );
+          yield* Deferred.await(pmInspectStarted);
+          // While remote PM inspection is STILL stalled, localGrandchildWorker is ALREADY detached!
+          expect(
+            (yield* supervision.getEdgeForSubject(workerSubject(localGrandchildWorker)))?.parent,
+          ).toBeNull();
+          yield* Deferred.succeed(pmInspectRelease, undefined);
+          const f10Detached = yield* Fiber.join(revalFiber);
+          expect(f10Detached).toHaveLength(1);
+
+          // Fix 6: Startup reconcileLocalTargets fences remote edges synchronously without blocking start() on network I/O!
+          let startupInspectCalls = 0;
+          inspectBehavior = () => {
+            startupInspectCalls += 1;
+            return Effect.never;
+          };
+          yield* supervision.start();
+          // start() returned immediately without blocking on hung remote inspection; edge fenced with revalidationPending=true!
+          expect(startupInspectCalls).toBe(0);
+          expect(
+            (yield* supervision.getEdgeForSubject({ kind: "lead", lead: localChildLead }))
+              ?.revalidationPending,
+          ).toBe(true);
+        }),
+      ).pipe(Effect.provide(layer));
+    },
+  );
 });

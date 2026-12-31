@@ -68,13 +68,17 @@ const mapLeadSupervisionError = (error: LeadSupervisionError) =>
 const mapSupervisorDeliveryError = (error: SupervisorDelivery.SupervisorDeliveryError) =>
   new OrchestratorMcpFailure({
     code:
-      error.reason === "capability_denied"
-        ? "capability_denied"
-        : error.reason === "target_unavailable"
-          ? "thread_not_sendable"
-          : error.reason === "persistence_error"
-            ? "orchestration_error"
-            : "invalid_request",
+      error.modeRefusal === "runtime"
+        ? "runtime_mode_escalation_denied"
+        : error.modeRefusal === "interaction"
+          ? "interaction_mode_escalation_denied"
+          : error.reason === "capability_denied"
+            ? "capability_denied"
+            : error.reason === "target_unavailable"
+              ? "thread_not_sendable"
+              : error.reason === "persistence_error"
+                ? "orchestration_error"
+                : "invalid_request",
     message: `${error.reason}: ${error.message}`,
   });
 
@@ -113,6 +117,28 @@ const makeLinkedPeerTargetAuthorizer =
       yield* assertTargetWithinLimits(targetLimits, target, caller.scope.client);
       yield* assertSameLink(caller, target);
       yield* assertProjectThreadSendAllowed(caller, target);
+    }).pipe(
+      Effect.mapError(
+        (failure) =>
+          new SupervisorDelivery.SupervisorDeliveryError({
+            reason:
+              failure.code === "orchestration_error" ? "persistence_error" : "capability_denied",
+            detail: TrimmedNonEmptyString.make(failure.message),
+          }),
+      ),
+    );
+
+const makeLinkedPeerCancelAuthorizer =
+  (caller: Effect.Success<ReturnType<typeof readCaller>>) =>
+  (threadId: ThreadId): Effect.Effect<void, SupervisorDelivery.SupervisorDeliveryError> =>
+    Effect.gen(function* () {
+      const target = yield* caller.threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(unavailable));
+      if (target === null || target.deletedAt !== null) return;
+      // Cancelling an already-admitted wake must succeed even if the target thread's mode
+      // was raised above the peer's limit after admission; still enforce link ownership.
+      yield* assertSameLink(caller, target);
     }).pipe(
       Effect.mapError(
         (failure) =>
@@ -610,13 +636,16 @@ const handlers = {
       }),
     { restrictProjectHoldToDescendants: true },
   ),
-  t3_lead_wake_cancel: McpToolAccess.writesThreads(
-    (input) => [input.target.threadId],
+  t3_lead_wake_cancel: McpToolAccess.writes(
     (input) =>
       Effect.gen(function* () {
         const { caller, peerSessionId } = yield* requireLinkedPeerCaller(
           "t3_lead_wake_cancel",
           AuthOrchestrationOperateScope,
+        );
+        const authorizeCancelTarget = makeLinkedPeerCancelAuthorizer(caller);
+        yield* authorizeCancelTarget(input.target.threadId).pipe(
+          Effect.mapError(mapSupervisorDeliveryError),
         );
         const deliveryOption = yield* Effect.serviceOption(SupervisorDelivery.SupervisorDelivery);
         if (Option.isNone(deliveryOption)) {
@@ -632,11 +661,11 @@ const handlers = {
             expectedGeneration: input.expectedGeneration,
             target: input.target,
             reason: input.reason ?? "final",
-            authorizeTarget: makeLinkedPeerTargetAuthorizer(caller),
+            authorizeTarget: authorizeCancelTarget,
           })
           .pipe(Effect.mapError(mapSupervisorDeliveryError));
       }),
-    { restrictProjectHoldToDescendants: true },
+    { linkedCallers: "allowed" },
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 

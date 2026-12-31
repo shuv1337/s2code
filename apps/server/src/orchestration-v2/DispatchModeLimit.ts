@@ -40,6 +40,29 @@ export const exceededDispatchModeLimit = (
       ? "interaction"
       : undefined;
 
+/** Minimum target modes required under the command lock (e.g. inbound supervisor wakes). */
+export interface DispatchMinimumTargetModes {
+  readonly runtimeMode?: RuntimeMode | undefined;
+  readonly interactionMode?: ProviderInteractionMode | undefined;
+  readonly refused?: Ref.Ref<"runtime" | "interaction" | undefined> | undefined;
+}
+
+export const DispatchMinTargetModes = Context.Reference<DispatchMinimumTargetModes | undefined>(
+  "t3/orchestration-v2/DispatchMinTargetModes",
+  { defaultValue: () => undefined },
+);
+
+export const belowMinimumTargetModes = (
+  required: Pick<DispatchMinimumTargetModes, "runtimeMode" | "interactionMode">,
+  actual: DispatchModes,
+): "runtime" | "interaction" | undefined =>
+  required.runtimeMode !== undefined && isRuntimeModeAbove(required.runtimeMode, actual.runtimeMode)
+    ? "runtime"
+    : required.interactionMode !== undefined &&
+        interactionModeRank[required.interactionMode] > interactionModeRank[actual.interactionMode]
+      ? "interaction"
+      : undefined;
+
 /** The administrator's `limits.maxRuntimeMode`, which applies to every caller, the user included. */
 export interface RuntimeModeCeiling {
   readonly organization: string;
