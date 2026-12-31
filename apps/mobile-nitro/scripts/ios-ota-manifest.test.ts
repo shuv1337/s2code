@@ -96,6 +96,17 @@ it("keeps ota-manifest.json aligned with ReactNitro Release targets and entitlem
   assert.strictEqual(manifest.channel, "adhoc");
   assert.strictEqual(manifest.expectedApsEnvironment, "production");
   assert.strictEqual(manifest.allowedEntitlements["aps-environment"], "production");
+  assert.deepStrictEqual(
+    Array.from(pbxproj.matchAll(/APP_DISPLAY_NAME = "([^"]+)";/g), (match) => match[1]).toSorted(),
+    [
+      "s2code Nitro",
+      "s2code Nitro",
+      "s2code Nitro Dev",
+      "s2code Nitro Dev",
+      "s2code Nitro Dev Widgets",
+      "s2code Nitro Widgets",
+    ],
+  );
 
   const appTarget = parseReleaseTargetSettings(pbxproj, "ReactNitro");
   const widgetTarget = parseReleaseTargetSettings(pbxproj, "ReactNitroWidgets");

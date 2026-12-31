@@ -27,7 +27,7 @@ function nitroClientMetadata(): AuthClientPresentationMetadata {
   const deviceModel = build.deviceName.trim();
   return {
     // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
-    label: "S2Code Mobile",
+    label: "s2code Mobile",
     deviceType: "mobile",
     ...(Platform.OS === "ios"
       ? { os: "iOS" as const }
