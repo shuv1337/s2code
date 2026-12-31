@@ -8,11 +8,15 @@ import {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   type LeadBindCommand,
   LeadId,
   type LeadRef,
   type LeadRole,
+  type LeadTargetInspectResult,
   type SupervisedSubject,
   type SupervisionReparentCommand,
   leadRefKey,
@@ -27,12 +31,15 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
@@ -1171,6 +1178,525 @@ describe("LeadSupervision", () => {
         );
         expect(detachReplayDenied.reason).toBe("capability_denied");
       }).pipe(Effect.provide(makeTestLayer()));
+    },
+  );
+
+  it.effect(
+    "validates remote targets authoritatively via t3_lead_target_inspect and computes min(targetMode, linkAccess)",
+    () => {
+      interface MockRemoteThread {
+        readonly exists: boolean;
+        readonly active: boolean;
+        readonly projectId: ProjectId | null;
+        readonly runtimeMode: RuntimeMode | null;
+        readonly interactionMode: ProviderInteractionMode | null;
+      }
+      const linksState = new Map<EnvironmentId, PeerLink>();
+      const remoteThreads = new Map<string, MockRemoteThread>();
+      let unreachableEnv: EnvironmentId | null = null;
+
+      const makePeerLink = (
+        envId: EnvironmentId,
+        access: AuthMcpClientAccess,
+        expiresAt: DateTime.Utc,
+      ): PeerLink => ({
+        environmentId: envId,
+        label: `Peer ${envId}`,
+        urls: ["https://peer.example"],
+        access,
+        linkedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+        expiresAt,
+        lastReachedAt: null,
+        lastError: null,
+      });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      );
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-remote-inspect" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) => Effect.succeed(Option.fromNullishOr(linksState.get(envId))),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            if (input.environmentId === unreachableEnv) {
+              return Effect.fail(
+                PeerMcpClient.PeerTransportFailure.from({
+                  kind: "unreachable",
+                  label: "Remote",
+                  urls: ["https://peer.example"],
+                }),
+              );
+            }
+            expect(input.tool).toBe("t3_lead_target_inspect");
+            const threadId = input.arguments.threadId as ThreadId;
+            const found = remoteThreads.get(`${input.environmentId}:${threadId}`);
+            const result: LeadTargetInspectResult = found ?? {
+              exists: false,
+              active: false,
+              projectId: null,
+              runtimeMode: null,
+              interactionMode: null,
+            };
+            return Effect.succeed(result as never);
+          },
+        }),
+      );
+      const layerBase = Layer.mergeAll(
+        layerDatabase,
+        layerIdentity,
+        layerProjection,
+        layerHarness,
+        layerPeerLinks,
+        layerPeerMcp,
+      );
+      const layer = LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
+
+      return Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+        const future = DateTime.add(yield* DateTime.now, { hours: 24 });
+        const remoteEnvB = EnvironmentId.make("env:remote-auto-link");
+
+        // Full-access link pointing to an approval-required / plan remote thread!
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", future));
+        linksState.set(remoteEnvB, makePeerLink(remoteEnvB, "auto", future));
+
+        const narrowRemoteLeadThread = ThreadId.make("thread:remote-narrow-lead");
+        remoteThreads.set(`${REMOTE_ENV}:${narrowRemoteLeadThread}`, {
+          exists: true,
+          active: true,
+          projectId: PROJECT_A,
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        });
+
+        const fullRemoteLeadThread = ThreadId.make("thread:remote-full-lead");
+        remoteThreads.set(`${remoteEnvB}:${fullRemoteLeadThread}`, {
+          exists: true,
+          active: true,
+          projectId: PROJECT_A,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        const inactiveRemoteThread = ThreadId.make("thread:remote-archived");
+        remoteThreads.set(`${REMOTE_ENV}:${inactiveRemoteThread}`, {
+          exists: true,
+          active: false,
+          projectId: PROJECT_A,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        const fullWorker = ThreadId.make("thread:local-full-worker");
+        const autoWorker = ThreadId.make("thread:local-auto-worker");
+        const narrowWorker = ThreadId.make("thread:local-narrow-worker");
+        yield* createThread(fullWorker, { runtimeMode: "full-access", interactionMode: "default" });
+        yield* createThread(autoWorker, { runtimeMode: "auto", interactionMode: "default" });
+        yield* createThread(narrowWorker, {
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        });
+
+        // 1. Bind remote lead on full-access link whose actual thread is approval-required/plan.
+        const narrowLead = leadRef("lead:remote-narrow");
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:bind-remote-narrow"),
+          lead: narrowLead,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: {
+            environmentId: REMOTE_ENV,
+            projectId: PROJECT_A,
+            threadId: narrowRemoteLeadThread,
+          },
+        });
+
+        // Reject supervising a full-access/default child (must NOT infer full-access from PeerLink.access!).
+        const fullChildDenied = yield* Effect.flip(
+          supervision.dispatch(
+            reparentCmd("cmd:adopt-full-denied", workerSubject(fullWorker), null, 0, narrowLead),
+          ),
+        );
+        expect(fullChildDenied.reason).toBe("capability_denied");
+
+        // Accepting an approval-required/plan child succeeds.
+        yield* supervision.dispatch(
+          reparentCmd("cmd:adopt-narrow-ok", workerSubject(narrowWorker), null, 0, narrowLead),
+        );
+
+        // 2. Link access ceiling also applies: auto link -> full-access remote thread => effective auto!
+        const cappedLead = leadRef("lead:remote-auto-capped");
+        yield* supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("cmd:bind-remote-capped"),
+          lead: cappedLead,
+          role: "lead",
+          expectedGeneration: null,
+          expectedThread: null,
+          target: {
+            environmentId: remoteEnvB,
+            projectId: PROJECT_A,
+            threadId: fullRemoteLeadThread,
+          },
+        });
+        const cappedDenied = yield* Effect.flip(
+          supervision.dispatch(
+            reparentCmd(
+              "cmd:adopt-full-over-auto-link",
+              workerSubject(fullWorker),
+              null,
+              0,
+              cappedLead,
+            ),
+          ),
+        );
+        expect(cappedDenied.reason).toBe("capability_denied");
+        yield* supervision.dispatch(
+          reparentCmd("cmd:adopt-auto-ok", workerSubject(autoWorker), null, 0, cappedLead),
+        );
+
+        // 3. Fail closed on project mismatch, inactive thread, or unreachable peer.
+        const projectMismatch = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:bind-proj-mismatch"),
+            lead: leadRef("lead:bad-proj"),
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_B,
+              threadId: narrowRemoteLeadThread,
+            },
+          }),
+        );
+        expect(projectMismatch.reason).toBe("target_unavailable");
+
+        const inactiveDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:bind-inactive"),
+            lead: leadRef("lead:inactive"),
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: inactiveRemoteThread,
+            },
+          }),
+        );
+        expect(inactiveDenied.reason).toBe("target_unavailable");
+
+        unreachableEnv = REMOTE_ENV;
+        const unreachableDenied = yield* Effect.flip(
+          supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:bind-unreachable"),
+            lead: leadRef("lead:unreachable"),
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: {
+              environmentId: REMOTE_ENV,
+              projectId: PROJECT_A,
+              threadId: narrowRemoteLeadThread,
+            },
+          }),
+        );
+        expect(unreachableDenied.reason).toBe("target_unavailable");
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "allows an authorized controller with caller mode ceilings to retire, rotate away from, or detach a remote lead after link removal, expiry, disable, or read-only downgrade",
+    () => {
+      const linksState = new Map<EnvironmentId, PeerLink>();
+      let linksDisabled: string | undefined = undefined;
+      const remoteThreads = new Map<
+        string,
+        {
+          readonly projectId: ProjectId;
+          readonly runtimeMode: RuntimeMode;
+          readonly interactionMode: ProviderInteractionMode;
+        }
+      >();
+
+      const makePeerLink = (
+        envId: EnvironmentId,
+        access: AuthMcpClientAccess,
+        expiresAt: DateTime.Utc,
+      ): PeerLink => ({
+        environmentId: envId,
+        label: `Peer ${envId}`,
+        urls: ["https://peer.example"],
+        access,
+        linkedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+        expiresAt,
+        lastReachedAt: null,
+        lastError: null,
+      });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      );
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "lead-supervision-controller-cleanup" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        get disabled() {
+          return linksDisabled;
+        },
+        get: (envId: EnvironmentId) => Effect.succeed(Option.fromNullishOr(linksState.get(envId))),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            const threadId = input.arguments.threadId as ThreadId;
+            const found = remoteThreads.get(`${input.environmentId}:${threadId}`);
+            if (found === undefined) {
+              return Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Peer unreachable",
+                }),
+              );
+            }
+            const result: LeadTargetInspectResult = {
+              exists: true,
+              active: true,
+              projectId: found.projectId,
+              runtimeMode: found.runtimeMode,
+              interactionMode: found.interactionMode,
+            };
+            return Effect.succeed(result as never);
+          },
+        }),
+      );
+      const layerBase = Layer.mergeAll(
+        layerDatabase,
+        layerIdentity,
+        layerProjection,
+        layerHarness,
+        layerPeerLinks,
+        layerPeerMcp,
+      );
+      const layer = LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
+
+      return Effect.gen(function* () {
+        const supervision = yield* LeadSupervision.LeadSupervision;
+        const now = yield* DateTime.now;
+        const future = DateTime.add(now, { hours: 24 });
+        const past = DateTime.subtract(now, { hours: 1 });
+
+        const controllerOpts = {
+          callerMaxRuntimeMode: "auto" as const,
+          callerMaxInteractionMode: "default" as const,
+          callerNamespace: "client:external-controller",
+        };
+        const fullControllerOpts = {
+          callerMaxRuntimeMode: "full-access" as const,
+          callerMaxInteractionMode: "default" as const,
+          callerNamespace: "client:full-controller",
+        };
+
+        const localReplacement = ThreadId.make("thread:local-replacement");
+        const localWorker1 = ThreadId.make("thread:cleanup-worker-1");
+        const localWorker2 = ThreadId.make("thread:cleanup-worker-2");
+        yield* createThread(localReplacement, { runtimeMode: "auto", interactionMode: "default" });
+        yield* createThread(localWorker1, { runtimeMode: "auto", interactionMode: "default" });
+        yield* createThread(localWorker2, { runtimeMode: "auto", interactionMode: "default" });
+
+        const remoteT1 = ThreadId.make("thread:remote-cleanup-1");
+        const remoteT2 = ThreadId.make("thread:remote-cleanup-2");
+        const remoteT3 = ThreadId.make("thread:remote-cleanup-3");
+        const remoteT4 = ThreadId.make("thread:remote-cleanup-4");
+        for (const tid of [remoteT1, remoteT2, remoteT3, remoteT4]) {
+          remoteThreads.set(`${REMOTE_ENV}:${tid}`, {
+            projectId: PROJECT_A,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          });
+        }
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", future));
+
+        // Bind 4 remote leads while link is healthy (with full-access controller).
+        const leadRemoved = leadRef("lead:link-removed");
+        const leadExpired = leadRef("lead:link-expired");
+        const leadReadOnly = leadRef("lead:link-readonly");
+        const leadDisabled = leadRef("lead:link-disabled");
+        for (const [idx, [lead, tid]] of (
+          [
+            [leadRemoved, remoteT1],
+            [leadExpired, remoteT2],
+            [leadReadOnly, remoteT3],
+            [leadDisabled, remoteT4],
+          ] as const
+        ).entries()) {
+          yield* supervision.dispatch(
+            {
+              type: "lead.bind",
+              commandId: CommandId.make(`cmd:cleanup-init-${idx}`),
+              lead,
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: tid },
+            },
+            fullControllerOpts,
+          );
+        }
+        yield* supervision.dispatch(
+          reparentCmd("cmd:cleanup-adopt-1", workerSubject(localWorker1), null, 0, leadRemoved),
+          fullControllerOpts,
+        );
+        yield* supervision.dispatch(
+          reparentCmd("cmd:cleanup-adopt-2", workerSubject(localWorker2), null, 0, leadReadOnly),
+          fullControllerOpts,
+        );
+
+        // While link is LIVE & remote thread is full-access, an auto-ceiling controller is STILL denied!
+        const liveDenied = yield* Effect.flip(
+          supervision.dispatch(
+            {
+              type: "lead.retire",
+              commandId: CommandId.make("cmd:live-retire-denied"),
+              lead: leadRemoved,
+              expectedGeneration: PositiveInt.make(1),
+            },
+            controllerOpts,
+          ),
+        );
+        expect(liveDenied.reason).toBe("capability_denied");
+
+        // 1. Link REMOVED -> controller with mode ceilings can detach worker AND retire lead,
+        //    while binding a NEW target on the removed link still fails closed!
+        linksState.delete(REMOTE_ENV);
+        yield* supervision.dispatch(
+          reparentCmd("cmd:detach-after-unlink", workerSubject(localWorker1), leadRemoved, 1, null),
+          controllerOpts,
+        );
+        yield* supervision.dispatch(
+          {
+            type: "lead.retire",
+            commandId: CommandId.make("cmd:retire-after-unlink"),
+            lead: leadRemoved,
+            expectedGeneration: PositiveInt.make(1),
+          },
+          controllerOpts,
+        );
+        expect(yield* supervision.getActiveBinding(leadRemoved)).toBeNull();
+
+        const newBindUnlinked = yield* Effect.flip(
+          supervision.dispatch(
+            {
+              type: "lead.bind",
+              commandId: CommandId.make("cmd:new-bind-unlinked"),
+              lead: leadRef("lead:fresh-unlinked"),
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: remoteT1 },
+            },
+            fullControllerOpts,
+          ),
+        );
+        expect(newBindUnlinked.reason).toBe("target_unavailable");
+
+        // 2. Link EXPIRED -> controller with mode ceilings can rotate lead AWAY to a valid local thread!
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", past));
+        const rotated = yield* supervision.dispatch(
+          {
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:rotate-from-expired"),
+            lead: leadExpired,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: REMOTE_ENV, threadId: remoteT2 },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: localReplacement },
+          },
+          controllerOpts,
+        );
+        expect(rotated.binding?.generation).toBe(2);
+        expect(rotated.binding?.target.threadId).toBe(localReplacement);
+
+        // 3. Link DOWNGRADED TO READ-ONLY -> controller can detach & retire, while new bind fails closed.
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "read-only", future));
+        yield* supervision.dispatch(
+          reparentCmd(
+            "cmd:detach-after-readonly",
+            workerSubject(localWorker2),
+            leadReadOnly,
+            1,
+            null,
+          ),
+          controllerOpts,
+        );
+        yield* supervision.dispatch(
+          {
+            type: "lead.retire",
+            commandId: CommandId.make("cmd:retire-after-readonly"),
+            lead: leadReadOnly,
+            expectedGeneration: PositiveInt.make(1),
+          },
+          controllerOpts,
+        );
+        const newBindReadOnly = yield* Effect.flip(
+          supervision.dispatch(
+            {
+              type: "lead.bind",
+              commandId: CommandId.make("cmd:new-bind-readonly"),
+              lead: leadRef("lead:fresh-readonly"),
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: { environmentId: REMOTE_ENV, projectId: PROJECT_A, threadId: remoteT3 },
+            },
+            fullControllerOpts,
+          ),
+        );
+        expect(newBindReadOnly.reason).toBe("capability_denied");
+
+        // 4. Links DISABLED by policy -> controller can still retire existing remote binding.
+        linksState.set(REMOTE_ENV, makePeerLink(REMOTE_ENV, "full-access", future));
+        linksDisabled = "Managed policy turned linked environments off.";
+        yield* supervision.dispatch(
+          {
+            type: "lead.retire",
+            commandId: CommandId.make("cmd:retire-after-disabled"),
+            lead: leadDisabled,
+            expectedGeneration: PositiveInt.make(1),
+          },
+          controllerOpts,
+        );
+        expect(yield* supervision.getActiveBinding(leadDisabled)).toBeNull();
+      }).pipe(Effect.provide(layer));
     },
   );
 });

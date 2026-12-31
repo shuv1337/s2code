@@ -16,13 +16,21 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
 import {
   LeadId,
   type LeadRef,
+  type LeadTarget,
+  type LeadTargetInspectResult,
+  type LeadWakeCancelResult,
+  type LeadWakeDeliverResult,
   type SupervisedSubject,
+  type SupervisorWakePayload,
   canonicalWakePayloadFingerprint,
+  inboundSupervisorWakeRowKey,
   supervisorWakeEventKey,
 } from "@t3tools/contracts/leadSupervision";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -30,14 +38,18 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
@@ -1743,6 +1755,1210 @@ describe("SupervisorDelivery", () => {
           expect(
             (yield* delivery.listDeliveries()).some((d) => d.source.threadId === originParent),
           ).toBe(false);
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "preserves inbound row and advances attempt_count on rejected-receipt retry without reusing command IDs, and isolates inbound rows from local drain",
+    () => {
+      let failNextDispatchWithRejectedReceipt = true;
+      const seenCommandIds: Array<CommandId> = [];
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      );
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "supervisor-delivery-inbound-retry" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerWrappedOrchestrator = Layer.effect(
+        Orchestrator.OrchestratorV2,
+        Effect.gen(function* () {
+          const base = yield* Orchestrator.OrchestratorV2;
+          const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+          const dispatch: Orchestrator.OrchestratorV2["Service"]["dispatch"] = (command) =>
+            Effect.gen(function* () {
+              if (
+                command.type === "message.dispatch" &&
+                command.commandId.startsWith("server:supervisor-wake:")
+              ) {
+                seenCommandIds.push(command.commandId);
+                if (failNextDispatchWithRejectedReceipt) {
+                  failNextDispatchWithRejectedReceipt = false;
+                  const now = yield* DateTime.now;
+                  yield* receipts
+                    .upsert({
+                      commandId: command.commandId,
+                      threadId: command.threadId,
+                      commandType: "message.dispatch",
+                      acceptedAt: now,
+                      resultSequence: NonNegativeInt.make(0),
+                      status: "rejected",
+                      error: "Transient rejected receipt",
+                    })
+                    .pipe(Effect.orDie);
+                  return yield* new Orchestrator.OrchestratorCommandRejectedError({
+                    commandId: command.commandId,
+                    commandType: "message.dispatch",
+                    cause: "Transient rejected receipt",
+                  });
+                }
+              }
+              return yield* base.dispatch(command);
+            });
+          return {
+            ...base,
+            dispatch,
+          };
+        }),
+      );
+      const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
+      const layerBase = Layer.mergeAll(
+        layerDatabase,
+        layerIdentity,
+        layerProjection,
+        layerHarness,
+        layerReceipts,
+      );
+      const layerWithWrapped = layerWrappedOrchestrator.pipe(Layer.provideMerge(layerBase));
+      const layerLead = LeadSupervision.layer.pipe(Layer.provideMerge(layerWithWrapped));
+      const layerDelivery = SupervisorDelivery.layer.pipe(Layer.provideMerge(layerLead));
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const sql = yield* SqlClient.SqlClient;
+
+          const targetThread = ThreadId.make("thread:inbound-target");
+          yield* createThread(targetThread);
+
+          const peerSessionId = "peer-session-alpha";
+          const eventKey = supervisorWakeEventKey({
+            sourceEnvironmentId: REMOTE_ENV,
+            sourceThreadId: ThreadId.make("thread:remote-worker"),
+            eventKind: "completion",
+            subjectId: "task:inbound-retry-1",
+            terminalOccurrence: "settled",
+          });
+          const wake: SupervisorWakePayload = {
+            eventKey,
+            recipient: leadRef("lead:remote-home", REMOTE_ENV),
+            source: { environmentId: REMOTE_ENV, threadId: ThreadId.make("thread:remote-worker") },
+            kind: "completion",
+            taskId: NodeId.make("task:inbound-retry-1"),
+            terminalOccurrence: TrimmedNonEmptyString.make("settled"),
+            summary: TrimmedNonEmptyString.make("Remote worker completed"),
+            text: TrimmedNonEmptyString.make("Inbound wake body for retry test"),
+            createdAt: IsoDateTime.make("2026-12-30T00:00:00.000Z"),
+          };
+          const target: LeadTarget = {
+            environmentId: HOME_ENV,
+            projectId: PROJECT_A,
+            threadId: targetThread,
+          };
+
+          // 1. First inbound delivery fails with a rejected receipt: row MUST be preserved (not deleted!)
+          //    in state='pending' with attempt_count=1.
+          const firstFailure = yield* Effect.flip(
+            delivery.receiveInboundWake({
+              peerSessionId,
+              wake,
+              target,
+              generation: PositiveInt.make(1),
+            }),
+          );
+          expect(firstFailure.reason).toBe("persistence_error");
+
+          const rowKey = inboundSupervisorWakeRowKey(peerSessionId, eventKey);
+          const afterFailure = yield* delivery.getDelivery(rowKey);
+          expect(afterFailure).not.toBeNull();
+          expect(afterFailure?.admissionOrigin).toBe("inbound");
+          expect(afterFailure?.state).toBe("pending");
+          expect(afterFailure?.attemptCount).toBe(1);
+          expect(seenCommandIds).toHaveLength(1);
+          expect(seenCommandIds[0]).toContain(":g1:a1");
+
+          // 2. Local drain() MUST NEVER touch or re-dispatch the inbound pending row.
+          yield* delivery.drain();
+          const afterLocalDrain = yield* delivery.getDelivery(rowKey);
+          expect(afterLocalDrain?.state).toBe("pending");
+          expect(afterLocalDrain?.attemptCount).toBe(1);
+          expect(seenCommandIds).toHaveLength(1);
+
+          // 3. Retry receiveInboundWake once transient failure clears -> attempt_count advances to 2,
+          //    uses fresh commandId (:a2, NEVER reusing rejected :a1), and delivers cleanly!
+          const secondResult = yield* delivery.receiveInboundWake({
+            peerSessionId,
+            wake,
+            target,
+            generation: PositiveInt.make(1),
+          });
+          expect(["queued", "observed"]).toContain(secondResult.status);
+          expect(secondResult.claimedGeneration).toBe(1);
+          expect(seenCommandIds).toHaveLength(2);
+          expect(seenCommandIds[1]).toContain(":g1:a2");
+          expect(seenCommandIds[1]).not.toBe(seenCommandIds[0]);
+
+          const msgs = (yield* projections.getThreadRecords(targetThread, ["messages"])).messages;
+          expect(msgs.some((m) => m.text.includes("Inbound wake body for retry test"))).toBe(true);
+
+          // Verify inbound_peer_session_id stored in SQLite.
+          const [raw] = yield* sql<{
+            readonly admission_origin: string;
+            readonly inbound_peer_session_id: string | null;
+            readonly attempt_count: number;
+          }>`
+            SELECT admission_origin, inbound_peer_session_id, attempt_count
+            FROM shuv_supervisor_deliveries WHERE event_key = ${rowKey}
+          `;
+          expect(raw).toEqual({
+            admission_origin: "inbound",
+            inbound_peer_session_id: peerSessionId,
+            attempt_count: 2,
+          });
+        }),
+      ).pipe(Effect.provide(layerDelivery));
+    },
+  );
+
+  it.effect(
+    "survives crash between old-generation cancel and higher-generation replacement without terminalizing or resurrecting genuinely terminal inbound rows",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+          const engine = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const sql = yield* SqlClient.SqlClient;
+
+          const t1 = ThreadId.make("thread:inbound-super-t1");
+          const t2 = ThreadId.make("thread:inbound-super-t2");
+          yield* createThread(t1);
+          yield* createThread(t2);
+          // Keep t1 busy so gen=1 wake lands queued.
+          yield* seedActiveRun(t1, RunId.make("run:t1-busy"), MessageId.make("msg:t1-busy"));
+
+          const peerSessionId = "peer-session-crash";
+          const eventKey = supervisorWakeEventKey({
+            sourceEnvironmentId: REMOTE_ENV,
+            sourceThreadId: ThreadId.make("thread:remote-w2"),
+            eventKind: "completion",
+            subjectId: "task:crash-replace-1",
+            terminalOccurrence: "settled",
+          });
+          const wake: SupervisorWakePayload = {
+            eventKey,
+            recipient: leadRef("lead:remote-home", REMOTE_ENV),
+            source: { environmentId: REMOTE_ENV, threadId: ThreadId.make("thread:remote-w2") },
+            kind: "completion",
+            taskId: NodeId.make("task:crash-replace-1"),
+            terminalOccurrence: TrimmedNonEmptyString.make("settled"),
+            summary: TrimmedNonEmptyString.make("Crash replace test"),
+            text: TrimmedNonEmptyString.make(
+              "Replacement survives crash between cancel and dispatch",
+            ),
+            createdAt: IsoDateTime.make("2026-12-30T00:00:00.000Z"),
+          };
+          const target1: LeadTarget = {
+            environmentId: HOME_ENV,
+            projectId: PROJECT_A,
+            threadId: t1,
+          };
+          const target2: LeadTarget = {
+            environmentId: HOME_ENV,
+            projectId: PROJECT_A,
+            threadId: t2,
+          };
+
+          const g1 = yield* delivery.receiveInboundWake({
+            peerSessionId,
+            wake,
+            target: target1,
+            generation: PositiveInt.make(1),
+          });
+          expect(g1.status).toBe("queued");
+          expect(g1.claimedGeneration).toBe(1);
+
+          // Simulate a crash RIGHT AFTER persisting 'superseding' and cancelling T1's queued run,
+          // BEFORE dispatching replacement gen=2 onto T2!
+          const rowKey = inboundSupervisorWakeRowKey(peerSessionId, eventKey);
+          const t1Runs = (yield* projections.getThreadRecords(t1, ["runs"])).runs;
+          const queuedT1Run = t1Runs.find(
+            (r) => r.status === "queued" && r.userMessageId === g1.deliveryReceiptId,
+          )!;
+          yield* sql`
+            UPDATE shuv_supervisor_deliveries
+            SET state = 'superseding',
+              pending_retarget_json = ${JSON.stringify({ generation: 2, target: target2 })}
+            WHERE event_key = ${rowKey}
+          `;
+          yield* engine.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make("cmd:simulate-mid-crash-cancel"),
+            threadId: t1,
+            runId: queuedT1Run.id,
+          });
+
+          // Row is in 'superseding' (NEVER terminal 'cancelled'!) with attempt_count preserved.
+          const midCrash = yield* delivery.getDelivery(rowKey);
+          expect(midCrash?.state).toBe("superseding");
+          expect(midCrash?.claimedGeneration).toBe(1);
+          expect(midCrash?.attemptCount).toBe(1);
+
+          // Retry after restart: resumes replacement onto T2, advances claimed_generation to 2, attempt_count to 2!
+          const g2 = yield* delivery.receiveInboundWake({
+            peerSessionId,
+            wake,
+            target: target2,
+            generation: PositiveInt.make(2),
+          });
+          expect(["queued", "observed"]).toContain(g2.status);
+          expect(g2.claimedGeneration).toBe(2);
+
+          const afterResume = yield* delivery.getDelivery(rowKey);
+          expect(afterResume?.claimedGeneration).toBe(2);
+          expect(afterResume?.claimedTargetThreadId).toBe(t2);
+          expect(afterResume?.attemptCount).toBe(2);
+          const t2Msgs = (yield* projections.getThreadRecords(t2, ["messages"])).messages;
+          expect(
+            t2Msgs.some((m) =>
+              m.text.includes("Replacement survives crash between cancel and dispatch"),
+            ),
+          ).toBe(true);
+
+          // Genuinely terminal 'acknowledged' and 'cancelled' inbound rows are NEVER resurrected!
+          const t3 = ThreadId.make("thread:inbound-super-t3-idle");
+          yield* createThread(t3);
+          const target3: LeadTarget = {
+            environmentId: HOME_ENV,
+            projectId: PROJECT_A,
+            threadId: t3,
+          };
+          const ackEventKey = supervisorWakeEventKey({
+            sourceEnvironmentId: REMOTE_ENV,
+            sourceThreadId: ThreadId.make("thread:remote-w2"),
+            eventKind: "completion",
+            subjectId: "task:terminal-ack",
+            terminalOccurrence: "settled",
+          });
+          const ackWake: SupervisorWakePayload = {
+            ...wake,
+            eventKey: ackEventKey,
+            taskId: NodeId.make("task:terminal-ack"),
+          };
+          const ackRes1 = yield* delivery.receiveInboundWake({
+            peerSessionId,
+            wake: ackWake,
+            target: target3,
+            generation: PositiveInt.make(1),
+          });
+          expect(ackRes1.status).toBe("observed");
+          const ackResHigher = yield* delivery.receiveInboundWake({
+            peerSessionId,
+            wake: ackWake,
+            target: target1,
+            generation: PositiveInt.make(2),
+          });
+          expect(ackResHigher.status).toBe("observed");
+          expect(ackResHigher.claimedGeneration).toBe(1);
+
+          const cancelEventKey = supervisorWakeEventKey({
+            sourceEnvironmentId: REMOTE_ENV,
+            sourceThreadId: ThreadId.make("thread:remote-w2"),
+            eventKind: "question",
+            subjectId: "req:terminal-cancel",
+            terminalOccurrence: "pending",
+          });
+          const cancelWake: SupervisorWakePayload = {
+            eventKey: cancelEventKey,
+            recipient: leadRef("lead:remote-home", REMOTE_ENV),
+            source: { environmentId: REMOTE_ENV, threadId: ThreadId.make("thread:remote-w2") },
+            kind: "question",
+            requestId: RuntimeRequestId.make("req:terminal-cancel"),
+            terminalOccurrence: TrimmedNonEmptyString.make("pending"),
+            summary: TrimmedNonEmptyString.make("Question to cancel"),
+            text: TrimmedNonEmptyString.make("Question body"),
+            createdAt: IsoDateTime.make("2026-12-30T00:00:00.000Z"),
+          };
+          yield* delivery.receiveInboundWake({
+            peerSessionId,
+            wake: cancelWake,
+            target: target1,
+            generation: PositiveInt.make(1),
+          });
+          const cancelled = yield* delivery.cancelInboundWake({
+            peerSessionId,
+            eventKey: cancelEventKey,
+            expectedGeneration: PositiveInt.make(1),
+            target: target1,
+          });
+          expect(cancelled.status).toBe("cancelled");
+          const resurrectAttempt = yield* delivery.receiveInboundWake({
+            peerSessionId,
+            wake: cancelWake,
+            target: target2,
+            generation: PositiveInt.make(2),
+          });
+          expect(resurrectAttempt.status).toBe("cancelled");
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "handles cross-environment rotation (remote A -> local and remote A -> remote B), same-peer rotation, and remote question cancellation with zero duplicates",
+    () => {
+      const REMOTE_A = EnvironmentId.make("env:remote-a");
+      const REMOTE_B = EnvironmentId.make("env:remote-b");
+      const calls: Array<{
+        readonly env: EnvironmentId;
+        readonly tool: string;
+        readonly args: Record<string, unknown>;
+      }> = [];
+      const remoteQueue = new Map<
+        string,
+        { generation: number; threadId: ThreadId; observed?: boolean }
+      >();
+
+      const makeLink = (envId: EnvironmentId): PeerLink => ({
+        environmentId: envId,
+        label: envId,
+        urls: ["https://peer.example"],
+        access: "full-access",
+        linkedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+        expiresAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
+        lastReachedAt: null,
+        lastError: null,
+      });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      );
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "supervisor-delivery-cross-env-rotation" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) =>
+          Effect.succeed(
+            envId === REMOTE_A || envId === REMOTE_B ? Option.some(makeLink(envId)) : Option.none(),
+          ),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            calls.push({ env: input.environmentId, tool: input.tool, args: input.arguments });
+            if (input.tool === "t3_lead_target_inspect") {
+              const result: LeadTargetInspectResult = {
+                exists: true,
+                active: true,
+                projectId: PROJECT_A,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              };
+              return Effect.succeed(result as never);
+            }
+            if (input.tool === "t3_lead_wake_deliver") {
+              const wake = input.arguments.wake as { eventKey: string };
+              const target = input.arguments.target as LeadTarget;
+              const gen = input.arguments.generation as number;
+              const mapKey = `${input.environmentId}:${wake.eventKey}`;
+              const cur = remoteQueue.get(mapKey);
+              if (cur?.observed) {
+                const result: LeadWakeDeliverResult = {
+                  status: "observed",
+                  deliveryReceiptId: TrimmedNonEmptyString.make(`msg:${mapKey}:g${cur.generation}`),
+                  claimedGeneration: PositiveInt.make(cur.generation),
+                };
+                return Effect.succeed(result as never);
+              }
+              remoteQueue.set(mapKey, { generation: gen, threadId: target.threadId });
+              const result: LeadWakeDeliverResult = {
+                status: "queued",
+                deliveryReceiptId: TrimmedNonEmptyString.make(`msg:${mapKey}:g${gen}`),
+                claimedGeneration: PositiveInt.make(gen),
+              };
+              return Effect.succeed(result as never);
+            }
+            if (input.tool === "t3_lead_wake_cancel") {
+              const eventKey = input.arguments.eventKey as string;
+              const mapKey = `${input.environmentId}:${eventKey}`;
+              const cur = remoteQueue.get(mapKey);
+              if (cur === undefined) {
+                const result: LeadWakeCancelResult = {
+                  status: "not_found",
+                  claimedGeneration: null,
+                };
+                return Effect.succeed(result as never);
+              }
+              if (cur.observed) {
+                const result: LeadWakeCancelResult = {
+                  status: "observed",
+                  claimedGeneration: PositiveInt.make(cur.generation),
+                };
+                return Effect.succeed(result as never);
+              }
+              remoteQueue.delete(mapKey);
+              const result: LeadWakeCancelResult = {
+                status: "cancelled",
+                claimedGeneration: PositiveInt.make(cur.generation),
+              };
+              return Effect.succeed(result as never);
+            }
+            return Effect.die(`Unexpected tool ${input.tool}`);
+          },
+        }),
+      );
+      const layerBase = Layer.mergeAll(
+        layerDatabase,
+        layerIdentity,
+        layerProjection,
+        layerHarness,
+        layerPeerLinks,
+        layerPeerMcp,
+      );
+      const layerLead = LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
+      const layerDelivery = SupervisorDelivery.layer.pipe(Layer.provideMerge(layerLead));
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const supervision = yield* LeadSupervision.LeadSupervision;
+          const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+          const localLeadThread = ThreadId.make("thread:local-rot-target");
+          const workerThread = ThreadId.make("thread:local-rot-worker");
+          yield* createThread(localLeadThread);
+          yield* createThread(workerThread);
+          yield* delivery.start();
+
+          // 1. Cross-environment rotation: remote A -> remote B -> local!
+          const lead1 = leadRef("lead:cross-env");
+          const remoteAT1 = ThreadId.make("thread:remote-a-t1");
+          const remoteAT2 = ThreadId.make("thread:remote-a-t2");
+          const remoteBT1 = ThreadId.make("thread:remote-b-t1");
+
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:ce-bind-a1"),
+            lead: lead1,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: remoteAT1 },
+          });
+
+          const key1 = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: workerThread,
+            eventKind: "completion",
+            subjectId: "task:cross-env-1",
+            terminalOccurrence: "settled",
+          });
+          yield* delivery.enqueueWake({
+            eventKey: key1,
+            recipient: lead1,
+            source: { environmentId: HOME_ENV, threadId: workerThread },
+            kind: "completion",
+            taskId: NodeId.make("task:cross-env-1"),
+            terminalOccurrence: TrimmedNonEmptyString.make("settled"),
+            summary: TrimmedNonEmptyString.make("Cross-env task done"),
+            text: TrimmedNonEmptyString.make("Cross-env wake payload"),
+          });
+          yield* delivery.drain();
+          const afterA1 = yield* delivery.getDelivery(key1);
+          expect(afterA1?.state).toBe("dispatched");
+          expect(afterA1?.claimedTargetEnvironmentId).toBe(REMOTE_A);
+          expect(afterA1?.claimedTargetThreadId).toBe(remoteAT1);
+          expect(afterA1?.claimedGeneration).toBe(1);
+
+          // Same-peer rotation: remote A T1 (gen 1) -> remote A T2 (gen 2)
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:ce-bind-a2"),
+            lead: lead1,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: REMOTE_A, threadId: remoteAT1 },
+            target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: remoteAT2 },
+          });
+          yield* delivery.drain();
+          const afterA2 = yield* delivery.getDelivery(key1);
+          expect(afterA2?.state).toBe("dispatched");
+          expect(afterA2?.claimedTargetEnvironmentId).toBe(REMOTE_A);
+          expect(afterA2?.claimedTargetThreadId).toBe(remoteAT2);
+          expect(afterA2?.claimedGeneration).toBe(2);
+
+          // Cross-env rotation: remote A (gen 2) -> remote B (gen 3)
+          calls.length = 0;
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:ce-bind-b3"),
+            lead: lead1,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(2),
+            expectedThread: { environmentId: REMOTE_A, threadId: remoteAT2 },
+            target: { environmentId: REMOTE_B, projectId: PROJECT_A, threadId: remoteBT1 },
+          });
+          yield* delivery.drain();
+          const afterB3 = yield* delivery.getDelivery(key1);
+          expect(afterB3?.state).toBe("dispatched");
+          expect(afterB3?.claimedTargetEnvironmentId).toBe(REMOTE_B);
+          expect(afterB3?.claimedTargetThreadId).toBe(remoteBT1);
+          expect(afterB3?.claimedGeneration).toBe(3);
+          // Verify old peer A was cancelled BEFORE new peer B was delivered!
+          const cancelIdx = calls.findIndex(
+            (c) => c.env === REMOTE_A && c.tool === "t3_lead_wake_cancel",
+          );
+          const deliverBIdx = calls.findIndex(
+            (c) => c.env === REMOTE_B && c.tool === "t3_lead_wake_deliver",
+          );
+          expect(cancelIdx).toBeGreaterThanOrEqual(0);
+          expect(deliverBIdx).toBeGreaterThan(cancelIdx);
+          expect(remoteQueue.has(`${REMOTE_A}:${key1}`)).toBe(false);
+
+          // Cross-env rotation: remote B (gen 3) -> local (gen 4)
+          calls.length = 0;
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:ce-bind-local4"),
+            lead: lead1,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(3),
+            expectedThread: { environmentId: REMOTE_B, threadId: remoteBT1 },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: localLeadThread },
+          });
+          yield* delivery.drain();
+          const afterLocal4 = yield* delivery.getDelivery(key1);
+          expect(["dispatched", "acknowledged"]).toContain(afterLocal4?.state);
+          expect(afterLocal4?.claimedTargetEnvironmentId).toBe(HOME_ENV);
+          expect(afterLocal4?.claimedTargetThreadId).toBe(localLeadThread);
+          expect(afterLocal4?.claimedGeneration).toBe(4);
+          expect(calls.some((c) => c.env === REMOTE_B && c.tool === "t3_lead_wake_cancel")).toBe(
+            true,
+          );
+          expect(remoteQueue.has(`${REMOTE_B}:${key1}`)).toBe(false);
+          const localMsgs = (yield* projections.getThreadRecords(localLeadThread, ["messages"]))
+            .messages;
+          expect(localMsgs.filter((m) => m.text.includes("Cross-env wake payload"))).toHaveLength(
+            1,
+          );
+
+          // 2. Remote question resolution withdraws queued remote wake via t3_lead_wake_cancel!
+          const qLead = leadRef("lead:remote-question");
+          const remoteAQ = ThreadId.make("thread:remote-a-q");
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:q-bind-a"),
+            lead: qLead,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: remoteAQ },
+          });
+          const reqId = RuntimeRequestId.make("req:remote-q-1");
+          const qKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: workerThread,
+            eventKind: "question",
+            subjectId: reqId,
+            terminalOccurrence: "pending",
+          });
+          // Enqueue and deliver directly to Remote A (bypassing pending runtimeRequest check by setting kind="completion"? No, seed pending runtimeRequest!).
+          const now = yield* DateTime.now;
+          const eventSink = yield* EventSink.EventSinkV2;
+          yield* eventSink.write({
+            events: [
+              {
+                id: "ev:remote-q-req" as never,
+                type: "runtime-request.updated",
+                threadId: workerThread,
+                occurredAt: now,
+                payload: {
+                  id: reqId,
+                  nodeId: NodeId.make("node:rq-1"),
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: ProviderSessionId.make("ps:rq-1"),
+                  },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+            ],
+          });
+          yield* delivery.enqueueWake({
+            eventKey: qKey,
+            recipient: qLead,
+            source: { environmentId: HOME_ENV, threadId: workerThread },
+            kind: "question",
+            requestId: reqId,
+            terminalOccurrence: TrimmedNonEmptyString.make("pending"),
+            summary: TrimmedNonEmptyString.make("Remote question"),
+            text: TrimmedNonEmptyString.make("Answer remote question"),
+          });
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(qKey))?.state).toBe("dispatched");
+          expect(remoteQueue.has(`${REMOTE_A}:${qKey}`)).toBe(true);
+
+          // Resolve question -> sends t3_lead_wake_cancel to Remote A and transitions local row to cancelled!
+          calls.length = 0;
+          yield* delivery.handleEvent({
+            id: "ev:remote-q-resolved" as never,
+            type: "runtime-request.updated",
+            threadId: workerThread,
+            occurredAt: now,
+            payload: {
+              id: reqId,
+              nodeId: NodeId.make("node:rq-1"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "resolved",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps:rq-1"),
+              },
+              createdAt: now,
+              resolvedAt: now,
+            },
+          });
+          expect((yield* delivery.getDelivery(qKey))?.state).toBe("cancelled");
+          expect(calls.some((c) => c.env === REMOTE_A && c.tool === "t3_lead_wake_cancel")).toBe(
+            true,
+          );
+          expect(remoteQueue.has(`${REMOTE_A}:${qKey}`)).toBe(false);
+        }),
+      ).pipe(Effect.provide(layerDelivery));
+    },
+  );
+
+  it.effect(
+    "preserves remote claims across uncertain send/cancel/observation outcomes and never advances claimed_generation on retained old-target replies",
+    () => {
+      const REMOTE_A = EnvironmentId.make("env:remote-uncertain");
+      let deliverMode:
+        | "replyLost"
+        | "gatewaySent"
+        | "malformed"
+        | "queuedGen1"
+        | "retainedOldGen1"
+        | "observedGen1" = "replyLost";
+      let cancelMode: "replyLost" | "retained" | "cancelled" = "replyLost";
+
+      const makeLink = (envId: EnvironmentId): PeerLink => ({
+        environmentId: envId,
+        label: envId,
+        urls: ["https://peer.example"],
+        access: "full-access",
+        linkedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+        expiresAt: DateTime.makeUnsafe("2027-01-01T00:00:00.000Z"),
+        lastReachedAt: null,
+        lastError: null,
+      });
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(HOME_ENV),
+      });
+      const layerProjection = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      );
+      const layerHarness = ProviderReplayHarness.layerWithRegistry(
+        { name: "supervisor-delivery-uncertain" },
+        ProviderAdapterRegistry.layerFromAdapters([orchestrationAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: false },
+      );
+      const layerPeerLinks = Layer.succeed(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        get: (envId: EnvironmentId) =>
+          Effect.succeed(envId === REMOTE_A ? Option.some(makeLink(envId)) : Option.none()),
+      } as unknown as PeerLinks.PeerLinks["Service"]);
+      const layerPeerMcp = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            if (input.tool === "t3_lead_target_inspect") {
+              const result: LeadTargetInspectResult = {
+                exists: true,
+                active: true,
+                projectId: PROJECT_A,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              };
+              return Effect.succeed(result as never);
+            }
+            if (input.tool === "t3_lead_wake_deliver") {
+              if (deliverMode === "replyLost") {
+                return Effect.fail(PeerMcpClient.PeerTransportFailure.from({ kind: "replyLost" }));
+              }
+              if (deliverMode === "gatewaySent") {
+                return Effect.fail(
+                  PeerMcpClient.PeerTransportFailure.from({
+                    kind: "gateway",
+                    status: 524,
+                    toolRequestSent: true,
+                  }),
+                );
+              }
+              if (deliverMode === "malformed") {
+                return Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "The linked environment answered in an unexpected shape.",
+                  }),
+                );
+              }
+              if (deliverMode === "queuedGen1" || deliverMode === "retainedOldGen1") {
+                const result: LeadWakeDeliverResult = {
+                  status: "queued",
+                  deliveryReceiptId: TrimmedNonEmptyString.make("msg:remote-g1"),
+                  claimedGeneration: PositiveInt.make(1),
+                };
+                return Effect.succeed(result as never);
+              }
+              const result: LeadWakeDeliverResult = {
+                status: "observed",
+                deliveryReceiptId: TrimmedNonEmptyString.make("msg:remote-g1"),
+                claimedGeneration: PositiveInt.make(1),
+              };
+              return Effect.succeed(result as never);
+            }
+            if (input.tool === "t3_lead_wake_cancel") {
+              if (cancelMode === "replyLost") {
+                return Effect.fail(PeerMcpClient.PeerTransportFailure.from({ kind: "replyLost" }));
+              }
+              if (cancelMode === "retained") {
+                const result: LeadWakeCancelResult = {
+                  status: "retained",
+                  claimedGeneration: PositiveInt.make(1),
+                };
+                return Effect.succeed(result as never);
+              }
+              const result: LeadWakeCancelResult = {
+                status: "cancelled",
+                claimedGeneration: PositiveInt.make(1),
+              };
+              return Effect.succeed(result as never);
+            }
+            return Effect.die(`Unexpected tool ${input.tool}`);
+          },
+        }),
+      );
+      const layerBase = Layer.mergeAll(
+        layerDatabase,
+        layerIdentity,
+        layerProjection,
+        layerHarness,
+        layerPeerLinks,
+        layerPeerMcp,
+      );
+      const layerLead = LeadSupervision.layer.pipe(Layer.provideMerge(layerBase));
+      const layerDelivery = SupervisorDelivery.layer.pipe(
+        Layer.provideMerge(layerLead),
+        Layer.provide(
+          Layer.succeed(SupervisorDelivery.SupervisorDeliveryRetryBaseDelay, Duration.millis(10)),
+        ),
+        Layer.provide(
+          Layer.succeed(SupervisorDelivery.SupervisorDeliveryDrainInterval, Duration.minutes(5)),
+        ),
+      );
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const supervision = yield* LeadSupervision.LeadSupervision;
+          const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+          const localTarget = ThreadId.make("thread:uncertain-local-target");
+          const worker = ThreadId.make("thread:uncertain-worker");
+          yield* createThread(localTarget);
+          yield* createThread(worker);
+          yield* delivery.start();
+
+          const lead = leadRef("lead:uncertain");
+          const remoteT1 = ThreadId.make("thread:remote-u-t1");
+          const remoteT2 = ThreadId.make("thread:remote-u-t2");
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:u-bind-1"),
+            lead,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: remoteT1 },
+          });
+
+          const key = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: worker,
+            eventKind: "completion",
+            subjectId: "task:uncertain-1",
+            terminalOccurrence: "settled",
+          });
+          yield* delivery.enqueueWake({
+            eventKey: key,
+            recipient: lead,
+            source: { environmentId: HOME_ENV, threadId: worker },
+            kind: "completion",
+            taskId: NodeId.make("task:uncertain-1"),
+            terminalOccurrence: TrimmedNonEmptyString.make("settled"),
+            summary: TrimmedNonEmptyString.make("Uncertain wake"),
+            text: TrimmedNonEmptyString.make("Uncertain remote wake payload"),
+          });
+
+          // 1. Ambiguous post-send failures (replyLost, gateway(toolRequestSent), malformed) ALL preserve
+          //    state='dispatched' with claimed_generation=1 and monotonically increment persisted attempt_count!
+          deliverMode = "replyLost";
+          yield* delivery.drain();
+          const afterReplyLost = yield* delivery.getDelivery(key);
+          expect(afterReplyLost?.state).toBe("dispatched");
+          expect(afterReplyLost?.claimedGeneration).toBe(1);
+          expect(afterReplyLost?.attemptCount).toBe(1);
+
+          yield* TestClock.adjust(Duration.seconds(1));
+          deliverMode = "gatewaySent";
+          yield* delivery.drain();
+          const afterGateway = yield* delivery.getDelivery(key);
+          expect(afterGateway?.state).toBe("dispatched");
+          expect(afterGateway?.claimedGeneration).toBe(1);
+          expect(afterGateway?.attemptCount).toBe(2);
+
+          yield* TestClock.adjust(Duration.seconds(1));
+          deliverMode = "malformed";
+          yield* delivery.drain();
+          const afterMalformed = yield* delivery.getDelivery(key);
+          expect(afterMalformed?.state).toBe("dispatched");
+          expect(afterMalformed?.claimedGeneration).toBe(1);
+          expect(afterMalformed?.attemptCount).toBe(3);
+
+          // 2. Same-peer rotation to remoteT2 (gen=2) when remote peer returns a RETAINED old-target reply
+          //    ({ status: "queued", claimedGeneration: 1 }): MUST NOT advance claimed_generation to 2!
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:u-bind-2"),
+            lead,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: REMOTE_A, threadId: remoteT1 },
+            target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: remoteT2 },
+          });
+          deliverMode = "retainedOldGen1";
+          yield* delivery.drain();
+          const afterRetained = yield* delivery.getDelivery(key);
+          expect(afterRetained?.state).toBe("superseding");
+          expect(afterRetained?.claimedGeneration).toBe(1);
+          expect(afterRetained?.claimedTargetThreadId).toBe(remoteT1);
+
+          // 3. Cross-env rotation to localTarget (gen=3) under uncertain/retained cancel outcomes:
+          //    MUST retain superseding at gen=1 and NEVER dispatch to localTarget until cancel confirms!
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:u-bind-3"),
+            lead,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(2),
+            expectedThread: { environmentId: REMOTE_A, threadId: remoteT2 },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: localTarget },
+          });
+          cancelMode = "replyLost";
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(key))?.state).toBe("superseding");
+          expect((yield* delivery.getDelivery(key))?.claimedGeneration).toBe(1);
+          expect(
+            (yield* projections.getThreadRecords(localTarget, ["messages"])).messages,
+          ).toHaveLength(0);
+
+          yield* TestClock.adjust(Duration.seconds(1));
+          cancelMode = "retained";
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(key))?.state).toBe("superseding");
+          expect((yield* delivery.getDelivery(key))?.claimedGeneration).toBe(1);
+          expect(
+            (yield* projections.getThreadRecords(localTarget, ["messages"])).messages,
+          ).toHaveLength(0);
+
+          // Once remote cancel confirms 'cancelled', transfer to localTarget succeeds cleanly!
+          yield* TestClock.adjust(Duration.seconds(1));
+          cancelMode = "cancelled";
+          yield* delivery.drain();
+          const finalRecord = yield* delivery.getDelivery(key);
+          expect(["dispatched", "acknowledged"]).toContain(finalRecord?.state);
+          expect(finalRecord?.claimedTargetEnvironmentId).toBe(HOME_ENV);
+          expect(finalRecord?.claimedGeneration).toBe(3);
+          expect(
+            (yield* projections.getThreadRecords(localTarget, ["messages"])).messages.filter((m) =>
+              m.text.includes("Uncertain remote wake payload"),
+            ),
+          ).toHaveLength(1);
+        }),
+      ).pipe(Effect.provide(layerDelivery));
+    },
+  );
+
+  it.effect(
+    "enforces reciprocal wake-loop guard, auto-unblocks blocked deliveries on rotation, and cancels queued wakes when a detached independent worker question resolves",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const supervision = yield* LeadSupervision.LeadSupervision;
+          const delivery = yield* SupervisorDelivery.SupervisorDelivery;
+          const engine = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+
+          const pmThread = ThreadId.make("thread:p2-pm");
+          const leadOld = ThreadId.make("thread:p2-lead-old");
+          const leadNew = ThreadId.make("thread:p2-lead-new");
+          const indWorker = ThreadId.make("thread:p2-independent-worker");
+          yield* createThread(pmThread);
+          yield* createThread(leadOld);
+          yield* createThread(leadNew);
+          yield* createThread(indWorker);
+          yield* delivery.start();
+
+          const pm = leadRef("lead:p2-pm");
+          const lead = leadRef("lead:p2-lead");
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:p2-bind-pm"),
+            lead: pm,
+            role: "pm",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: pmThread },
+          });
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:p2-bind-lead1"),
+            lead,
+            role: "lead",
+            expectedGeneration: null,
+            expectedThread: null,
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: leadOld },
+          });
+          // PM supervises lead; lead supervises indWorker.
+          yield* supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("cmd:p2-adopt-lead"),
+            child: { kind: "lead", lead },
+            expectedParent: null,
+            expectedRevision: NonNegativeInt.make(0),
+            parent: pm,
+          });
+          yield* supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("cmd:p2-adopt-worker"),
+            child: workerSubject(indWorker),
+            expectedParent: null,
+            expectedRevision: NonNegativeInt.make(0),
+            parent: lead,
+          });
+
+          // 1. Reciprocal wake-loop guard: a completed run on `leadOld` whose userMessageId is a
+          //    supervisor wake (`message:supervisor-wake:...`) MUST NOT enqueue a wake to `pm`!
+          const now = yield* DateTime.now;
+          const wakeTriggeredRunId = RunId.make("run:wake-triggered-on-lead");
+          yield* delivery.handleEvent({
+            id: "ev:wake-loop-run" as never,
+            type: "run.updated",
+            threadId: leadOld,
+            runId: wakeTriggeredRunId,
+            occurredAt: now,
+            payload: {
+              id: wakeTriggeredRunId,
+              threadId: leadOld,
+              ordinal: PositiveInt.make(1),
+              status: "completed",
+              userMessageId: MessageId.make("message:supervisor-wake:abc123:g1"),
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              providerSessionId: ProviderSessionId.make("ps:loop"),
+              providerThreadId: ProviderThreadId.make("pt:loop"),
+              createdAt: now,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              stopRequested: false,
+              error: null,
+              errorClass: null,
+              errorCode: null,
+              assistantMessageId: null,
+              output: null,
+              outputSchema: null,
+              questionHeld: false,
+              backgroundWake: false,
+              quiet: false,
+              permissionDenied: false,
+              delegatedCompletion: null,
+            } as never,
+          });
+          expect(
+            (yield* delivery.listDeliveries()).some((d) => d.source.threadId === leadOld),
+          ).toBe(false);
+
+          // 2. Detached independent worker question resolution cancels its queued wake!
+          //    Keep leadOld busy so the question wake lands queued.
+          yield* seedActiveRun(
+            leadOld,
+            RunId.make("run:p2-lead-busy"),
+            MessageId.make("msg:p2-busy"),
+          );
+          const reqId = RuntimeRequestId.make("req:detached-ind-q");
+          const qKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: indWorker,
+            eventKind: "question",
+            subjectId: reqId,
+            terminalOccurrence: "pending",
+          });
+          yield* eventSink.write({
+            events: [
+              {
+                id: "ev:ind-q-pending" as never,
+                type: "runtime-request.updated",
+                threadId: indWorker,
+                occurredAt: now,
+                payload: {
+                  id: reqId,
+                  nodeId: NodeId.make("node:ind-q"),
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: ProviderSessionId.make("ps:ind-q"),
+                  },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+            ],
+          });
+          yield* delivery.handleEvent({
+            id: "ev:ind-q-pending-2" as never,
+            type: "runtime-request.updated",
+            threadId: indWorker,
+            occurredAt: now,
+            payload: {
+              id: reqId,
+              nodeId: NodeId.make("node:ind-q"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps:ind-q"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          });
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(qKey))?.state).toBe("dispatched");
+
+          // Detach the independent worker BEFORE its question resolves!
+          yield* supervision.dispatch({
+            type: "supervision.reparent",
+            commandId: CommandId.make("cmd:p2-detach-ind"),
+            child: workerSubject(indWorker),
+            expectedParent: lead,
+            expectedRevision: NonNegativeInt.make(1),
+            parent: null,
+          });
+
+          // Resolve the question -> queued wake on leadOld MUST still be cancelled!
+          yield* delivery.handleEvent({
+            id: "ev:ind-q-answered" as never,
+            type: "runtime-request.updated",
+            threadId: indWorker,
+            occurredAt: now,
+            payload: {
+              id: reqId,
+              nodeId: NodeId.make("node:ind-q"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "resolved",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps:ind-q"),
+              },
+              createdAt: now,
+              resolvedAt: now,
+            },
+          });
+          expect((yield* delivery.getDelivery(qKey))?.state).toBe("cancelled");
+
+          // 3. Auto-unblock 'blocked' rows when lead rotates to a fresh active binding!
+          const blockedKey = supervisorWakeEventKey({
+            sourceEnvironmentId: HOME_ENV,
+            sourceThreadId: indWorker,
+            eventKind: "completion",
+            subjectId: "task:was-blocked",
+            terminalOccurrence: "settled",
+          });
+          // Archive leadOld so delivery blocks on leadOld, then rotate to leadNew.
+          yield* engine.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make("cmd:p2-archive-old"),
+            threadId: leadOld,
+          });
+          yield* delivery.enqueueWake({
+            eventKey: blockedKey,
+            recipient: lead,
+            source: { environmentId: HOME_ENV, threadId: indWorker },
+            kind: "completion",
+            taskId: NodeId.make("task:was-blocked"),
+            terminalOccurrence: TrimmedNonEmptyString.make("settled"),
+            summary: TrimmedNonEmptyString.make("Blocked wake"),
+            text: TrimmedNonEmptyString.make("Auto-unblocked wake body"),
+          });
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(blockedKey))?.state).toBe("blocked");
+
+          // Rotate leadOld -> leadNew -> blocked row automatically unblocks and delivers onto leadNew!
+          yield* supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make("cmd:p2-bind-lead2"),
+            lead,
+            role: "lead",
+            expectedGeneration: PositiveInt.make(1),
+            expectedThread: { environmentId: HOME_ENV, threadId: leadOld },
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: leadNew },
+          });
+          yield* delivery.drain();
+          const afterUnblock = yield* delivery.getDelivery(blockedKey);
+          expect(["dispatched", "acknowledged"]).toContain(afterUnblock?.state);
+          expect(afterUnblock?.claimedTargetThreadId).toBe(leadNew);
+          expect(
+            (yield* projections.getThreadRecords(leadNew, ["messages"])).messages.some((m) =>
+              m.text.includes("Auto-unblocked wake body"),
+            ),
+          ).toBe(true);
         }),
       ).pipe(Effect.provide(makeTestLayer())),
   );

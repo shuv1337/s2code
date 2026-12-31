@@ -15,6 +15,7 @@ import {
 } from "./baseSchemas.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { ScopedThreadRef } from "./environment.ts";
+import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 
 export const LeadId = TrimmedNonEmptyString.check(
   Schema.isMaxLength(128),
@@ -186,9 +187,14 @@ export const SupervisorWakeKind = Schema.Literals([
 ]);
 export type SupervisorWakeKind = typeof SupervisorWakeKind.Type;
 
+export const SupervisorDeliveryAdmissionOrigin = Schema.Literals(["local", "inbound"]);
+export type SupervisorDeliveryAdmissionOrigin = typeof SupervisorDeliveryAdmissionOrigin.Type;
+
 export const SupervisorDeliveryState = Schema.Literals([
   "pending",
   "dispatched",
+  "superseding",
+  "cancelling",
   "acknowledged",
   "blocked",
   "cancelled",
@@ -212,6 +218,7 @@ export type SupervisorWakePayload = typeof SupervisorWakePayload.Type;
 
 export const SupervisorDeliveryRecord = Schema.Struct({
   eventKey: TrimmedNonEmptyString,
+  admissionOrigin: Schema.optionalKey(SupervisorDeliveryAdmissionOrigin),
   recipient: LeadRef,
   source: ScopedThreadRef,
   eventKind: SupervisorWakeKind,
@@ -220,6 +227,7 @@ export const SupervisorDeliveryRecord = Schema.Struct({
   state: SupervisorDeliveryState,
   claimedGeneration: Schema.NullOr(PositiveInt),
   claimedTargetEnvironmentId: Schema.NullOr(EnvironmentId),
+  claimedTargetProjectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
   claimedTargetThreadId: Schema.NullOr(ThreadId),
   deliveryReceiptId: Schema.NullOr(TrimmedNonEmptyString),
   attemptCount: NonNegativeInt,
@@ -229,6 +237,67 @@ export const SupervisorDeliveryRecord = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type SupervisorDeliveryRecord = typeof SupervisorDeliveryRecord.Type;
+
+export const LeadTargetInspectInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type LeadTargetInspectInput = typeof LeadTargetInspectInput.Type;
+
+export const LeadTargetInspectResult = Schema.Struct({
+  exists: Schema.Boolean,
+  active: Schema.Boolean,
+  projectId: Schema.NullOr(ProjectId),
+  runtimeMode: Schema.NullOr(RuntimeMode),
+  interactionMode: Schema.NullOr(ProviderInteractionMode),
+});
+export type LeadTargetInspectResult = typeof LeadTargetInspectResult.Type;
+
+export const LeadWakeDeliverInput = Schema.Struct({
+  wake: SupervisorWakePayload,
+  target: LeadTarget,
+  generation: PositiveInt,
+});
+export type LeadWakeDeliverInput = typeof LeadWakeDeliverInput.Type;
+
+export const LeadWakeDeliverStatus = Schema.Literals([
+  "queued",
+  "observed",
+  "cancelled",
+  "blocked",
+  "superseded",
+]);
+export type LeadWakeDeliverStatus = typeof LeadWakeDeliverStatus.Type;
+
+export const LeadWakeDeliverResult = Schema.Struct({
+  status: LeadWakeDeliverStatus,
+  deliveryReceiptId: Schema.NullOr(TrimmedNonEmptyString),
+  claimedGeneration: Schema.NullOr(PositiveInt),
+  detail: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type LeadWakeDeliverResult = typeof LeadWakeDeliverResult.Type;
+
+export const LeadWakeCancelInput = Schema.Struct({
+  eventKey: TrimmedNonEmptyString,
+  expectedGeneration: PositiveInt,
+  target: LeadTarget,
+});
+export type LeadWakeCancelInput = typeof LeadWakeCancelInput.Type;
+
+export const LeadWakeCancelStatus = Schema.Literals([
+  "cancelled",
+  "not_found",
+  "observed",
+  "retained",
+  "superseded",
+]);
+export type LeadWakeCancelStatus = typeof LeadWakeCancelStatus.Type;
+
+export const LeadWakeCancelResult = Schema.Struct({
+  status: LeadWakeCancelStatus,
+  claimedGeneration: Schema.NullOr(PositiveInt),
+  detail: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type LeadWakeCancelResult = typeof LeadWakeCancelResult.Type;
 
 /**
  * Immutable deduplication identity for a supervisor wake.
@@ -252,6 +321,59 @@ export const supervisorWakeEventKey = (input: {
       input.terminalOccurrence,
     ]),
   );
+
+/** Namespaces inbound peer delivery rows by authenticated peer session so peers cannot collide. */
+export const inboundSupervisorWakeRowKey = (
+  peerSessionId: string,
+  eventKey: string,
+): typeof TrimmedNonEmptyString.Type =>
+  TrimmedNonEmptyString.make(JSON.stringify(["inbound", peerSessionId, eventKey]));
+
+/**
+ * Verifies byte-exact canonical `supervisorWakeEventKey` formatting and consistency
+ * against the wake's source, kind, subject identifier, and terminal occurrence.
+ */
+export const validateCanonicalSupervisorWakeEventKey = (wake: SupervisorWakePayload): boolean => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(wake.eventKey);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 6) return false;
+  const [tag, sourceEnv, sourceThread, eventKind, subjectId, terminalOccurrence] = parsed;
+  if (
+    tag !== "supervisor-wake" ||
+    sourceEnv !== wake.source.environmentId ||
+    sourceThread !== wake.source.threadId ||
+    eventKind !== wake.kind ||
+    typeof subjectId !== "string" ||
+    subjectId.length === 0 ||
+    subjectId.trim() !== subjectId ||
+    typeof terminalOccurrence !== "string" ||
+    terminalOccurrence.length === 0 ||
+    terminalOccurrence.trim() !== terminalOccurrence
+  ) {
+    return false;
+  }
+  if (wake.terminalOccurrence !== undefined && terminalOccurrence !== wake.terminalOccurrence) {
+    return false;
+  }
+  if (wake.kind === "completion") {
+    const expectedSubject = wake.taskId ?? wake.runId;
+    if (expectedSubject === undefined || subjectId !== expectedSubject) return false;
+  } else if (wake.kind === "question" || wake.kind === "blocked") {
+    if (wake.requestId === undefined || subjectId !== wake.requestId) return false;
+  }
+  const canonical = supervisorWakeEventKey({
+    sourceEnvironmentId: wake.source.environmentId,
+    sourceThreadId: wake.source.threadId,
+    eventKind: wake.kind,
+    subjectId,
+    terminalOccurrence,
+  });
+  return wake.eventKey === canonical;
+};
 
 /**
  * Semantic payload digest excluding wall-clock createdAt so live events and
