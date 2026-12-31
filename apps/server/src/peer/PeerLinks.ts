@@ -92,6 +92,7 @@ export interface ResolvedPeerLink {
   /** The first address that answered as this peer. */
   readonly url: string;
   readonly token: string;
+  readonly linkIdentity?: string | undefined;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
 }
@@ -976,6 +977,7 @@ const make = Effect.gen(function* () {
         link: yield* withLabel(link, peer.label),
         url,
         token: new TextDecoder().decode(stored.value),
+        linkIdentity: row.value.secret_name,
         capabilities: peer.capabilities,
       };
     },

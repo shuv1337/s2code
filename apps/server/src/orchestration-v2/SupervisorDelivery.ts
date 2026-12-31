@@ -6,6 +6,7 @@ import {
   type NodeId,
   NonNegativeInt,
   PositiveInt,
+  ProjectId,
   type RunId,
   type RuntimeRequestId,
   ThreadId,
@@ -17,21 +18,32 @@ import {
   type LeadBinding,
   LeadId,
   type LeadRef,
+  LeadTarget,
+  type LeadWakeCancelReason,
+  LeadWakeCancelResult,
+  LeadWakeDeliverResult,
+  type SupervisorDeliveryAdmissionOrigin,
   type SupervisorDeliveryRecord,
   type SupervisorDeliveryState,
   type SupervisorWakeKind,
   SupervisorWakePayload,
   buildTaskCompletionSupervisorWake,
   canonicalWakePayloadFingerprint,
+  inboundSupervisorWakeRowKey,
+  sameLeadRef,
   supervisorWakeEventKey,
+  validateCanonicalSupervisorWakeEventKey,
 } from "@t3tools/contracts/leadSupervision";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
 import {
+  isProviderNativeSubagentThread,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
+import { type OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -50,6 +62,8 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { ServerActivation, forkParked } from "../serverActivation.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -60,13 +74,14 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 const RETRY_MAX_BACKOFF = Duration.minutes(5);
 const STREAM_RETRY_MAX_BACKOFF = Duration.seconds(5);
 const MAX_DELIVERY_ATTEMPTS = 12;
+const SUPERVISOR_WAKE_MESSAGE_PREFIX = "message:supervisor-wake:";
 
-const SupervisorDeliveryRetryBaseDelay = Context.Reference<Duration.Duration>(
+export const SupervisorDeliveryRetryBaseDelay = Context.Reference<Duration.Duration>(
   "t3/orchestration-v2/SupervisorDelivery/RetryBaseDelay",
   { defaultValue: () => Duration.seconds(2) },
 );
 
-const SupervisorDeliveryDrainInterval = Context.Reference<Duration.Duration>(
+export const SupervisorDeliveryDrainInterval = Context.Reference<Duration.Duration>(
   "t3/orchestration-v2/SupervisorDelivery/DrainInterval",
   { defaultValue: () => Duration.seconds(5) },
 );
@@ -99,6 +114,8 @@ export class SupervisorDeliveryError extends Schema.TaggedError<SupervisorDelive
 
 interface DeliveryRow {
   readonly event_key: string;
+  readonly admission_origin: SupervisorDeliveryAdmissionOrigin;
+  readonly inbound_peer_session_id: string | null;
   readonly recipient_home_environment_id: string;
   readonly recipient_lead_id: string;
   readonly source_environment_id: string;
@@ -109,8 +126,14 @@ interface DeliveryRow {
   readonly state: SupervisorDeliveryState;
   readonly claimed_generation: number | null;
   readonly claimed_target_environment_id: string | null;
+  readonly claimed_target_project_id: string | null;
   readonly claimed_target_thread_id: string | null;
+  readonly claimed_peer_link_id: string | null;
   readonly delivery_receipt_id: string | null;
+  readonly pending_retarget_json: string | null;
+  readonly cancel_requested_at: string | null;
+  readonly cancellation_kind: LeadWakeCancelReason | null;
+  readonly uncertain_replacement_generation: number | null;
   readonly attempt_count: number;
   readonly next_retry_at: string | null;
   readonly last_error: string | null;
@@ -118,7 +141,22 @@ interface DeliveryRow {
   readonly updated_at: string;
 }
 
+interface InboundFenceRow {
+  readonly row_key: string;
+  readonly inbound_peer_session_id: string;
+  readonly event_key: string;
+  readonly fenced_generation: number;
+  readonly reason: LeadWakeCancelReason;
+}
+
 type TrimmedString = typeof TrimmedNonEmptyString.Type;
+type PositiveIntValue = typeof PositiveInt.Type;
+
+const PendingRetarget = Schema.Struct({
+  generation: PositiveInt,
+  target: LeadTarget,
+});
+type PendingRetarget = typeof PendingRetarget.Type;
 
 export interface EnqueueSupervisorWakeInput {
   readonly eventKey: TrimmedString;
@@ -139,8 +177,34 @@ export interface EnqueueSupervisorWakeResult {
   readonly replayed: boolean;
 }
 
+export interface ReceiveInboundWakeInput {
+  readonly peerSessionId: string;
+  readonly wake: SupervisorWakePayload;
+  readonly target: LeadTarget;
+  readonly generation: PositiveIntValue;
+  readonly authorizeTarget?:
+    | ((threadId: ThreadId) => Effect.Effect<void, SupervisorDeliveryError>)
+    | undefined;
+}
+
+export interface CancelInboundWakeInput {
+  readonly peerSessionId: string;
+  readonly eventKey: TrimmedString;
+  readonly expectedGeneration: PositiveIntValue;
+  readonly target: LeadTarget;
+  readonly reason?: LeadWakeCancelReason | undefined;
+  readonly authorizeTarget?:
+    | ((threadId: ThreadId) => Effect.Effect<void, SupervisorDeliveryError>)
+    | undefined;
+}
+
 const decodePayloadJson = Schema.decodeUnknownEffect(Schema.fromJsonString(SupervisorWakePayload));
 const encodePayloadJson = Schema.encodeEffect(Schema.fromJsonString(SupervisorWakePayload));
+const encodePayloadObject = Schema.encodeEffect(SupervisorWakePayload);
+const decodePendingRetargetJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(PendingRetarget),
+);
+const encodePendingRetargetJson = Schema.encodeEffect(Schema.fromJsonString(PendingRetarget));
 
 const failDelivery = (reason: SupervisorDeliveryErrorReason, detail: string, cause?: unknown) =>
   Effect.fail(
@@ -179,10 +243,16 @@ const isReceiptUncommitted = (r: Option.Option<CommandReceiptStore.CommandReceip
   Option.isNone(r) || r.value.status === "rejected";
 
 const wakeMessageId = (rowKey: string, generation: number): MessageId =>
-  MessageId.make(`message:supervisor-wake:${wakeHash(rowKey)}:g${generation}`);
+  MessageId.make(`${SUPERVISOR_WAKE_MESSAGE_PREFIX}${wakeHash(rowKey)}:g${generation}`);
+
+const isSupervisorWakeMessageId = (messageId: MessageId | null | undefined): boolean =>
+  messageId != null && messageId.startsWith(SUPERVISOR_WAKE_MESSAGE_PREFIX);
 
 const wakeCancelCommandId = (rowKey: string, generation: number, runId: RunId): CommandId =>
   CommandId.make(`server:supervisor-wake-cancel:${wakeHash(rowKey)}:g${generation}:${runId}`);
+
+const retryLimitForGeneration = (generation: number | null | undefined): number =>
+  MAX_DELIVERY_ATTEMPTS * Math.min(Math.max(1, generation ?? 1), 10);
 
 const isObservedRunStatus = (status: OrchestrationV2Run["status"]): boolean =>
   status === "preparing" ||
@@ -199,6 +269,13 @@ const isTerminalTaskStatus = (
   status === "cancelled" ||
   status === "interrupted";
 
+const isThreadInactive = (thread: {
+  readonly deletedAt: DateTime.Utc | null;
+  readonly archivedAt: DateTime.Utc | null;
+  readonly handoff?: { readonly state: string } | null | undefined;
+}): boolean =>
+  thread.deletedAt !== null || thread.archivedAt !== null || thread.handoff?.state === "departed";
+
 const isTerminalLocalDispatchError = (error: Orchestrator.OrchestratorV2Error): boolean =>
   error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
   error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
@@ -207,6 +284,27 @@ const isTerminalLocalDispatchError = (error: Orchestrator.OrchestratorV2Error): 
   (error._tag === "OrchestratorDispatchError" &&
     typeof error.cause === "string" &&
     (error.cause.includes("is deleted") || error.cause.includes("is archived")));
+
+const isModeEscalationLocalDispatchError = (error: Orchestrator.OrchestratorV2Error): boolean =>
+  error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+  error._tag === "OrchestratorThreadAboveModeLimitError";
+
+const isPositivelyPreSendPeerError = (error: unknown): boolean => {
+  if (!PeerMcpClient.isPeerTransportFailure(error)) return false;
+  return (
+    error.loss.kind === "unreachable" ||
+    error.loss.kind === "sessionNotStarted" ||
+    (error.loss.kind === "gateway" && !error.loss.toolRequestSent)
+  );
+};
+
+const isTerminalRemoteRefusal = (error: OrchestratorMcpFailure | undefined): boolean =>
+  error !== undefined &&
+  !PeerMcpClient.isPeerTransportFailure(error) &&
+  (error.code === "runtime_mode_escalation_denied" ||
+    error.code === "interaction_mode_escalation_denied" ||
+    error.code === "thread_not_sendable" ||
+    error.code === "thread_not_found");
 
 const extractDispatchedRun = (
   storedEvents: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>,
@@ -234,6 +332,13 @@ const truncateError = (message: string): TrimmedString => {
   return TrimmedNonEmptyString.make(bounded);
 };
 
+const extractFailureError = <E>(cause: {
+  readonly reasons: ReadonlyArray<{ readonly _tag: string; readonly error?: unknown }>;
+}): E | undefined => {
+  const fail = cause.reasons.find((reason) => reason._tag === "Fail");
+  return fail !== undefined && fail._tag === "Fail" ? (fail.error as E) : undefined;
+};
+
 export class SupervisorDelivery extends Context.Service<
   SupervisorDelivery,
   {
@@ -241,6 +346,12 @@ export class SupervisorDelivery extends Context.Service<
     readonly enqueueWake: (
       input: EnqueueSupervisorWakeInput,
     ) => Effect.Effect<EnqueueSupervisorWakeResult, SupervisorDeliveryError>;
+    readonly receiveInboundWake: (
+      input: ReceiveInboundWakeInput,
+    ) => Effect.Effect<LeadWakeDeliverResult, SupervisorDeliveryError>;
+    readonly cancelInboundWake: (
+      input: CancelInboundWakeInput,
+    ) => Effect.Effect<LeadWakeCancelResult, SupervisorDeliveryError>;
     readonly cancelPendingWakesForRequest: (
       source: ScopedThreadRef,
       requestId: RuntimeRequestId,
@@ -267,6 +378,8 @@ const make = Effect.gen(function* () {
   const environmentIdentity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hereId = yield* environmentIdentity.getEnvironmentId;
   const commandReceipts = yield* Effect.serviceOption(CommandReceiptStore.CommandReceiptStoreV2);
+  const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const peerMcpClient = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
   const retryBaseDelay = yield* SupervisorDeliveryRetryBaseDelay;
   const drainInterval = yield* SupervisorDeliveryDrainInterval;
   const streamRetryBase = yield* SupervisorDeliveryStreamRetryDelay;
@@ -280,6 +393,7 @@ const make = Effect.gen(function* () {
     );
     return {
       eventKey: TrimmedNonEmptyString.make(row.event_key),
+      admissionOrigin: row.admission_origin,
       recipient: {
         homeEnvironmentId: EnvironmentId.make(row.recipient_home_environment_id),
         leadId: LeadId.make(row.recipient_lead_id),
@@ -298,8 +412,15 @@ const make = Effect.gen(function* () {
         row.claimed_target_environment_id === null
           ? null
           : EnvironmentId.make(row.claimed_target_environment_id),
+      claimedTargetProjectId:
+        row.claimed_target_project_id === null
+          ? null
+          : ProjectId.make(row.claimed_target_project_id),
       claimedTargetThreadId:
         row.claimed_target_thread_id === null ? null : ThreadId.make(row.claimed_target_thread_id),
+      ...(row.claimed_peer_link_id === null
+        ? {}
+        : { claimedPeerLinkId: TrimmedNonEmptyString.make(row.claimed_peer_link_id) }),
       deliveryReceiptId:
         row.delivery_receipt_id === null
           ? null
@@ -314,13 +435,15 @@ const make = Effect.gen(function* () {
 
   const queryRowByKey = Effect.fnUntraced(function* (rowKey: string) {
     const rows = yield* sql<DeliveryRow>`
-      SELECT event_key,
+      SELECT event_key, admission_origin, inbound_peer_session_id,
         recipient_home_environment_id, recipient_lead_id,
         source_environment_id, source_thread_id, event_kind,
         payload_fingerprint, payload_json, state,
         claimed_generation, claimed_target_environment_id,
-        claimed_target_thread_id,
-        delivery_receipt_id, attempt_count, next_retry_at, last_error,
+        claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
+        delivery_receipt_id, pending_retarget_json, cancel_requested_at,
+        cancellation_kind, uncertain_replacement_generation,
+        attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
       WHERE event_key = ${rowKey}
@@ -339,21 +462,97 @@ const make = Effect.gen(function* () {
     return IsoDateTime.make(DateTime.formatIso(DateTime.addDuration(now, delay)));
   });
 
-  const markAcknowledged = Effect.fnUntraced(function* (rowKey: string) {
+  const nextPollIso = Effect.fnUntraced(function* () {
+    const now = yield* DateTime.now;
+    return IsoDateTime.make(DateTime.formatIso(DateTime.addDuration(now, drainInterval)));
+  });
+
+  const markAcknowledged = Effect.fnUntraced(function* (
+    rowKey: string,
+    deliveryReceiptId?: string | null,
+  ) {
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    if (deliveryReceiptId !== undefined) {
+      yield* sql`
+        UPDATE shuv_supervisor_deliveries
+        SET state = 'acknowledged',
+          delivery_receipt_id = COALESCE(${deliveryReceiptId}, delivery_receipt_id),
+          pending_retarget_json = NULL,
+          cancel_requested_at = NULL,
+          next_retry_at = NULL,
+          last_error = NULL,
+          updated_at = ${nowIso}
+        WHERE event_key = ${rowKey} AND state IN ('pending', 'dispatched', 'superseding', 'cancelling')
+      `.pipe(mapPersistenceError("Failed to acknowledge supervisor delivery."));
+      return;
+    }
     yield* sql`
       UPDATE shuv_supervisor_deliveries
-      SET state = 'acknowledged', next_retry_at = NULL, last_error = NULL, updated_at = ${nowIso}
-      WHERE event_key = ${rowKey} AND state IN ('pending', 'dispatched')
+      SET state = 'acknowledged',
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
+        next_retry_at = NULL,
+        last_error = NULL,
+        updated_at = ${nowIso}
+      WHERE event_key = ${rowKey} AND state IN ('pending', 'dispatched', 'superseding', 'cancelling')
     `.pipe(mapPersistenceError("Failed to acknowledge supervisor delivery."));
   });
 
-  const markCancelled = Effect.fnUntraced(function* (rowKey: string) {
+  const queryInboundFence = Effect.fnUntraced(function* (rowKey: string) {
+    const rows = yield* sql<InboundFenceRow>`
+      SELECT row_key, inbound_peer_session_id, event_key, fenced_generation, reason
+      FROM shuv_supervisor_inbound_fences
+      WHERE row_key = ${rowKey}
+      LIMIT 1
+    `.pipe(mapPersistenceError("Failed to query inbound supervisor cancellation fence."));
+    return rows[0] ?? null;
+  });
+
+  const upsertInboundFence = Effect.fnUntraced(function* (input: {
+    readonly rowKey: string;
+    readonly peerSessionId: string;
+    readonly eventKey: string;
+    readonly generation: number;
+    readonly reason: LeadWakeCancelReason;
+  }) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    yield* sql`
+      INSERT INTO shuv_supervisor_inbound_fences (
+        row_key, inbound_peer_session_id, event_key, fenced_generation, reason,
+        created_at, updated_at
+      ) VALUES (
+        ${input.rowKey}, ${input.peerSessionId}, ${input.eventKey}, ${input.generation}, ${input.reason},
+        ${nowIso}, ${nowIso}
+      )
+      ON CONFLICT (row_key) DO UPDATE SET
+        fenced_generation = MAX(shuv_supervisor_inbound_fences.fenced_generation, excluded.fenced_generation),
+        reason = CASE
+          WHEN shuv_supervisor_inbound_fences.reason = 'final' OR excluded.reason = 'final' THEN 'final'
+          ELSE 'transfer'
+        END,
+        updated_at = excluded.updated_at
+    `.pipe(mapPersistenceError("Failed to persist inbound supervisor cancellation fence."));
+  });
+
+  const markCancelled = Effect.fnUntraced(function* (
+    rowKey: string,
+    reason: LeadWakeCancelReason = "final",
+  ) {
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
     yield* sql`
       UPDATE shuv_supervisor_deliveries
-      SET state = 'cancelled', next_retry_at = NULL, updated_at = ${nowIso}
-      WHERE event_key = ${rowKey} AND state IN ('pending', 'dispatched')
+      SET state = 'cancelled',
+        cancellation_kind = CASE
+          WHEN cancellation_kind = 'final' OR ${reason} = 'final' THEN 'final'
+          ELSE 'transfer'
+        END,
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
+        uncertain_replacement_generation = NULL,
+        next_retry_at = NULL,
+        updated_at = ${nowIso}
+      WHERE event_key = ${rowKey}
+        AND state IN ('pending', 'dispatched', 'superseding', 'cancelling', 'blocked', 'cancelled')
     `.pipe(mapPersistenceError("Failed to cancel supervisor delivery."));
   });
 
@@ -362,9 +561,70 @@ const make = Effect.gen(function* () {
     const bounded = truncateError(errorMessage);
     yield* sql`
       UPDATE shuv_supervisor_deliveries
-      SET state = 'blocked', next_retry_at = NULL, last_error = ${bounded}, updated_at = ${nowIso}
-      WHERE event_key = ${rowKey} AND state IN ('pending', 'dispatched')
+      SET state = 'blocked',
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
+        uncertain_replacement_generation = NULL,
+        next_retry_at = NULL,
+        last_error = ${bounded},
+        updated_at = ${nowIso}
+      WHERE event_key = ${rowKey}
+        AND state IN ('pending', 'dispatched', 'superseding', 'cancelling')
     `.pipe(mapPersistenceError("Failed to mark supervisor delivery blocked."));
+  });
+
+  /**
+   * Fails closed on an unresolved remote claim (e.g., peer re-paired with a new authenticated session
+   * while a claim was outstanding). Never auto-unblocked by rotation and never probed under a new session.
+   */
+  const markUnresolved = Effect.fnUntraced(function* (rowKey: string, errorMessage: string) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const bounded = truncateError(errorMessage);
+    yield* sql`
+      UPDATE shuv_supervisor_deliveries
+      SET state = 'unresolved',
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
+        next_retry_at = NULL,
+        last_error = ${bounded},
+        updated_at = ${nowIso}
+      WHERE event_key = ${rowKey}
+        AND admission_origin = 'local'
+        AND state IN ('dispatched', 'superseding', 'cancelling')
+    `.pipe(mapPersistenceError("Failed to mark supervisor delivery unresolved."));
+  });
+
+  const markSuperseding = Effect.fnUntraced(function* (rowKey: string, retarget: PendingRetarget) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const retargetJson = yield* encodePendingRetargetJson(retarget).pipe(
+      mapPersistenceError("Failed to encode pending retarget intent."),
+    );
+    yield* sql`
+      UPDATE shuv_supervisor_deliveries
+      SET state = 'superseding',
+        pending_retarget_json = ${retargetJson},
+        cancel_requested_at = NULL,
+        next_retry_at = NULL,
+        updated_at = ${nowIso}
+      WHERE event_key = ${rowKey} AND state IN ('dispatched', 'superseding')
+    `.pipe(mapPersistenceError("Failed to persist superseding intent."));
+  });
+
+  const markCancelling = Effect.fnUntraced(function* (
+    rowKey: string,
+    reason: LeadWakeCancelReason = "final",
+  ) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    yield* sql`
+      UPDATE shuv_supervisor_deliveries
+      SET state = 'cancelling',
+        cancellation_kind = CASE WHEN cancellation_kind = 'final' OR ${reason} = 'final' THEN 'final' ELSE 'transfer' END,
+        pending_retarget_json = NULL,
+        cancel_requested_at = COALESCE(cancel_requested_at, ${nowIso}),
+        next_retry_at = NULL,
+        updated_at = ${nowIso}
+      WHERE event_key = ${rowKey} AND state IN ('dispatched', 'superseding', 'cancelling')
+    `.pipe(mapPersistenceError("Failed to persist cancellation intent."));
   });
 
   const resetToPending = Effect.fnUntraced(function* (
@@ -382,23 +642,48 @@ const make = Effect.gen(function* () {
       SET state = 'pending',
         claimed_generation = NULL,
         claimed_target_environment_id = NULL,
+        claimed_target_project_id = NULL,
         claimed_target_thread_id = NULL,
+        claimed_peer_link_id = NULL,
         delivery_receipt_id = NULL,
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
+        cancellation_kind = NULL,
+        uncertain_replacement_generation = NULL,
         next_retry_at = ${nextRetryAt},
         last_error = ${lastError},
         updated_at = ${nowIso}
-      WHERE event_key = ${rowKey} AND state = 'dispatched'
+      WHERE event_key = ${rowKey}
+        AND admission_origin = 'local'
+        AND state IN ('dispatched', 'superseding', 'cancelling')
     `.pipe(mapPersistenceError("Failed to reset supervisor delivery to pending."));
+  });
+
+  const resetInboundToPending = Effect.fnUntraced(function* (rowKey: string, errorMessage: string) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const bounded = truncateError(errorMessage);
+    yield* sql`
+      UPDATE shuv_supervisor_deliveries
+      SET state = 'pending',
+        delivery_receipt_id = NULL,
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
+        next_retry_at = NULL,
+        last_error = ${bounded},
+        updated_at = ${nowIso}
+      WHERE event_key = ${rowKey} AND admission_origin = 'inbound' AND state = 'dispatched'
+    `.pipe(mapPersistenceError("Failed to reset inbound supervisor delivery to pending."));
   });
 
   const recordRetryBackoff = Effect.fnUntraced(function* (
     rowKey: string,
     attemptCount: number,
     errorMessage: string,
+    generation?: number | null,
   ) {
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
     const bounded = truncateError(errorMessage);
-    if (attemptCount >= MAX_DELIVERY_ATTEMPTS) {
+    if (attemptCount >= retryLimitForGeneration(generation)) {
       yield* markBlocked(rowKey, `Delivery exhausted retries: ${bounded}`);
       return;
     }
@@ -408,13 +693,162 @@ const make = Effect.gen(function* () {
       SET state = 'pending',
         claimed_generation = NULL,
         claimed_target_environment_id = NULL,
+        claimed_target_project_id = NULL,
         claimed_target_thread_id = NULL,
+        claimed_peer_link_id = NULL,
         delivery_receipt_id = NULL,
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
+        cancellation_kind = NULL,
+        uncertain_replacement_generation = NULL,
+        attempt_count = MAX(attempt_count, ${attemptCount}),
         next_retry_at = ${nextRetryAt},
         last_error = ${bounded},
         updated_at = ${nowIso}
-      WHERE event_key = ${rowKey} AND state IN ('pending', 'dispatched')
+      WHERE event_key = ${rowKey}
+        AND admission_origin = 'local'
+        AND state IN ('pending', 'dispatched', 'superseding', 'cancelling')
     `.pipe(mapPersistenceError("Failed to schedule supervisor delivery retry."));
+  });
+
+  /**
+   * Schedules capped exponential backoff while PRESERVING the active remote claim
+   * (`dispatched` / `superseding` / `cancelling`). NEVER calls `markBlocked` on an
+   * uncertain/unreconciled remote claim so rotation can never duplicate delivery.
+   */
+  const recordRemoteClaimBackoff = Effect.fnUntraced(function* (
+    rowKey: string,
+    attemptCount: number,
+    errorMessage: string,
+  ) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const bounded = truncateError(errorMessage);
+    const nextRetryAt = yield* nextBackoffIso(attemptCount);
+    yield* sql`
+      UPDATE shuv_supervisor_deliveries
+      SET attempt_count = MAX(attempt_count, ${attemptCount}),
+        next_retry_at = ${nextRetryAt},
+        last_error = ${bounded},
+        updated_at = ${nowIso}
+      WHERE event_key = ${rowKey}
+        AND admission_origin = 'local'
+        AND state IN ('dispatched', 'superseding', 'cancelling')
+    `.pipe(mapPersistenceError("Failed to schedule remote supervisor claim retry."));
+  });
+
+  const recordUncertainReplacementGeneration = Effect.fnUntraced(function* (
+    rowKey: string,
+    generation: number,
+  ) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    yield* sql`
+      UPDATE shuv_supervisor_deliveries
+      SET uncertain_replacement_generation = MAX(COALESCE(uncertain_replacement_generation, 0), ${generation}),
+        updated_at = ${nowIso}
+      WHERE event_key = ${rowKey}
+        AND admission_origin = 'local'
+        AND state IN ('dispatched', 'superseding', 'cancelling')
+    `.pipe(mapPersistenceError("Failed to record uncertain replacement generation."));
+  });
+
+  /**
+   * Conditionally applies a definitive remote refusal under `leadSupervision.withLock` keyed on
+   * `(state, claimed_generation)` so an old-gen refusal never clobbers a concurrent rotation.
+   */
+  const handleRemoteTerminalRefusal = Effect.fnUntraced(function* (
+    eventKey: string,
+    expectedGen: number,
+    errorMessage: string,
+  ) {
+    const shouldDrain = yield* leadSupervision.withLock(
+      Effect.gen(function* () {
+        const current = yield* queryRowByKey(eventKey);
+        if (current === null || current.claimed_generation !== expectedGen) return false;
+        if (current.state === "superseding") {
+          yield* resetToPending(eventKey, { nextRetryAt: null, lastError: null });
+          return true;
+        }
+        if (current.state === "cancelling") {
+          yield* markCancelled(eventKey, "final");
+          return false;
+        }
+        if (current.state === "dispatched") {
+          const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+          const bounded = truncateError(errorMessage);
+          yield* sql`
+            UPDATE shuv_supervisor_deliveries
+            SET state = 'blocked',
+              pending_retarget_json = NULL,
+              cancel_requested_at = NULL,
+              uncertain_replacement_generation = NULL,
+              next_retry_at = NULL,
+              last_error = ${bounded},
+              updated_at = ${nowIso}
+            WHERE event_key = ${eventKey}
+              AND admission_origin = 'local'
+              AND state = 'dispatched'
+              AND claimed_generation = ${expectedGen}
+          `.pipe(mapPersistenceError("Failed to conditionally block refused remote delivery."));
+        }
+        return false;
+      }),
+    );
+    if (shouldDrain) {
+      yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+    }
+  });
+
+  /**
+   * Applies a remote `cancelled` response atomically under `leadSupervision.withLock`,
+   * conditioned on `(state, claimed_generation)` so an old-generation cancel never clobbers
+   * a concurrent rotation (`superseding`).
+   */
+  const handleRemoteCancelledResponse = Effect.fnUntraced(function* (
+    eventKey: string,
+    expectedGen: number,
+  ) {
+    const shouldDrain = yield* leadSupervision.withLock(
+      Effect.gen(function* () {
+        const current = yield* queryRowByKey(eventKey);
+        if (current === null || current.claimed_generation !== expectedGen) return false;
+        if (current.state === "superseding") {
+          yield* resetToPending(eventKey, { nextRetryAt: null, lastError: null });
+          return true;
+        }
+        if (current.state === "dispatched" || current.state === "cancelling") {
+          const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+          yield* sql`
+            UPDATE shuv_supervisor_deliveries
+            SET state = 'cancelled',
+              cancellation_kind = 'final',
+              pending_retarget_json = NULL,
+              cancel_requested_at = NULL,
+              uncertain_replacement_generation = NULL,
+              next_retry_at = NULL,
+              updated_at = ${nowIso}
+            WHERE event_key = ${eventKey}
+              AND admission_origin = 'local'
+              AND state IN ('dispatched', 'cancelling')
+              AND claimed_generation = ${expectedGen}
+          `.pipe(mapPersistenceError("Failed to conditionally cancel remote delivery."));
+        }
+        return false;
+      }),
+    );
+    if (shouldDrain) {
+      yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+    }
+  });
+
+  const incrementAttemptPersisted = Effect.fnUntraced(function* (rowKey: string) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const rows = yield* sql<{ readonly attempt_count: number }>`
+      UPDATE shuv_supervisor_deliveries
+      SET attempt_count = attempt_count + 1, updated_at = ${nowIso}
+      WHERE event_key = ${rowKey}
+      RETURNING attempt_count
+    `.pipe(mapPersistenceError("Failed to persist probe attempt count."));
+    return rows[0]?.attempt_count ?? 1;
   });
 
   /**
@@ -422,7 +856,7 @@ const make = Effect.gen(function* () {
    * (and can be cancelled if superseded), or never committed.
    *
    * INVARIANT: Whenever projection reads, cancel dispatch, or observation status are unknown or
-   * fail, ALWAYS retain `dispatched` so a second wake can never be emitted.
+   * fail, ALWAYS retain the claimed state so a second wake can never be emitted.
    */
   const reconcileLocalDispatchedRowLocked = Effect.fnUntraced(function* (
     row: DeliveryRow,
@@ -437,8 +871,11 @@ const make = Effect.gen(function* () {
     "acknowledged" | "reset_pending" | "cancelled" | "uncommitted" | "retained",
     never
   > {
-    if (row.state !== "dispatched") return "retained";
-    const allowResetToPending = options?.allowResetToPending !== false;
+    if (row.state !== "dispatched" && row.state !== "superseding" && row.state !== "cancelling") {
+      return "retained";
+    }
+    const allowResetToPending =
+      options?.allowResetToPending !== false && row.admission_origin === "local";
 
     // Incomplete local claim (no target or no receipt recorded) could not have been dispatched.
     if (
@@ -447,9 +884,11 @@ const make = Effect.gen(function* () {
       row.delivery_receipt_id === null ||
       row.claimed_generation === null
     ) {
-      if (!allowResetToPending) return "retained";
-      const resetExit = yield* Effect.exit(resetToPending(row.event_key));
-      return resetExit._tag === "Success" ? "reset_pending" : "retained";
+      if (allowResetToPending) {
+        const resetExit = yield* Effect.exit(resetToPending(row.event_key));
+        return resetExit._tag === "Success" ? "reset_pending" : "retained";
+      }
+      return options?.reportUncommitted === true ? "uncommitted" : "retained";
     }
 
     if (row.claimed_target_environment_id !== hereId) {
@@ -459,11 +898,15 @@ const make = Effect.gen(function* () {
     const targetThreadId = ThreadId.make(row.claimed_target_thread_id);
     const receiptMessageId = MessageId.make(row.delivery_receipt_id);
     const isSuperseded =
-      options?.forceCancelIfQueued === true ||
-      activeBinding === null ||
-      activeBinding.generation !== row.claimed_generation ||
-      activeBinding.target.environmentId !== row.claimed_target_environment_id ||
-      activeBinding.target.threadId !== row.claimed_target_thread_id;
+      row.admission_origin === "inbound"
+        ? options?.forceCancelIfQueued === true
+        : options?.forceCancelIfQueued === true ||
+          row.state === "superseding" ||
+          row.state === "cancelling" ||
+          activeBinding === null ||
+          activeBinding.generation !== row.claimed_generation ||
+          activeBinding.target.environmentId !== row.claimed_target_environment_id ||
+          activeBinding.target.threadId !== row.claimed_target_thread_id;
 
     const threadOpt = yield* projections.findThread(targetThreadId).pipe(
       Effect.asSome,
@@ -660,25 +1103,30 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Invoked INSIDE `LeadSupervision`'s unified lock immediately after a lead rotation commits.
-   * Atomically fences local-origin old-generation unconsumed queued wakes before any claim can race.
+   * Invoked INSIDE `LeadSupervision`'s unified lock immediately after a lead rotation or rebind commits.
+   * Atomically fences local-origin old-generation wakes (marking remote claims `superseding` without
+   * performing network I/O under lock) and auto-unblocks `blocked` rows for the rotated lead.
    */
   const fenceRotationInLock = Effect.fnUntraced(function* (
     event: LeadSupervision.LeadRotationEvent,
   ) {
-    const dispatchedRows = yield* sql<DeliveryRow>`
-      SELECT event_key,
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const inflightRows = yield* sql<DeliveryRow>`
+      SELECT event_key, admission_origin, inbound_peer_session_id,
         recipient_home_environment_id, recipient_lead_id,
         source_environment_id, source_thread_id, event_kind,
         payload_fingerprint, payload_json, state,
         claimed_generation, claimed_target_environment_id,
-        claimed_target_thread_id,
-        delivery_receipt_id, attempt_count, next_retry_at, last_error,
+        claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
+        delivery_receipt_id, pending_retarget_json, cancel_requested_at,
+        cancellation_kind, uncertain_replacement_generation,
+        attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
-      WHERE recipient_home_environment_id = ${event.lead.homeEnvironmentId}
+      WHERE admission_origin = 'local'
+        AND recipient_home_environment_id = ${event.lead.homeEnvironmentId}
         AND recipient_lead_id = ${event.lead.leadId}
-        AND state = 'dispatched'
+        AND state IN ('dispatched', 'superseding')
         AND (claimed_generation IS NULL OR claimed_generation != ${event.nextBinding.generation})
     `.pipe(
       Effect.catchCause((cause) =>
@@ -689,12 +1137,132 @@ const make = Effect.gen(function* () {
       ),
     );
 
-    let reQueued = false;
-    for (const row of dispatchedRows) {
+    let needsDrain = false;
+    for (const row of inflightRows) {
+      if (
+        row.claimed_target_environment_id !== null &&
+        row.claimed_target_environment_id !== hereId
+      ) {
+        const retargetExit = yield* Effect.exit(
+          markSuperseding(row.event_key, {
+            generation: event.nextBinding.generation,
+            target: event.nextBinding.target,
+          }),
+        );
+        if (retargetExit._tag === "Success") needsDrain = true;
+        continue;
+      }
       const outcome = yield* reconcileLocalDispatchedRowLocked(row, event.nextBinding);
-      if (outcome === "reset_pending") reQueued = true;
+      if (outcome === "reset_pending") needsDrain = true;
     }
-    if (reQueued) {
+
+    // Auto-unblock previously blocked (definitively uncommitted) local-origin rows for this lead.
+    // Unresolved/uncertain remote claims stay in dispatched/superseding/cancelling/unresolved and are NEVER auto-unblocked.
+    const unblocked = yield* sql<{ readonly event_key: string }>`
+      UPDATE shuv_supervisor_deliveries
+      SET state = 'pending',
+        claimed_generation = NULL,
+        claimed_target_environment_id = NULL,
+        claimed_target_project_id = NULL,
+        claimed_target_thread_id = NULL,
+        claimed_peer_link_id = NULL,
+        delivery_receipt_id = NULL,
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
+        cancellation_kind = NULL,
+        uncertain_replacement_generation = NULL,
+        next_retry_at = NULL,
+        last_error = NULL,
+        updated_at = ${nowIso}
+      WHERE admission_origin = 'local'
+        AND recipient_home_environment_id = ${event.lead.homeEnvironmentId}
+        AND recipient_lead_id = ${event.lead.leadId}
+        AND state = 'blocked'
+      RETURNING event_key
+    `.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("supervisor delivery auto-unblock on rotation failed", {
+          lead: event.lead,
+          cause,
+        }).pipe(Effect.as([] as ReadonlyArray<{ readonly event_key: string }>)),
+      ),
+    );
+    if (unblocked.length > 0) needsDrain = true;
+
+    // Wake up any pending rows that were deferred while the lead had no active binding.
+    const woken = yield* sql<{ readonly event_key: string }>`
+      UPDATE shuv_supervisor_deliveries
+      SET next_retry_at = NULL, updated_at = ${nowIso}
+      WHERE admission_origin = 'local'
+        AND recipient_home_environment_id = ${event.lead.homeEnvironmentId}
+        AND recipient_lead_id = ${event.lead.leadId}
+        AND state = 'pending'
+        AND next_retry_at IS NOT NULL
+      RETURNING event_key
+    `.pipe(
+      Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<{ readonly event_key: string }>)),
+    );
+    if (woken.length > 0) needsDrain = true;
+
+    if (needsDrain) {
+      yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+    }
+  });
+
+  /**
+   * Invoked INSIDE `LeadSupervision`'s unified lock immediately after a lead retirement commits.
+   * Cancels local-target queued wakes synchronously and signals drain to withdraw remote-target claims.
+   */
+  const fenceRetirementInLock = Effect.fnUntraced(function* (
+    event: LeadSupervision.LeadRetirementEvent,
+  ) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const inflightRows = yield* sql<DeliveryRow>`
+      SELECT event_key, admission_origin, inbound_peer_session_id,
+        recipient_home_environment_id, recipient_lead_id,
+        source_environment_id, source_thread_id, event_kind,
+        payload_fingerprint, payload_json, state,
+        claimed_generation, claimed_target_environment_id,
+        claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
+        delivery_receipt_id, pending_retarget_json, cancel_requested_at,
+        cancellation_kind, uncertain_replacement_generation,
+        attempt_count, next_retry_at, last_error,
+        created_at, updated_at
+      FROM shuv_supervisor_deliveries
+      WHERE admission_origin = 'local'
+        AND recipient_home_environment_id = ${event.lead.homeEnvironmentId}
+        AND recipient_lead_id = ${event.lead.leadId}
+        AND state IN ('dispatched', 'superseding')
+    `.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("supervisor delivery retirement fence query failed", {
+          lead: event.lead,
+          cause,
+        }).pipe(Effect.as([] as ReadonlyArray<DeliveryRow>)),
+      ),
+    );
+
+    let needsDrain = false;
+    for (const row of inflightRows) {
+      if (
+        row.claimed_target_environment_id !== null &&
+        row.claimed_target_environment_id !== hereId
+      ) {
+        yield* sql`
+          UPDATE shuv_supervisor_deliveries
+          SET next_retry_at = NULL, updated_at = ${nowIso}
+          WHERE event_key = ${row.event_key}
+            AND admission_origin = 'local'
+            AND state IN ('dispatched', 'superseding')
+        `.pipe(Effect.ignoreCause({ log: true }));
+        needsDrain = true;
+        continue;
+      }
+      const outcome = yield* reconcileLocalDispatchedRowLocked(row, null);
+      if (outcome === "reset_pending") needsDrain = true;
+    }
+
+    if (needsDrain) {
       yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
     }
   });
@@ -715,8 +1283,11 @@ const make = Effect.gen(function* () {
       SET state = 'dispatched',
         claimed_generation = ${generation},
         claimed_target_environment_id = ${hereId},
+        claimed_target_project_id = ${activeBinding.target.projectId},
         claimed_target_thread_id = ${activeBinding.target.threadId},
         delivery_receipt_id = ${messageId},
+        pending_retarget_json = NULL,
+        cancel_requested_at = NULL,
         attempt_count = ${nextAttempt},
         next_retry_at = NULL,
         last_error = NULL,
@@ -752,11 +1323,7 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const failureOpt = dispatchExit.cause.reasons.find((reason) => reason._tag === "Fail");
-    const err =
-      failureOpt !== undefined && failureOpt._tag === "Fail"
-        ? (failureOpt.error as Orchestrator.OrchestratorV2Error)
-        : undefined;
+    const err = extractFailureError<Orchestrator.OrchestratorV2Error>(dispatchExit.cause);
     if (err !== undefined && isTerminalLocalDispatchError(err)) {
       yield* markBlocked(row.event_key, err.message);
       return;
@@ -769,9 +1336,135 @@ const make = Effect.gen(function* () {
           row.event_key,
           nextAttempt,
           err?.message ?? "Local supervisor wake dispatch failed.",
+          generation,
         );
       }
     }
+  });
+
+  const resolvePeerLinkIdentity = Effect.fnUntraced(function* (
+    environmentId: EnvironmentId,
+    link: PeerLink,
+  ) {
+    const rows = yield* sql<{ readonly secret_name: string }>`
+      SELECT secret_name
+      FROM peer_environment_links
+      WHERE environment_id = ${environmentId}
+      LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.catchCause(() => Effect.succeed(null)),
+    );
+    return rows === null
+      ? null
+      : (rows[0]?.secret_name ?? `link:${environmentId}:${DateTime.formatIso(link.linkedAt)}`);
+  });
+
+  const peerLimitsForEnvironment = Effect.fnUntraced(function* (
+    environmentId: EnvironmentId,
+  ): Effect.fn.Return<
+    | {
+        readonly ok: true;
+        readonly limits: PeerMcpClient.PeerCallLimits;
+        readonly peerLinkId: string | null;
+      }
+    | { readonly ok: false; readonly reason: string; readonly peerLinkId?: string | null }
+  > {
+    if (Option.isNone(peerLinks)) {
+      return {
+        ok: true,
+        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        peerLinkId: null,
+      };
+    }
+    if (peerLinks.value.disabled !== undefined) {
+      return { ok: false, reason: peerLinks.value.disabled };
+    }
+    const linkOpt = yield* peerLinks.value.get(environmentId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("supervisor delivery failed to read peer link", {
+          environmentId,
+          cause,
+        }).pipe(Effect.as(Option.none())),
+      ),
+    );
+    if (Option.isNone(linkOpt)) {
+      return { ok: false, reason: `Peer link to ${environmentId} is missing.` };
+    }
+    const link = linkOpt.value;
+    const peerLinkId = yield* resolvePeerLinkIdentity(environmentId, link);
+    if (peerLinkId === null)
+      return { ok: false, reason: `Could not read peer link identity for ${environmentId}.` };
+    if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
+      return { ok: false, reason: `Peer link to ${environmentId} has expired.`, peerLinkId };
+    }
+    if (link.access === "read-only") {
+      return { ok: false, reason: `Peer link to ${environmentId} is read-only.`, peerLinkId };
+    }
+    return {
+      ok: true,
+      limits: { runtimeMode: link.access, interactionMode: "default" },
+      peerLinkId,
+    };
+  });
+
+  const sendRemoteDeliverCall = Effect.fnUntraced(function* (input: {
+    readonly payload: SupervisorWakePayload;
+    readonly target: LeadTarget;
+    readonly generation: PositiveIntValue;
+    readonly limits: PeerMcpClient.PeerCallLimits;
+    readonly expectedLinkIdentity?: string | undefined;
+  }) {
+    if (Option.isNone(peerMcpClient)) {
+      return yield* failDelivery(
+        "target_unavailable",
+        "Remote supervisor wake delivery is unavailable.",
+      );
+    }
+    const encodedWake = yield* encodePayloadObject(input.payload).pipe(
+      mapPersistenceError("Failed to encode supervisor wake payload for remote peer."),
+    );
+    return yield* peerMcpClient.value.call({
+      environmentId: input.target.environmentId,
+      tool: "t3_lead_wake_deliver",
+      arguments: {
+        wake: encodedWake,
+        target: input.target,
+        generation: input.generation,
+      },
+      limits: input.limits,
+      expectedLinkIdentity: input.expectedLinkIdentity,
+      success: LeadWakeDeliverResult,
+    });
+  });
+
+  const sendRemoteCancelCall = Effect.fnUntraced(function* (input: {
+    readonly eventKey: TrimmedString;
+    readonly expectedGeneration: PositiveIntValue;
+    readonly target: LeadTarget;
+    readonly reason: LeadWakeCancelReason;
+    readonly limits: PeerMcpClient.PeerCallLimits;
+    readonly expectedLinkIdentity?: string | undefined;
+  }) {
+    if (Option.isNone(peerMcpClient)) {
+      return yield* failDelivery(
+        "target_unavailable",
+        "Remote supervisor wake cancellation is unavailable.",
+      );
+    }
+    return yield* peerMcpClient.value.call({
+      environmentId: input.target.environmentId,
+      tool: "t3_lead_wake_cancel",
+      arguments: {
+        eventKey: input.eventKey,
+        expectedGeneration: input.expectedGeneration,
+        target: input.target,
+        reason: input.reason,
+      },
+      limits: input.limits,
+      expectedLinkIdentity: input.expectedLinkIdentity,
+      success: LeadWakeCancelResult,
+    });
   });
 
   const processPendingRow = Effect.fnUntraced(function* (eventKey: string) {
@@ -779,11 +1472,55 @@ const make = Effect.gen(function* () {
       eventKey,
       Effect.gen(function* () {
         const pre = yield* queryRowByKey(eventKey);
-        if (pre === null || pre.state !== "pending") return;
-        yield* leadSupervision.withLock(
+        if (pre === null || pre.admission_origin !== "local" || pre.state !== "pending") return;
+
+        // If the source edge has pending mode revalidation against a previously unreachable remote supervisor,
+        // attempt revalidation OUTSIDE LeadSupervision.withLock and suspend delivery until verified!
+        const prePayload = yield* decodePayloadJson(pre.payload_json).pipe(
+          mapPersistenceError("Stored supervisor delivery payload could not be decoded."),
+        );
+        const preRecipient: LeadRef = {
+          homeEnvironmentId: EnvironmentId.make(pre.recipient_home_environment_id),
+          leadId: LeadId.make(pre.recipient_lead_id),
+        };
+        if (prePayload.source.environmentId === hereId) {
+          const supBefore = yield* leadSupervision
+            .getSupervisorForThread(prePayload.source)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (
+            supBefore !== null &&
+            sameLeadRef(supBefore.parentLead, preRecipient) &&
+            supBefore.edge.revalidationPending === true
+          ) {
+            yield* leadSupervision
+              .revalidateThreadModes(prePayload.source.threadId)
+              .pipe(Effect.ignoreCause({ log: true }));
+            const supAfter = yield* leadSupervision
+              .getSupervisorForThread(prePayload.source)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (supAfter === null || !sameLeadRef(supAfter.parentLead, preRecipient)) {
+              yield* markCancelled(eventKey, "final");
+              return;
+            }
+            if (supAfter.edge.revalidationPending === true) {
+              const nextRetryAt = yield* nextBackoffIso(pre.attempt_count + 1);
+              const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+              yield* sql`
+                UPDATE shuv_supervisor_deliveries
+                SET next_retry_at = ${nextRetryAt},
+                  last_error = 'Supervision edge mode revalidation is pending; suspending delivery until remote supervisor is verified.',
+                  updated_at = ${nowIso}
+                WHERE event_key = ${eventKey} AND admission_origin = 'local' AND state = 'pending'
+              `.pipe(mapPersistenceError("Failed to suspend wake pending mode revalidation."));
+              return;
+            }
+          }
+        }
+
+        const remoteDispatchPlan = yield* leadSupervision.withLock(
           Effect.gen(function* () {
             const row = yield* queryRowByKey(eventKey);
-            if (row === null || row.state !== "pending") {
+            if (row === null || row.admission_origin !== "local" || row.state !== "pending") {
               return null;
             }
 
@@ -796,6 +1533,33 @@ const make = Effect.gen(function* () {
             const payload = yield* decodePayloadJson(row.payload_json).pipe(
               mapPersistenceError("Stored supervisor delivery payload could not be decoded."),
             );
+
+            // Re-verify inside lock that edge did not concurrently enter revalidation-pending state.
+            const recipient: LeadRef = {
+              homeEnvironmentId: EnvironmentId.make(row.recipient_home_environment_id),
+              leadId: LeadId.make(row.recipient_lead_id),
+            };
+            if (payload.source.environmentId === hereId) {
+              const supLocked = yield* leadSupervision
+                .getSupervisorForThread(payload.source)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (
+                supLocked !== null &&
+                sameLeadRef(supLocked.parentLead, recipient) &&
+                supLocked.edge.revalidationPending === true
+              ) {
+                const nextRetryAt = yield* nextBackoffIso(row.attempt_count + 1);
+                const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+                yield* sql`
+                  UPDATE shuv_supervisor_deliveries
+                  SET next_retry_at = ${nextRetryAt},
+                    last_error = 'Supervision edge mode revalidation is pending; suspending delivery until remote supervisor is verified.',
+                    updated_at = ${nowIso}
+                  WHERE event_key = ${eventKey} AND admission_origin = 'local' AND state = 'pending'
+                `.pipe(mapPersistenceError("Failed to suspend wake pending mode revalidation."));
+                return null;
+              }
+            }
 
             // Reconcile pending local question/blocked wakes against authoritative request status
             // before waking the lead, cancelling already-resolved requests while retaining on error.
@@ -824,15 +1588,11 @@ const make = Effect.gen(function* () {
                 return null;
               }
               if (reqCheck.value === undefined || reqCheck.value.status !== "pending") {
-                yield* markCancelled(eventKey);
+                yield* markCancelled(eventKey, "final");
                 return null;
               }
             }
 
-            const recipient: LeadRef = {
-              homeEnvironmentId: EnvironmentId.make(row.recipient_home_environment_id),
-              leadId: LeadId.make(row.recipient_lead_id),
-            };
             const activeBinding = yield* leadSupervision
               .getActiveBinding(recipient)
               .pipe(mapPersistenceError("Failed to resolve active supervisor binding."));
@@ -856,61 +1616,896 @@ const make = Effect.gen(function* () {
               return null;
             }
 
-            yield* markBlocked(eventKey, "Remote supervisor wake delivery is unavailable.");
-            return null;
+            if (Option.isNone(peerMcpClient)) {
+              yield* markBlocked(eventKey, "Remote supervisor wake delivery is unavailable.");
+              return null;
+            }
+
+            const linkCheck = yield* peerLimitsForEnvironment(activeBinding.target.environmentId);
+            if (!linkCheck.ok) {
+              yield* recordRetryBackoff(
+                eventKey,
+                row.attempt_count + 1,
+                linkCheck.reason,
+                activeBinding.generation,
+              );
+              return null;
+            }
+
+            // Atomically claim the remote dispatch (including peer link identity) BEFORE releasing lock.
+            const nextAttempt = row.attempt_count + 1;
+            const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+            yield* sql`
+              UPDATE shuv_supervisor_deliveries
+              SET state = 'dispatched',
+                claimed_generation = ${activeBinding.generation},
+                claimed_target_environment_id = ${activeBinding.target.environmentId},
+                claimed_target_project_id = ${activeBinding.target.projectId},
+                claimed_target_thread_id = ${activeBinding.target.threadId},
+                claimed_peer_link_id = ${linkCheck.peerLinkId},
+                delivery_receipt_id = NULL,
+                pending_retarget_json = NULL,
+                cancel_requested_at = NULL,
+                cancellation_kind = NULL,
+                uncertain_replacement_generation = NULL,
+                attempt_count = ${nextAttempt},
+                next_retry_at = NULL,
+                last_error = NULL,
+                updated_at = ${nowIso}
+              WHERE event_key = ${eventKey} AND state = 'pending'
+            `.pipe(mapPersistenceError("Failed to claim remote supervisor delivery."));
+
+            return {
+              payload,
+              target: activeBinding.target,
+              generation: activeBinding.generation,
+              attemptCount: nextAttempt,
+              limits: linkCheck.limits,
+              expectedLinkIdentity: linkCheck.peerLinkId ?? undefined,
+            };
           }),
+        );
+
+        if (remoteDispatchPlan === null) return;
+
+        // Perform remote MCP call OUTSIDE LeadSupervision.withLock (while holding per-event delivery lock).
+        const sendExit = yield* Effect.exit(sendRemoteDeliverCall(remoteDispatchPlan));
+        if (sendExit._tag === "Success") {
+          const result = sendExit.value;
+          const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+          switch (result.status) {
+            case "observed": {
+              yield* markAcknowledged(eventKey, result.deliveryReceiptId);
+              return;
+            }
+            case "queued": {
+              const pollAt = yield* nextPollIso();
+              // Preserve any concurrent rotation ('superseding') or cancellation ('cancelling') that arrived mid-flight.
+              yield* sql`
+                UPDATE shuv_supervisor_deliveries
+                SET delivery_receipt_id = COALESCE(${result.deliveryReceiptId}, delivery_receipt_id),
+                  last_error = NULL,
+                  next_retry_at = CASE WHEN state = 'dispatched' THEN ${pollAt} ELSE NULL END,
+                  updated_at = ${nowIso}
+                WHERE event_key = ${eventKey}
+                  AND admission_origin = 'local'
+                  AND state IN ('dispatched', 'superseding', 'cancelling')
+                  AND claimed_generation = ${remoteDispatchPlan.generation}
+              `.pipe(mapPersistenceError("Failed to record confirmed remote wake receipt."));
+              const latest = yield* queryRowByKey(eventKey);
+              if (
+                latest !== null &&
+                (latest.state === "superseding" || latest.state === "cancelling")
+              ) {
+                yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+              }
+              return;
+            }
+            case "cancelled": {
+              yield* handleRemoteCancelledResponse(eventKey, remoteDispatchPlan.generation);
+              return;
+            }
+            case "blocked": {
+              yield* handleRemoteTerminalRefusal(
+                eventKey,
+                remoteDispatchPlan.generation,
+                result.detail ?? "Remote supervisor target blocked delivery.",
+              );
+              return;
+            }
+            case "superseded": {
+              yield* recordRemoteClaimBackoff(
+                eventKey,
+                remoteDispatchPlan.attemptCount,
+                result.detail ?? "Remote supervisor wake was superseded by a newer generation.",
+              );
+              return;
+            }
+          }
+        }
+
+        const err = extractFailureError<OrchestratorMcpFailure | SupervisorDeliveryError>(
+          sendExit.cause,
+        );
+        if (isPositivelyPreSendPeerError(err)) {
+          const shouldDrain = yield* leadSupervision.withLock(
+            Effect.gen(function* () {
+              const current = yield* queryRowByKey(eventKey);
+              if (
+                current === null ||
+                current.claimed_generation !== remoteDispatchPlan.generation
+              ) {
+                return false;
+              }
+              if (current.state === "cancelling") {
+                yield* markCancelled(eventKey, "final");
+                return false;
+              }
+              if (current.state === "superseding") {
+                yield* resetToPending(eventKey, { nextRetryAt: null, lastError: null });
+                return true;
+              }
+              if (current.state === "dispatched") {
+                yield* recordRetryBackoff(
+                  eventKey,
+                  remoteDispatchPlan.attemptCount,
+                  (err as OrchestratorMcpFailure).message,
+                  remoteDispatchPlan.generation,
+                );
+              }
+              return false;
+            }),
+          );
+          if (shouldDrain) {
+            yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+          }
+          return;
+        }
+
+        if (
+          err !== undefined &&
+          err._tag !== "SupervisorDeliveryError" &&
+          isTerminalRemoteRefusal(err)
+        ) {
+          yield* handleRemoteTerminalRefusal(eventKey, remoteDispatchPlan.generation, err.message);
+          return;
+        }
+
+        // Unknown / ambiguous post-send outcome (replyLost, gateway(toolRequestSent), decode error,
+        // orchestration_error, defect): NEVER reset to pending or markBlocked; preserve claim and probe.
+        yield* recordRemoteClaimBackoff(
+          eventKey,
+          remoteDispatchPlan.attemptCount,
+          err?.message ?? "Remote supervisor wake delivery outcome unknown.",
         );
       }),
     );
   });
 
+  const reconcileRemoteClaimLocked = Effect.fnUntraced(function* (eventKey: string) {
+    const initial = yield* queryRowByKey(eventKey);
+    if (
+      initial === null ||
+      initial.admission_origin !== "local" ||
+      (initial.state !== "dispatched" &&
+        initial.state !== "superseding" &&
+        initial.state !== "cancelling")
+    ) {
+      return;
+    }
+    if (
+      initial.claimed_target_environment_id === null ||
+      initial.claimed_target_environment_id === hereId ||
+      initial.claimed_target_thread_id === null ||
+      initial.claimed_generation === null
+    ) {
+      return;
+    }
+
+    const now = yield* DateTime.now;
+    if (initial.next_retry_at !== null) {
+      const retryAt = DateTime.makeUnsafe(initial.next_retry_at);
+      if (DateTime.isLessThan(now, retryAt)) return;
+    }
+
+    if (Option.isNone(peerMcpClient)) {
+      return;
+    }
+
+    const recipient: LeadRef = {
+      homeEnvironmentId: EnvironmentId.make(initial.recipient_home_environment_id),
+      leadId: LeadId.make(initial.recipient_lead_id),
+    };
+    const activeBindingOpt = yield* leadSupervision.getActiveBinding(recipient).pipe(
+      Effect.asSome,
+      Effect.catchCause((cause) =>
+        Effect.logWarning("supervisor delivery binding lookup failed; retaining remote claim", {
+          eventKey,
+          recipient,
+          cause,
+        }).pipe(Effect.as(Option.none())),
+      ),
+    );
+    if (Option.isNone(activeBindingOpt)) return;
+    const activeBinding = activeBindingOpt.value;
+
+    let current = initial;
+    // Detect rotation if row was still 'dispatched' (e.g. crash between rotation and fence) or refresh retarget.
+    if (
+      current.state === "dispatched" &&
+      activeBinding !== null &&
+      (activeBinding.generation !== current.claimed_generation ||
+        activeBinding.target.environmentId !== current.claimed_target_environment_id ||
+        activeBinding.target.threadId !== current.claimed_target_thread_id)
+    ) {
+      yield* markSuperseding(eventKey, {
+        generation: activeBinding.generation,
+        target: activeBinding.target,
+      });
+      const reloaded = yield* queryRowByKey(eventKey);
+      if (reloaded === null) return;
+      current = reloaded;
+    } else if (
+      current.state === "superseding" &&
+      activeBinding !== null &&
+      current.pending_retarget_json !== null
+    ) {
+      const decodedRetarget = yield* decodePendingRetargetJson(current.pending_retarget_json).pipe(
+        Effect.option,
+      );
+      if (
+        Option.isSome(decodedRetarget) &&
+        activeBinding.generation > decodedRetarget.value.generation
+      ) {
+        yield* markSuperseding(eventKey, {
+          generation: activeBinding.generation,
+          target: activeBinding.target,
+        });
+        const reloaded = yield* queryRowByKey(eventKey);
+        if (reloaded === null) return;
+        current = reloaded;
+      }
+    }
+
+    const claimedEnvId = EnvironmentId.make(current.claimed_target_environment_id!);
+    const claimedProjectId = ProjectId.make(
+      current.claimed_target_project_id ?? activeBinding?.target.projectId ?? "unknown",
+    );
+    const claimedThreadId = ThreadId.make(current.claimed_target_thread_id!);
+    const claimedGen = PositiveInt.make(current.claimed_generation!);
+    const claimedTarget: LeadTarget = {
+      environmentId: claimedEnvId,
+      projectId: claimedProjectId,
+      threadId: claimedThreadId,
+    };
+
+    const linkCheck = yield* peerLimitsForEnvironment(claimedEnvId);
+    // Fail closed if the peer was re-paired (new authenticated session identity) while a claim was outstanding!
+    if (
+      current.claimed_peer_link_id !== null &&
+      linkCheck.peerLinkId != null &&
+      linkCheck.peerLinkId !== current.claimed_peer_link_id
+    ) {
+      yield* markUnresolved(
+        eventKey,
+        "Peer link was re-paired while a remote supervisor delivery claim was outstanding; refusing to probe or cancel under a different peer session.",
+      );
+      return;
+    }
+    if (!linkCheck.ok) {
+      const nextAttempt = yield* incrementAttemptPersisted(eventKey);
+      yield* recordRemoteClaimBackoff(eventKey, nextAttempt, linkCheck.reason);
+      return;
+    }
+
+    const payload = yield* decodePayloadJson(current.payload_json).pipe(
+      mapPersistenceError("Stored supervisor delivery payload could not be decoded."),
+    );
+
+    // Recheck authoritative local question/blocked-request status before probing a dispatched remote claim.
+    if (
+      (current.state === "dispatched" || current.state === "superseding") &&
+      (current.event_kind === "question" || current.event_kind === "blocked") &&
+      payload.source.environmentId === hereId &&
+      payload.requestId !== undefined
+    ) {
+      const reqCheck = yield* projections
+        .getRuntimeRequest(payload.source.threadId, payload.requestId)
+        .pipe(
+          Effect.asSome,
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "supervisor delivery remote probe request check failed; retaining claim",
+              { eventKey, requestId: payload.requestId, cause },
+            ).pipe(Effect.as(Option.none())),
+          ),
+        );
+      if (Option.isNone(reqCheck)) {
+        const nextAttempt = yield* incrementAttemptPersisted(eventKey);
+        yield* recordRemoteClaimBackoff(
+          eventKey,
+          nextAttempt,
+          "Could not verify local source request status before remote probe.",
+        );
+        return;
+      }
+      if (reqCheck.value === undefined || reqCheck.value.status !== "pending") {
+        yield* markCancelling(eventKey, "final");
+        const reloaded = yield* queryRowByKey(eventKey);
+        if (reloaded === null) return;
+        current = reloaded;
+      }
+    }
+
+    const expectedLinkIdentity = current.claimed_peer_link_id ?? undefined;
+    const passRevalidationGate = Effect.fnUntraced(function* (attempt: number) {
+      if (payload.source.environmentId !== hereId) return true;
+      const read = leadSupervision.getSupervisorForThread(payload.source).pipe(Effect.option);
+      let res = yield* read;
+      if (Option.isSome(res) && res.value?.edge.revalidationPending) {
+        yield* leadSupervision.revalidateThreadModes(payload.source.threadId).pipe(Effect.ignore);
+        res = yield* read;
+      }
+      if (Option.isNone(res)) {
+        yield* recordRemoteClaimBackoff(eventKey, attempt, "Failed to verify supervision edge.");
+        return false;
+      }
+      const after = res.value;
+      if (!after || !sameLeadRef(after.parentLead, recipient)) {
+        yield* markCancelling(eventKey, "final").pipe(
+          Effect.andThen(Queue.offer(drainSignal, undefined)),
+        );
+        return false;
+      }
+      if (!after.edge.revalidationPending) return true;
+      yield* recordRemoteClaimBackoff(eventKey, attempt, "Mode revalidation pending.");
+      return false;
+    });
+
+    /**
+     * Sends `t3_lead_wake_cancel` using the highest possibly-admitted generation
+     * (`max(claimedGen, uncertain_replacement_generation)`), and if the peer reports a higher
+     * superseded generation from a lost replacement reply, follows up once against that generation.
+     */
+    const cancelRemoteClaimWithEscalation = Effect.fnUntraced(function* (
+      reason: LeadWakeCancelReason,
+      maxAllowedEscalationGen: number,
+    ) {
+      let expectedGen = PositiveInt.make(
+        Math.max(claimedGen, current.uncertain_replacement_generation ?? 0),
+      );
+      for (let hop = 0; hop < 2; hop += 1) {
+        const cancelExit = yield* Effect.exit(
+          sendRemoteCancelCall({
+            eventKey: TrimmedNonEmptyString.make(eventKey),
+            expectedGeneration: expectedGen,
+            target: claimedTarget,
+            reason,
+            limits: linkCheck.limits,
+            expectedLinkIdentity,
+          }),
+        );
+        if (cancelExit._tag === "Failure") {
+          return { _tag: "failure" as const, cause: cancelExit.cause };
+        }
+        const res = cancelExit.value;
+        if (
+          res.status === "superseded" &&
+          res.claimedGeneration !== null &&
+          res.claimedGeneration > expectedGen &&
+          res.claimedGeneration <= maxAllowedEscalationGen &&
+          hop === 0
+        ) {
+          yield* recordUncertainReplacementGeneration(eventKey, res.claimedGeneration);
+          expectedGen = res.claimedGeneration;
+          continue;
+        }
+        return { _tag: "success" as const, res };
+      }
+      return {
+        _tag: "success" as const,
+        res: { status: "retained" as const, claimedGeneration: expectedGen },
+      };
+    });
+
+    const isConfirmedRemoteAbsent = (res: LeadWakeCancelResult): boolean =>
+      res.status === "cancelled" || (res.status === "not_found" && res.fenced === true);
+
+    if (current.state === "cancelling") {
+      const nextAttempt = yield* incrementAttemptPersisted(eventKey);
+      const outcome = yield* cancelRemoteClaimWithEscalation("final", Number.POSITIVE_INFINITY);
+      if (outcome._tag === "success") {
+        const res = outcome.res;
+        if (isConfirmedRemoteAbsent(res)) {
+          yield* handleRemoteCancelledResponse(eventKey, claimedGen);
+          return;
+        }
+        if (res.status === "observed") {
+          yield* markAcknowledged(eventKey);
+          return;
+        }
+        yield* recordRemoteClaimBackoff(
+          eventKey,
+          nextAttempt,
+          res.detail ??
+            (res.status === "not_found"
+              ? "Remote cancellation returned unfenced not_found; retaining cancellation claim."
+              : `Remote cancellation returned ${res.status}.`),
+        );
+        return;
+      }
+      const err = extractFailureError<OrchestratorMcpFailure | SupervisorDeliveryError>(
+        outcome.cause,
+      );
+      yield* recordRemoteClaimBackoff(
+        eventKey,
+        nextAttempt,
+        err?.message ?? "Remote wake cancellation failed.",
+      );
+      return;
+    }
+
+    // Lead has been retired (`activeBinding === null`): withdraw/cancel the old remote claim
+    // via transfer-scoped `t3_lead_wake_cancel` (NEVER call `t3_lead_wake_deliver` on a retired target)
+    // and defer any unobserved wake in `pending` until an active binding exists.
+    if (activeBinding === null) {
+      const nextAttempt = yield* incrementAttemptPersisted(eventKey);
+      const outcome = yield* cancelRemoteClaimWithEscalation("transfer", Number.POSITIVE_INFINITY);
+      if (outcome._tag === "success") {
+        const res = outcome.res;
+        if (res.status === "observed") {
+          yield* markAcknowledged(eventKey);
+          return;
+        }
+        if (isConfirmedRemoteAbsent(res)) {
+          yield* resetToPending(eventKey, {
+            nextRetryAt: null,
+            lastError: "Supervisor lead retired; wake deferred until rebound.",
+          });
+          return;
+        }
+        yield* recordRemoteClaimBackoff(
+          eventKey,
+          nextAttempt,
+          res.detail ??
+            (res.status === "not_found"
+              ? "Remote cancellation for retired lead returned unfenced not_found; retaining claim."
+              : `Remote cancellation for retired lead returned ${res.status}.`),
+        );
+        return;
+      }
+      const err = extractFailureError<OrchestratorMcpFailure | SupervisorDeliveryError>(
+        outcome.cause,
+      );
+      yield* recordRemoteClaimBackoff(
+        eventKey,
+        nextAttempt,
+        err?.message ?? "Remote wake withdrawal after lead retirement failed.",
+      );
+      return;
+    }
+
+    if (current.state === "superseding") {
+      if (current.pending_retarget_json === null) return;
+      const retarget = yield* decodePendingRetargetJson(current.pending_retarget_json).pipe(
+        mapPersistenceError("Stored pending_retarget_json could not be decoded."),
+      );
+      const nextAttempt = yield* incrementAttemptPersisted(eventKey);
+
+      // Cross-environment rotation (remote A -> local OR remote A -> remote B):
+      // MUST confirm fenced transfer cancellation on old host BEFORE resetting to pending for the new target!
+      if (retarget.target.environmentId !== claimedEnvId) {
+        const outcome = yield* cancelRemoteClaimWithEscalation("transfer", retarget.generation - 1);
+        if (outcome._tag === "success") {
+          const res = outcome.res;
+          if (res.status === "observed") {
+            yield* markAcknowledged(eventKey);
+            return;
+          }
+          if (isConfirmedRemoteAbsent(res)) {
+            yield* resetToPending(eventKey, { nextRetryAt: null, lastError: null });
+            return;
+          }
+          yield* recordRemoteClaimBackoff(
+            eventKey,
+            nextAttempt,
+            res.detail ??
+              (res.status === "not_found"
+                ? "Remote transfer cancellation returned unfenced not_found; keeping old claim."
+                : `Remote cancellation returned ${res.status}; keeping old claim.`),
+          );
+          return;
+        }
+        const err = extractFailureError<OrchestratorMcpFailure | SupervisorDeliveryError>(
+          outcome.cause,
+        );
+        yield* recordRemoteClaimBackoff(
+          eventKey,
+          nextAttempt,
+          err?.message ?? "Remote cancellation before cross-environment transfer failed.",
+        );
+        return;
+      }
+
+      // Same-peer rotation: persist uncertain_replacement_generation BEFORE calling t3_lead_wake_deliver
+      // so a lost replacement reply followed by cross-env rotation still cancels up to retarget.generation!
+      if (!(yield* passRevalidationGate(nextAttempt))) return;
+      yield* recordUncertainReplacementGeneration(eventKey, retarget.generation);
+      const deliverExit = yield* Effect.exit(
+        sendRemoteDeliverCall({
+          payload,
+          target: retarget.target,
+          generation: retarget.generation,
+          limits: linkCheck.limits,
+          expectedLinkIdentity,
+        }),
+      );
+      if (deliverExit._tag === "Success") {
+        const res = deliverExit.value;
+        const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+        if (res.status === "observed") {
+          if (res.claimedGeneration === retarget.generation) {
+            yield* sql`
+              UPDATE shuv_supervisor_deliveries
+              SET state = 'acknowledged',
+                claimed_generation = ${retarget.generation},
+                claimed_target_environment_id = ${retarget.target.environmentId},
+                claimed_target_project_id = ${retarget.target.projectId},
+                claimed_target_thread_id = ${retarget.target.threadId},
+                claimed_peer_link_id = ${linkCheck.peerLinkId},
+                delivery_receipt_id = COALESCE(${res.deliveryReceiptId}, delivery_receipt_id),
+                pending_retarget_json = NULL,
+                cancel_requested_at = NULL,
+                uncertain_replacement_generation = NULL,
+                next_retry_at = NULL,
+                last_error = NULL,
+                updated_at = ${nowIso}
+              WHERE event_key = ${eventKey}
+                AND admission_origin = 'local'
+                AND state IN ('superseding', 'cancelling')
+                AND claimed_generation = ${claimedGen}
+            `.pipe(mapPersistenceError("Failed to acknowledge superseded remote delivery."));
+          } else {
+            yield* markAcknowledged(eventKey, res.deliveryReceiptId);
+          }
+          return;
+        }
+        if (res.status === "queued") {
+          if (res.claimedGeneration === retarget.generation) {
+            // Confirmed replacement admission on the remote host! Atomically advance under lock
+            // while preserving any concurrent rotation/cancellation that arrived mid-flight.
+            const pollAt = yield* nextPollIso();
+            const shouldDrain = yield* leadSupervision.withLock(
+              Effect.gen(function* () {
+                const latest = yield* queryRowByKey(eventKey);
+                if (latest === null || latest.claimed_generation !== claimedGen) return false;
+                if (latest.state === "cancelling") {
+                  yield* sql`
+                    UPDATE shuv_supervisor_deliveries
+                    SET claimed_generation = ${retarget.generation},
+                      claimed_target_environment_id = ${retarget.target.environmentId},
+                      claimed_target_project_id = ${retarget.target.projectId},
+                      claimed_target_thread_id = ${retarget.target.threadId},
+                      claimed_peer_link_id = ${linkCheck.peerLinkId},
+                      delivery_receipt_id = ${res.deliveryReceiptId},
+                      uncertain_replacement_generation = NULL,
+                      next_retry_at = NULL,
+                      updated_at = ${nowIso}
+                    WHERE event_key = ${eventKey} AND state = 'cancelling' AND claimed_generation = ${claimedGen}
+                  `.pipe(
+                    mapPersistenceError("Failed to advance cancelling target after replacement."),
+                  );
+                  return true;
+                }
+                if (latest.state === "superseding" && latest.pending_retarget_json !== null) {
+                  const latestRetarget = yield* decodePendingRetargetJson(
+                    latest.pending_retarget_json,
+                  ).pipe(Effect.option);
+                  if (
+                    Option.isSome(latestRetarget) &&
+                    latestRetarget.value.generation > retarget.generation
+                  ) {
+                    // A newer rotation arrived mid-flight: advance claimed_generation to confirmed replacement, keep 'superseding'!
+                    yield* sql`
+                      UPDATE shuv_supervisor_deliveries
+                      SET claimed_generation = ${retarget.generation},
+                        claimed_target_environment_id = ${retarget.target.environmentId},
+                        claimed_target_project_id = ${retarget.target.projectId},
+                        claimed_target_thread_id = ${retarget.target.threadId},
+                        claimed_peer_link_id = ${linkCheck.peerLinkId},
+                        delivery_receipt_id = ${res.deliveryReceiptId},
+                        uncertain_replacement_generation = NULL,
+                        next_retry_at = NULL,
+                        updated_at = ${nowIso}
+                      WHERE event_key = ${eventKey} AND state = 'superseding' AND claimed_generation = ${claimedGen}
+                    `.pipe(
+                      mapPersistenceError("Failed to advance superseding claim to replacement."),
+                    );
+                    return true;
+                  }
+                  yield* sql`
+                    UPDATE shuv_supervisor_deliveries
+                    SET state = 'dispatched',
+                      claimed_generation = ${retarget.generation},
+                      claimed_target_environment_id = ${retarget.target.environmentId},
+                      claimed_target_project_id = ${retarget.target.projectId},
+                      claimed_target_thread_id = ${retarget.target.threadId},
+                      claimed_peer_link_id = ${linkCheck.peerLinkId},
+                      delivery_receipt_id = ${res.deliveryReceiptId},
+                      pending_retarget_json = NULL,
+                      cancel_requested_at = NULL,
+                      uncertain_replacement_generation = NULL,
+                      next_retry_at = ${pollAt},
+                      last_error = NULL,
+                      updated_at = ${nowIso}
+                    WHERE event_key = ${eventKey} AND state = 'superseding' AND claimed_generation = ${claimedGen}
+                  `.pipe(
+                    mapPersistenceError("Failed to advance claimed generation after replacement."),
+                  );
+                }
+                return false;
+              }),
+            );
+            if (shouldDrain) {
+              yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+            }
+            return;
+          }
+          // Retained old-target reply: NEVER advance claimed_generation!
+          yield* recordRemoteClaimBackoff(
+            eventKey,
+            nextAttempt,
+            res.detail ??
+              "Remote peer retained prior generation; not advancing claimed_generation.",
+          );
+          return;
+        }
+        if (res.status === "cancelled") {
+          yield* handleRemoteCancelledResponse(eventKey, claimedGen);
+          return;
+        }
+        if (res.status === "blocked") {
+          if (res.claimedGeneration === retarget.generation) {
+            // Replacement target blocked AFTER old target was provably dead: conditionally block if no newer rotation arrived.
+            const shouldDrain = yield* leadSupervision.withLock(
+              Effect.gen(function* () {
+                const latest = yield* queryRowByKey(eventKey);
+                if (latest === null || latest.claimed_generation !== claimedGen) return false;
+                if (latest.state === "cancelling") {
+                  yield* markCancelled(eventKey, "final");
+                  return false;
+                }
+                if (latest.state === "superseding" && latest.pending_retarget_json !== null) {
+                  const latestRetarget = yield* decodePendingRetargetJson(
+                    latest.pending_retarget_json,
+                  ).pipe(Effect.option);
+                  if (
+                    Option.isSome(latestRetarget) &&
+                    latestRetarget.value.generation > retarget.generation
+                  ) {
+                    yield* resetToPending(eventKey, { nextRetryAt: null, lastError: null });
+                    return true;
+                  }
+                  const bounded = truncateError(
+                    res.detail ?? "Remote replacement target blocked delivery.",
+                  );
+                  yield* sql`
+                    UPDATE shuv_supervisor_deliveries
+                    SET state = 'blocked',
+                      claimed_generation = ${retarget.generation},
+                      claimed_target_environment_id = ${retarget.target.environmentId},
+                      claimed_target_project_id = ${retarget.target.projectId},
+                      claimed_target_thread_id = ${retarget.target.threadId},
+                      pending_retarget_json = NULL,
+                      cancel_requested_at = NULL,
+                      uncertain_replacement_generation = NULL,
+                      next_retry_at = NULL,
+                      last_error = ${bounded},
+                      updated_at = ${nowIso}
+                    WHERE event_key = ${eventKey} AND state = 'superseding' AND claimed_generation = ${claimedGen}
+                  `.pipe(mapPersistenceError("Failed to block refused replacement target."));
+                }
+                return false;
+              }),
+            );
+            if (shouldDrain) {
+              yield* Queue.offer(drainSignal, undefined).pipe(Effect.asVoid);
+            }
+            return;
+          }
+          yield* recordRemoteClaimBackoff(
+            eventKey,
+            nextAttempt,
+            res.detail ?? "Remote target reported blocked on prior generation.",
+          );
+          return;
+        }
+        yield* recordRemoteClaimBackoff(
+          eventKey,
+          nextAttempt,
+          res.detail ?? `Remote superseding returned ${res.status}.`,
+        );
+        return;
+      }
+      const err = extractFailureError<OrchestratorMcpFailure | SupervisorDeliveryError>(
+        deliverExit.cause,
+      );
+      yield* recordRemoteClaimBackoff(
+        eventKey,
+        nextAttempt,
+        err?.message ?? "Remote same-peer superseding failed.",
+      );
+      return;
+    }
+
+    // State === "dispatched": probe the original (claimedTarget, claimedGen) until reconciled.
+    const isUncertain = current.delivery_receipt_id === null;
+    const probeAttempt = isUncertain
+      ? yield* incrementAttemptPersisted(eventKey)
+      : current.attempt_count;
+    if (!(yield* passRevalidationGate(probeAttempt))) return;
+    const probeExit = yield* Effect.exit(
+      sendRemoteDeliverCall({
+        payload,
+        target: claimedTarget,
+        generation: claimedGen,
+        limits: linkCheck.limits,
+        expectedLinkIdentity,
+      }),
+    );
+    if (probeExit._tag === "Success") {
+      const res = probeExit.value;
+      const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+      if (res.status === "observed") {
+        yield* markAcknowledged(eventKey, res.deliveryReceiptId);
+        return;
+      }
+      if (res.status === "queued") {
+        const pollAt = yield* nextPollIso();
+        yield* sql`
+          UPDATE shuv_supervisor_deliveries
+          SET delivery_receipt_id = COALESCE(${res.deliveryReceiptId}, delivery_receipt_id),
+            last_error = NULL,
+            next_retry_at = CASE WHEN state = 'dispatched' THEN ${pollAt} ELSE NULL END,
+            updated_at = ${nowIso}
+          WHERE event_key = ${eventKey}
+            AND admission_origin = 'local'
+            AND state IN ('dispatched', 'superseding', 'cancelling')
+            AND claimed_generation = ${claimedGen}
+        `.pipe(mapPersistenceError("Failed to update probed remote delivery receipt."));
+        return;
+      }
+      if (res.status === "cancelled") {
+        yield* handleRemoteCancelledResponse(eventKey, claimedGen);
+        return;
+      }
+      if (res.status === "blocked") {
+        yield* recordRemoteClaimBackoff(
+          eventKey,
+          isUncertain ? probeAttempt : yield* incrementAttemptPersisted(eventKey),
+          res.detail ?? "Remote supervisor target blocked delivery.",
+        );
+        return;
+      }
+      const nextAttempt = isUncertain ? probeAttempt : yield* incrementAttemptPersisted(eventKey);
+      yield* recordRemoteClaimBackoff(
+        eventKey,
+        nextAttempt,
+        res.detail ?? `Remote wake probe returned ${res.status}.`,
+      );
+      return;
+    }
+
+    const err = extractFailureError<OrchestratorMcpFailure | SupervisorDeliveryError>(
+      probeExit.cause,
+    );
+    if (err?.message.includes("Peer link identity changed")) {
+      yield* markUnresolved(eventKey, err.message);
+      return;
+    }
+    const nextAttempt = isUncertain ? probeAttempt : yield* incrementAttemptPersisted(eventKey);
+    yield* recordRemoteClaimBackoff(
+      eventKey,
+      nextAttempt,
+      err?.message ?? "Remote wake reconciliation probe failed.",
+    );
+  });
+
   const reconcileAllDispatched = Effect.fnUntraced(function* () {
-    const dispatchedRows = yield* sql<DeliveryRow>`
-      SELECT event_key,
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const inflightRows = yield* sql<DeliveryRow>`
+      SELECT event_key, admission_origin, inbound_peer_session_id,
         recipient_home_environment_id, recipient_lead_id,
         source_environment_id, source_thread_id, event_kind,
         payload_fingerprint, payload_json, state,
         claimed_generation, claimed_target_environment_id,
-        claimed_target_thread_id,
-        delivery_receipt_id, attempt_count, next_retry_at, last_error,
+        claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
+        delivery_receipt_id, pending_retarget_json, cancel_requested_at,
+        cancellation_kind, uncertain_replacement_generation,
+        attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
-      WHERE state = 'dispatched'
+      WHERE admission_origin = 'local'
+        AND state IN ('dispatched', 'superseding', 'cancelling')
+        AND (next_retry_at IS NULL OR next_retry_at <= ${nowIso})
       ORDER BY created_at
     `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("Failed to scan dispatched deliveries."));
 
-    for (const row of dispatchedRows) {
-      yield* deliveryLocks.withLock(
-        row.event_key,
-        Effect.gen(function* () {
-          const pre = yield* queryRowByKey(row.event_key);
-          if (pre === null || pre.state !== "dispatched") return;
-          yield* leadSupervision.withLock(
-            Effect.gen(function* () {
-              const current = yield* queryRowByKey(row.event_key);
-              if (current === null || current.state !== "dispatched") return null;
-
-              // Local-origin local-target claim: distinguish lookup errors from missing bindings!
-              const recipient: LeadRef = {
-                homeEnvironmentId: EnvironmentId.make(current.recipient_home_environment_id),
-                leadId: LeadId.make(current.recipient_lead_id),
-              };
-              const activeBindingOpt = yield* leadSupervision.getActiveBinding(recipient).pipe(
-                Effect.asSome,
-                Effect.catchCause((cause) =>
-                  Effect.logWarning(
-                    "supervisor delivery binding lookup failed; retaining dispatched claim",
-                    { eventKey: current.event_key, recipient, cause },
-                  ).pipe(Effect.as(Option.none())),
-                ),
-              );
-              if (Option.isNone(activeBindingOpt)) return null;
-              yield* reconcileLocalDispatchedRowLocked(current, activeBindingOpt.value);
-              return null;
+    for (const row of inflightRows) {
+      yield* deliveryLocks
+        .withLock(
+          row.event_key,
+          Effect.gen(function* () {
+            const pre = yield* queryRowByKey(row.event_key);
+            if (
+              pre === null ||
+              pre.admission_origin !== "local" ||
+              (pre.state !== "dispatched" &&
+                pre.state !== "superseding" &&
+                pre.state !== "cancelling")
+            ) {
+              return;
+            }
+            if (
+              pre.claimed_target_environment_id !== null &&
+              pre.claimed_target_environment_id !== hereId
+            ) {
+              yield* reconcileRemoteClaimLocked(row.event_key);
+              return;
+            }
+            yield* leadSupervision.withLock(
+              Effect.gen(function* () {
+                const current = yield* queryRowByKey(row.event_key);
+                if (
+                  current === null ||
+                  current.admission_origin !== "local" ||
+                  (current.state !== "dispatched" &&
+                    current.state !== "superseding" &&
+                    current.state !== "cancelling")
+                ) {
+                  return null;
+                }
+                if (
+                  current.claimed_target_environment_id !== null &&
+                  current.claimed_target_environment_id !== hereId
+                ) {
+                  return null;
+                }
+                if (current.state === "cancelling") {
+                  yield* reconcileLocalDispatchedRowLocked(current, null, {
+                    forceCancelIfQueued: true,
+                    allowResetToPending: false,
+                  });
+                  return null;
+                }
+                const recipient: LeadRef = {
+                  homeEnvironmentId: EnvironmentId.make(current.recipient_home_environment_id),
+                  leadId: LeadId.make(current.recipient_lead_id),
+                };
+                const activeBindingOpt = yield* leadSupervision.getActiveBinding(recipient).pipe(
+                  Effect.asSome,
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning(
+                      "supervisor delivery binding lookup failed; retaining dispatched claim",
+                      { eventKey: current.event_key, recipient, cause },
+                    ).pipe(Effect.as(Option.none())),
+                  ),
+                );
+                if (Option.isNone(activeBindingOpt)) return null;
+                yield* reconcileLocalDispatchedRowLocked(current, activeBindingOpt.value);
+                return null;
+              }),
+            );
+          }),
+        )
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("supervisor delivery reconcile failed for single wake", {
+              eventKey: row.event_key,
+              cause,
             }),
-          );
-        }),
-      );
+          ),
+        );
     }
   });
 
@@ -922,7 +2517,8 @@ const make = Effect.gen(function* () {
       const pendingRows = yield* sql<{ readonly event_key: string }>`
         SELECT event_key
         FROM shuv_supervisor_deliveries
-        WHERE state = 'pending'
+        WHERE admission_origin = 'local'
+          AND state = 'pending'
           AND (next_retry_at IS NULL OR next_retry_at <= ${nowIso})
         ORDER BY created_at
       `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("Failed to scan pending deliveries."));
@@ -985,22 +2581,24 @@ const make = Effect.gen(function* () {
 
             yield* sql`
               INSERT INTO shuv_supervisor_deliveries (
-                event_key,
+                event_key, admission_origin, inbound_peer_session_id,
                 recipient_home_environment_id, recipient_lead_id,
                 source_environment_id, source_thread_id, event_kind,
                 payload_fingerprint, payload_json, state,
                 claimed_generation, claimed_target_environment_id,
-                claimed_target_thread_id,
-                delivery_receipt_id, attempt_count, next_retry_at, last_error,
+                claimed_target_project_id, claimed_target_thread_id,
+                delivery_receipt_id, pending_retarget_json, cancel_requested_at,
+                attempt_count, next_retry_at, last_error,
                 created_at, updated_at
               ) VALUES (
-                ${input.eventKey},
+                ${input.eventKey}, 'local', NULL,
                 ${input.recipient.homeEnvironmentId}, ${input.recipient.leadId},
                 ${input.source.environmentId}, ${input.source.threadId}, ${input.kind},
                 ${fingerprint}, ${payloadJson}, 'pending',
                 NULL, NULL,
-                NULL,
-                NULL, 0, NULL, NULL,
+                NULL, NULL,
+                NULL, NULL, NULL,
+                0, NULL, NULL,
                 ${nowIso}, ${nowIso}
               )
             `.pipe(mapPersistenceError("Failed to persist supervisor delivery wake."));
@@ -1037,6 +2635,704 @@ const make = Effect.gen(function* () {
     return committed;
   });
 
+  const validateInboundTargetThread = Effect.fnUntraced(function* (target: LeadTarget) {
+    const thread = yield* projections
+      .findThread(target.threadId)
+      .pipe(mapPersistenceError("Failed to read inbound wake target thread."));
+    if (
+      thread === null ||
+      isThreadInactive(thread) ||
+      isProviderNativeSubagentThread(thread) ||
+      thread.projectId !== target.projectId
+    ) {
+      return yield* failDelivery(
+        "target_unavailable",
+        "Inbound supervisor wake target thread is unavailable, inactive, or mismatched with projectId.",
+      );
+    }
+    return thread;
+  });
+
+  const dispatchInboundAttempt = Effect.fnUntraced(function* (input: {
+    readonly rowKey: TrimmedString;
+    readonly peerSessionId: string;
+    readonly wake: SupervisorWakePayload;
+    readonly fingerprint: TrimmedString;
+    readonly payloadJson: string;
+    readonly target: LeadTarget;
+    readonly generation: PositiveIntValue;
+    readonly existingAttemptCount: number;
+    readonly insertNew: boolean;
+  }): Effect.fn.Return<LeadWakeDeliverResult, SupervisorDeliveryError> {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const nextAttempt = input.existingAttemptCount + 1;
+    const commandId = wakeCommandId(input.rowKey, input.generation, nextAttempt);
+    const messageId = wakeMessageId(input.rowKey, input.generation);
+
+    if (input.insertNew) {
+      yield* sql`
+        INSERT INTO shuv_supervisor_deliveries (
+          event_key, admission_origin, inbound_peer_session_id,
+          recipient_home_environment_id, recipient_lead_id,
+          source_environment_id, source_thread_id, event_kind,
+          payload_fingerprint, payload_json, state,
+          claimed_generation, claimed_target_environment_id,
+          claimed_target_project_id, claimed_target_thread_id,
+          delivery_receipt_id, pending_retarget_json, cancel_requested_at,
+          attempt_count, next_retry_at, last_error,
+          created_at, updated_at
+        ) VALUES (
+          ${input.rowKey}, 'inbound', ${input.peerSessionId},
+          ${input.wake.recipient.homeEnvironmentId}, ${input.wake.recipient.leadId},
+          ${input.wake.source.environmentId}, ${input.wake.source.threadId}, ${input.wake.kind},
+          ${input.fingerprint}, ${input.payloadJson}, 'dispatched',
+          ${input.generation}, ${hereId},
+          ${input.target.projectId}, ${input.target.threadId},
+          ${messageId}, NULL, NULL,
+          ${nextAttempt}, NULL, NULL,
+          ${nowIso}, ${nowIso}
+        )
+      `.pipe(mapPersistenceError("Failed to persist inbound supervisor delivery claim."));
+    } else {
+      yield* sql`
+        UPDATE shuv_supervisor_deliveries
+        SET state = 'dispatched',
+          claimed_generation = ${input.generation},
+          claimed_target_environment_id = ${hereId},
+          claimed_target_project_id = ${input.target.projectId},
+          claimed_target_thread_id = ${input.target.threadId},
+          delivery_receipt_id = ${messageId},
+          pending_retarget_json = NULL,
+          cancel_requested_at = NULL,
+          cancellation_kind = NULL,
+          attempt_count = ${nextAttempt},
+          next_retry_at = NULL,
+          last_error = NULL,
+          updated_at = ${nowIso}
+        WHERE event_key = ${input.rowKey} AND admission_origin = 'inbound'
+      `.pipe(mapPersistenceError("Failed to advance inbound supervisor delivery claim."));
+    }
+
+    const dispatchExit = yield* Effect.exit(
+      engine.dispatch({
+        type: "message.dispatch",
+        commandId,
+        threadId: input.target.threadId,
+        messageId,
+        text: input.wake.text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        explicitQueue: true,
+        createdBy: "agent",
+        creationSource: "mcp",
+      }),
+    );
+
+    if (dispatchExit._tag === "Success") {
+      const dispatchedRun = extractDispatchedRun(dispatchExit.value.storedEvents, messageId);
+      if (dispatchedRun !== undefined && isObservedRunStatus(dispatchedRun.status)) {
+        yield* markAcknowledged(input.rowKey);
+        return {
+          status: "observed",
+          deliveryReceiptId: messageId,
+          claimedGeneration: input.generation,
+        };
+      }
+      return {
+        status: "queued",
+        deliveryReceiptId: messageId,
+        claimedGeneration: input.generation,
+      };
+    }
+
+    const err = extractFailureError<Orchestrator.OrchestratorV2Error>(dispatchExit.cause);
+    if (err !== undefined && isTerminalLocalDispatchError(err)) {
+      yield* markBlocked(input.rowKey, err.message);
+      if (isModeEscalationLocalDispatchError(err)) {
+        return yield* failDelivery("capability_denied", err.message, err);
+      }
+      return {
+        status: "blocked",
+        deliveryReceiptId: messageId,
+        claimedGeneration: input.generation,
+        detail: truncateError(err.message),
+      };
+    }
+
+    // NEVER delete the inbound row on transient or rejected-receipt failure!
+    // Reconcile against projection & command receipts while preserving monotonic attempt_count.
+    const latest = yield* queryRowByKey(input.rowKey);
+    if (latest !== null) {
+      const reconciled = yield* reconcileLocalDispatchedRowLocked(latest, null, {
+        forceCancelIfQueued: false,
+        allowResetToPending: false,
+        skipMarkCancelled: false,
+        reportUncommitted: true,
+      });
+      if (reconciled === "acknowledged") {
+        return {
+          status: "observed",
+          deliveryReceiptId: messageId,
+          claimedGeneration: input.generation,
+        };
+      }
+      if (reconciled === "uncommitted") {
+        yield* resetInboundToPending(
+          input.rowKey,
+          err?.message ?? "Inbound supervisor wake dispatch failed before commit.",
+        );
+      }
+    }
+
+    return yield* failDelivery(
+      "persistence_error",
+      err?.message ?? "Inbound supervisor wake dispatch failed.",
+      err,
+    );
+  });
+
+  const receiveInboundWake: SupervisorDelivery["Service"]["receiveInboundWake"] = Effect.fn(
+    "SupervisorDelivery.receiveInboundWake",
+  )(function* (input) {
+    if (input.target.environmentId !== hereId) {
+      return yield* failDelivery(
+        "request_conflict",
+        "Inbound supervisor wake target environment does not match this host.",
+      );
+    }
+    if (!validateCanonicalSupervisorWakeEventKey(input.wake)) {
+      return yield* failDelivery(
+        "request_conflict",
+        "Supervisor wake eventKey does not match canonical payload identity.",
+      );
+    }
+
+    const rowKey = inboundSupervisorWakeRowKey(input.peerSessionId, input.wake.eventKey);
+    const fingerprint = canonicalWakePayloadFingerprint(input.wake);
+    const payloadJson = yield* encodePayloadJson(input.wake).pipe(
+      mapPersistenceError("Failed to encode inbound supervisor wake payload."),
+    );
+
+    return yield* deliveryLocks.withLock(
+      rowKey,
+      Effect.gen(function* () {
+        const existing = yield* queryRowByKey(rowKey);
+        const fence = yield* queryInboundFence(rowKey);
+
+        // Enforce durable generation-scoped cancellation fence BEFORE dispatching any delayed/stale wake!
+        if (fence !== null) {
+          const fencedGen = PositiveInt.make(fence.fenced_generation);
+          const existingReceipt =
+            existing === null || existing.delivery_receipt_id === null
+              ? null
+              : TrimmedNonEmptyString.make(existing.delivery_receipt_id);
+          if (fence.reason === "final") {
+            return {
+              status: "cancelled",
+              deliveryReceiptId: existingReceipt,
+              claimedGeneration:
+                existing?.claimed_generation == null
+                  ? fencedGen
+                  : PositiveInt.make(existing.claimed_generation),
+            } satisfies LeadWakeDeliverResult;
+          }
+          if (input.generation <= fence.fenced_generation) {
+            return {
+              status: "cancelled",
+              deliveryReceiptId: existingReceipt,
+              claimedGeneration: fencedGen,
+            } satisfies LeadWakeDeliverResult;
+          }
+        }
+
+        if (existing === null) {
+          yield* validateInboundTargetThread(input.target);
+          return yield* dispatchInboundAttempt({
+            rowKey,
+            peerSessionId: input.peerSessionId,
+            wake: input.wake,
+            fingerprint,
+            payloadJson,
+            target: input.target,
+            generation: input.generation,
+            existingAttemptCount: 0,
+            insertNew: true,
+          });
+        }
+
+        if (
+          existing.admission_origin !== "inbound" ||
+          existing.inbound_peer_session_id !== input.peerSessionId
+        ) {
+          return yield* failDelivery(
+            "capability_denied",
+            "Inbound supervisor wake row belongs to a different peer principal.",
+          );
+        }
+        if (existing.payload_fingerprint !== fingerprint) {
+          return yield* failDelivery(
+            "request_conflict",
+            "Inbound supervisor wake eventKey was already admitted with different payload bytes.",
+          );
+        }
+
+        const existingReceipt =
+          existing.delivery_receipt_id === null
+            ? null
+            : TrimmedNonEmptyString.make(existing.delivery_receipt_id);
+        const existingGen =
+          existing.claimed_generation === null
+            ? null
+            : PositiveInt.make(existing.claimed_generation);
+
+        // Terminal states: NEVER resurrect acknowledged or final-cancelled rows!
+        if (existing.state === "acknowledged") {
+          return {
+            status: "observed",
+            deliveryReceiptId: existingReceipt,
+            claimedGeneration: existingGen,
+          } satisfies LeadWakeDeliverResult;
+        }
+        if (existing.state === "cancelled") {
+          // A `transfer` cancellation only fenced `<= existingGen` (e.g. A -> B -> A before observation).
+          // A strictly higher generation returning to this host MUST be admitted and dispatched cleanly!
+          if (
+            existing.cancellation_kind === "transfer" &&
+            (existingGen === null || input.generation > existingGen)
+          ) {
+            yield* validateInboundTargetThread(input.target);
+            return yield* dispatchInboundAttempt({
+              rowKey,
+              peerSessionId: input.peerSessionId,
+              wake: input.wake,
+              fingerprint,
+              payloadJson,
+              target: input.target,
+              generation: input.generation,
+              existingAttemptCount: existing.attempt_count,
+              insertNew: false,
+            });
+          }
+          return {
+            status: "cancelled",
+            deliveryReceiptId: existingReceipt,
+            claimedGeneration: existingGen,
+          } satisfies LeadWakeDeliverResult;
+        }
+        if (existing.state === "blocked") {
+          if (
+            existingGen === null ||
+            input.generation <= existingGen ||
+            existing.claimed_target_thread_id === input.target.threadId
+          ) {
+            return {
+              status: "blocked",
+              deliveryReceiptId: existingReceipt,
+              claimedGeneration: existingGen,
+              ...(existing.last_error === null
+                ? {}
+                : { detail: TrimmedNonEmptyString.make(existing.last_error) }),
+            } satisfies LeadWakeDeliverResult;
+          }
+          // Fresh higher-generation rotation onto a different active target thread after old target blocked.
+          yield* validateInboundTargetThread(input.target);
+          return yield* dispatchInboundAttempt({
+            rowKey,
+            peerSessionId: input.peerSessionId,
+            wake: input.wake,
+            fingerprint,
+            payloadJson,
+            target: input.target,
+            generation: input.generation,
+            existingAttemptCount: existing.attempt_count,
+            insertNew: false,
+          });
+        }
+        if (existing.state === "cancelling") {
+          if (existing.claimed_target_thread_id !== null && input.authorizeTarget !== undefined) {
+            yield* input.authorizeTarget(ThreadId.make(existing.claimed_target_thread_id));
+          }
+          const cancelOutcome = yield* reconcileLocalDispatchedRowLocked(existing, null, {
+            forceCancelIfQueued: true,
+            allowResetToPending: false,
+            skipMarkCancelled: true,
+            reportUncommitted: true,
+          });
+          if (cancelOutcome === "acknowledged") {
+            return {
+              status: "observed",
+              deliveryReceiptId: existingReceipt,
+              claimedGeneration: existingGen,
+            } satisfies LeadWakeDeliverResult;
+          }
+          if (cancelOutcome === "cancelled" || cancelOutcome === "uncommitted") {
+            const reason: LeadWakeCancelReason = existing.cancellation_kind ?? "final";
+            yield* upsertInboundFence({
+              rowKey,
+              peerSessionId: input.peerSessionId,
+              eventKey: input.wake.eventKey,
+              generation: existingGen ?? input.generation,
+              reason,
+            });
+            yield* markCancelled(rowKey, reason);
+            if (reason === "transfer" && existingGen !== null && input.generation > existingGen) {
+              yield* validateInboundTargetThread(input.target);
+              return yield* dispatchInboundAttempt({
+                ...input,
+                rowKey,
+                fingerprint,
+                payloadJson,
+                existingAttemptCount: existing.attempt_count,
+                insertNew: false,
+              });
+            }
+            return {
+              status: "cancelled",
+              deliveryReceiptId: existingReceipt,
+              claimedGeneration: existingGen,
+            } satisfies LeadWakeDeliverResult;
+          }
+          return {
+            status: "queued",
+            deliveryReceiptId: existingReceipt,
+            claimedGeneration: existingGen,
+          } satisfies LeadWakeDeliverResult;
+        }
+
+        // Stale generation check.
+        if (existingGen !== null && input.generation < existingGen) {
+          return {
+            status: "superseded",
+            deliveryReceiptId: existingReceipt,
+            claimedGeneration: existingGen,
+          } satisfies LeadWakeDeliverResult;
+        }
+
+        // Helper for executing superseding (cancel old target without writing terminal 'cancelled', then commit replacement).
+        const runInboundSuperseding = Effect.fnUntraced(function* (
+          row: DeliveryRow,
+          retarget: PendingRetarget,
+        ): Effect.fn.Return<LeadWakeDeliverResult, SupervisorDeliveryError> {
+          if (row.claimed_target_thread_id !== null && input.authorizeTarget !== undefined) {
+            yield* input.authorizeTarget(ThreadId.make(row.claimed_target_thread_id));
+          }
+          const oldReceipt =
+            row.delivery_receipt_id === null
+              ? null
+              : TrimmedNonEmptyString.make(row.delivery_receipt_id);
+          const oldGen =
+            row.claimed_generation === null ? null : PositiveInt.make(row.claimed_generation);
+
+          const outcome = yield* reconcileLocalDispatchedRowLocked(row, null, {
+            forceCancelIfQueued: true,
+            allowResetToPending: false,
+            skipMarkCancelled: true,
+            reportUncommitted: true,
+          });
+          if (outcome === "acknowledged") {
+            return {
+              status: "observed",
+              deliveryReceiptId: oldReceipt,
+              claimedGeneration: oldGen,
+            };
+          }
+          if (outcome === "retained") {
+            // Old target could not be cancelled (still queued / promoted / read failed):
+            // remain in 'superseding' with old claimed_generation so caller NEVER advances claimed_generation!
+            return {
+              status: "queued",
+              deliveryReceiptId: oldReceipt,
+              claimedGeneration: oldGen,
+            };
+          }
+          // Old target is provably cancelled or uncommitted -> validate & commit replacement!
+          yield* validateInboundTargetThread(retarget.target);
+          return yield* dispatchInboundAttempt({
+            rowKey,
+            peerSessionId: input.peerSessionId,
+            wake: input.wake,
+            fingerprint,
+            payloadJson,
+            target: retarget.target,
+            generation: retarget.generation,
+            existingAttemptCount: row.attempt_count,
+            insertNew: false,
+          });
+        });
+
+        // Case 1: Resuming interrupted superseding replacement (crash between cancel and replacement!).
+        if (existing.state === "superseding") {
+          if (existing.pending_retarget_json === null) {
+            return yield* failDelivery(
+              "persistence_error",
+              "Inbound superseding row is missing pending_retarget_json.",
+            );
+          }
+          let retarget = yield* decodePendingRetargetJson(existing.pending_retarget_json).pipe(
+            mapPersistenceError("Failed to decode inbound pending_retarget_json."),
+          );
+          if (input.generation < retarget.generation) {
+            return {
+              status: "superseded",
+              deliveryReceiptId: existingReceipt,
+              claimedGeneration: retarget.generation,
+            } satisfies LeadWakeDeliverResult;
+          }
+          if (
+            input.generation === retarget.generation &&
+            (input.target.threadId !== retarget.target.threadId ||
+              input.target.projectId !== retarget.target.projectId)
+          ) {
+            return yield* failDelivery(
+              "request_conflict",
+              "Conflicting target thread or project for same superseding generation.",
+            );
+          }
+          let activeRow = existing;
+          if (input.generation > retarget.generation) {
+            retarget = { generation: input.generation, target: input.target };
+            yield* markSuperseding(rowKey, retarget);
+            const reloaded = yield* queryRowByKey(rowKey);
+            if (reloaded !== null) activeRow = reloaded;
+          }
+          return yield* runInboundSuperseding(activeRow, retarget);
+        }
+
+        // Case 2: Pending inbound row (previous dispatch failed before commit; attempt_count preserved!).
+        // Same-generation retries MUST match identical (target_thread_id, target_project_id).
+        if (existing.state === "pending") {
+          if (
+            existingGen === input.generation &&
+            ((existing.claimed_target_thread_id !== null &&
+              existing.claimed_target_thread_id !== input.target.threadId) ||
+              (existing.claimed_target_project_id !== null &&
+                existing.claimed_target_project_id !== input.target.projectId))
+          ) {
+            return yield* failDelivery(
+              "request_conflict",
+              "Inbound supervisor wake generation was already claimed for a different target thread or project.",
+            );
+          }
+          yield* validateInboundTargetThread(input.target);
+          return yield* dispatchInboundAttempt({
+            rowKey,
+            peerSessionId: input.peerSessionId,
+            wake: input.wake,
+            fingerprint,
+            payloadJson,
+            target: input.target,
+            generation: input.generation,
+            existingAttemptCount: existing.attempt_count,
+            insertNew: false,
+          });
+        }
+
+        // Case 3: Dispatched inbound row with SAME generation (idempotent replay / probe).
+        if (existingGen === input.generation) {
+          if (
+            existing.claimed_target_thread_id !== input.target.threadId ||
+            (existing.claimed_target_project_id !== null &&
+              existing.claimed_target_project_id !== input.target.projectId)
+          ) {
+            return yield* failDelivery(
+              "request_conflict",
+              "Inbound supervisor wake generation was already claimed for a different target.",
+            );
+          }
+          const outcome = yield* reconcileLocalDispatchedRowLocked(existing, null, {
+            forceCancelIfQueued: false,
+            allowResetToPending: false,
+            skipMarkCancelled: false,
+            reportUncommitted: true,
+          });
+          if (outcome === "acknowledged") {
+            return {
+              status: "observed",
+              deliveryReceiptId: existingReceipt,
+              claimedGeneration: existingGen,
+            } satisfies LeadWakeDeliverResult;
+          }
+          if (outcome === "cancelled") {
+            return {
+              status: "cancelled",
+              deliveryReceiptId: existingReceipt,
+              claimedGeneration: existingGen,
+            } satisfies LeadWakeDeliverResult;
+          }
+          if (outcome === "uncommitted") {
+            yield* validateInboundTargetThread(input.target);
+            return yield* dispatchInboundAttempt({
+              rowKey,
+              peerSessionId: input.peerSessionId,
+              wake: input.wake,
+              fingerprint,
+              payloadJson,
+              target: input.target,
+              generation: input.generation,
+              existingAttemptCount: existing.attempt_count,
+              insertNew: false,
+            });
+          }
+          return {
+            status: "queued",
+            deliveryReceiptId: existingReceipt,
+            claimedGeneration: existingGen,
+          } satisfies LeadWakeDeliverResult;
+        }
+
+        // Case 4: Dispatched inbound row with HIGHER generation (same-peer rotation superseding).
+        // Verify new target and re-authorize old target, then persist 'superseding' BEFORE cancelling old run!
+        yield* validateInboundTargetThread(input.target);
+        if (existing.claimed_target_thread_id !== null && input.authorizeTarget !== undefined) {
+          yield* input.authorizeTarget(ThreadId.make(existing.claimed_target_thread_id));
+        }
+        const retarget: PendingRetarget = {
+          generation: input.generation,
+          target: input.target,
+        };
+        yield* markSuperseding(rowKey, retarget);
+        const updatedRow = (yield* queryRowByKey(rowKey)) ?? existing;
+        return yield* runInboundSuperseding(updatedRow, retarget);
+      }),
+    );
+  });
+
+  const cancelInboundWake: SupervisorDelivery["Service"]["cancelInboundWake"] = Effect.fn(
+    "SupervisorDelivery.cancelInboundWake",
+  )(function* (input) {
+    if (input.target.environmentId !== hereId) {
+      return yield* failDelivery(
+        "request_conflict",
+        "Inbound supervisor wake cancellation target environment does not match this host.",
+      );
+    }
+
+    const cancelReason: LeadWakeCancelReason = input.reason ?? "final";
+    const rowKey = inboundSupervisorWakeRowKey(input.peerSessionId, input.eventKey);
+    return yield* deliveryLocks.withLock(
+      rowKey,
+      Effect.gen(function* () {
+        const existing = yield* queryRowByKey(rowKey);
+        if (existing === null) {
+          // Persist durable generation-scoped tombstone/fence BEFORE confirming absence
+          // so any delayed in-flight t3_lead_wake_deliver at <= expectedGeneration is rejected.
+          yield* upsertInboundFence({
+            rowKey,
+            peerSessionId: input.peerSessionId,
+            eventKey: input.eventKey,
+            generation: input.expectedGeneration,
+            reason: cancelReason,
+          });
+          return {
+            status: "not_found",
+            claimedGeneration: input.expectedGeneration,
+            fenced: true,
+          } satisfies LeadWakeCancelResult;
+        }
+        if (
+          existing.admission_origin !== "inbound" ||
+          existing.inbound_peer_session_id !== input.peerSessionId
+        ) {
+          return yield* failDelivery(
+            "capability_denied",
+            "Inbound supervisor wake row belongs to a different peer principal.",
+          );
+        }
+
+        const existingGen =
+          existing.claimed_generation === null
+            ? null
+            : PositiveInt.make(existing.claimed_generation);
+        if (existingGen !== null && existingGen > input.expectedGeneration) {
+          return {
+            status: "superseded",
+            claimedGeneration: existingGen,
+          } satisfies LeadWakeCancelResult;
+        }
+
+        if (existing.state === "acknowledged") {
+          return {
+            status: "observed",
+            claimedGeneration: existingGen,
+          } satisfies LeadWakeCancelResult;
+        }
+        const fencedGeneration = Math.max(existingGen ?? 0, input.expectedGeneration);
+        if (existing.state === "cancelled") {
+          yield* upsertInboundFence({
+            rowKey,
+            peerSessionId: input.peerSessionId,
+            eventKey: input.eventKey,
+            generation: fencedGeneration,
+            reason: cancelReason,
+          });
+          if (cancelReason === "final" && existing.cancellation_kind !== "final") {
+            yield* markCancelled(rowKey, "final");
+          }
+          return {
+            status: "cancelled",
+            claimedGeneration: existingGen,
+            fenced: true,
+          } satisfies LeadWakeCancelResult;
+        }
+        if (existing.state === "pending" || existing.state === "blocked") {
+          yield* upsertInboundFence({
+            rowKey,
+            peerSessionId: input.peerSessionId,
+            eventKey: input.eventKey,
+            generation: fencedGeneration,
+            reason: cancelReason,
+          });
+          yield* markCancelled(rowKey, cancelReason);
+          return {
+            status: "cancelled",
+            claimedGeneration: existingGen,
+            fenced: true,
+          } satisfies LeadWakeCancelResult;
+        }
+
+        // Re-authorize existing claimed target before attempting cancellation.
+        if (existing.claimed_target_thread_id !== null && input.authorizeTarget !== undefined) {
+          yield* input.authorizeTarget(ThreadId.make(existing.claimed_target_thread_id));
+        }
+
+        // Persist explicit cancellation intent BEFORE cancelling the queued run.
+        yield* markCancelling(rowKey, cancelReason);
+        const current = (yield* queryRowByKey(rowKey)) ?? existing;
+        const outcome = yield* reconcileLocalDispatchedRowLocked(current, null, {
+          forceCancelIfQueued: true,
+          allowResetToPending: false,
+          skipMarkCancelled: true,
+          reportUncommitted: true,
+        });
+        if (outcome === "acknowledged") {
+          return {
+            status: "observed",
+            claimedGeneration: existingGen,
+          } satisfies LeadWakeCancelResult;
+        }
+        if (outcome === "cancelled" || outcome === "uncommitted") {
+          yield* upsertInboundFence({
+            rowKey,
+            peerSessionId: input.peerSessionId,
+            eventKey: input.eventKey,
+            generation: fencedGeneration,
+            reason: cancelReason,
+          });
+          yield* markCancelled(rowKey, cancelReason);
+          return {
+            status: "cancelled",
+            claimedGeneration: existingGen,
+            fenced: true,
+          } satisfies LeadWakeCancelResult;
+        }
+        return {
+          status: "retained",
+          claimedGeneration: existingGen,
+        } satisfies LeadWakeCancelResult;
+      }),
+    );
+  });
+
   const cancelPendingWakesForRequest: SupervisorDelivery["Service"]["cancelPendingWakesForRequest"] =
     Effect.fn("SupervisorDelivery.cancelPendingWakesForRequest")(function* (source, requestId) {
       const eventKeys = [
@@ -1056,24 +3352,62 @@ const make = Effect.gen(function* () {
         }),
       ];
       for (const eventKey of eventKeys) {
+        const pre = yield* queryRowByKey(eventKey);
+        if (
+          pre === null ||
+          pre.admission_origin !== "local" ||
+          (pre.state !== "pending" &&
+            pre.state !== "dispatched" &&
+            pre.state !== "superseding" &&
+            pre.state !== "cancelling")
+        ) {
+          continue;
+        }
         yield* deliveryLocks.withLock(
           eventKey,
-          leadSupervision.withLock(
-            Effect.gen(function* () {
-              const row = yield* queryRowByKey(eventKey);
-              if (row === null || (row.state !== "pending" && row.state !== "dispatched")) return;
-              if (row.state === "pending") {
-                yield* markCancelled(eventKey);
-                return;
-              }
-              const outcome = yield* reconcileLocalDispatchedRowLocked(row, null, {
-                forceCancelIfQueued: true,
-              });
-              if (outcome === "reset_pending") {
-                yield* markCancelled(eventKey);
-              }
-            }),
-          ),
+          Effect.gen(function* () {
+            const needsRemoteCancel = yield* leadSupervision.withLock(
+              Effect.gen(function* () {
+                const row = yield* queryRowByKey(eventKey);
+                if (
+                  row === null ||
+                  row.admission_origin !== "local" ||
+                  (row.state !== "pending" &&
+                    row.state !== "dispatched" &&
+                    row.state !== "superseding" &&
+                    row.state !== "cancelling")
+                ) {
+                  return false;
+                }
+                if (row.state === "pending") {
+                  yield* markCancelled(eventKey);
+                  return false;
+                }
+                if (
+                  row.claimed_target_environment_id !== null &&
+                  row.claimed_target_environment_id !== hereId
+                ) {
+                  yield* markCancelling(eventKey);
+                  return true;
+                }
+                const outcome = yield* reconcileLocalDispatchedRowLocked(row, null, {
+                  forceCancelIfQueued: true,
+                  allowResetToPending: false,
+                  skipMarkCancelled: false,
+                  reportUncommitted: true,
+                });
+                if (outcome === "cancelled" || outcome === "uncommitted") {
+                  yield* markCancelled(eventKey);
+                } else if (outcome === "retained") {
+                  yield* markCancelling(eventKey);
+                }
+                return false;
+              }),
+            );
+            if (needsRemoteCancel) {
+              yield* reconcileRemoteClaimLocked(eventKey);
+            }
+          }),
         );
       }
     });
@@ -1166,6 +3500,40 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const canonicalRootRun = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+  ): Effect.fn.Return<
+    { readonly id: RunId; readonly run: OrchestrationV2Run },
+    SupervisorDeliveryError
+  > {
+    let cursor: OrchestrationV2Run = run;
+    const seen = new Set<RunId>([run.id]);
+    while (true) {
+      const prevId: RunId | undefined =
+        cursor.restartContinuationOfRunId ??
+        cursor.usageLimitContinuationOfRunId ??
+        cursor.manualContinuationOfRunId;
+      if (prevId === undefined || seen.has(prevId)) return { id: cursor.id, run: cursor };
+      seen.add(prevId);
+      const loaded: { readonly runs: ReadonlyArray<OrchestrationV2Run> } = yield* projections
+        .getThreadRecords(threadId, ["runs"], { runIds: [prevId] })
+        .pipe(mapPersistenceError("Failed to read continuation parent run."));
+      const next: OrchestrationV2Run | undefined = loaded.runs[0];
+      if (next === undefined) return { id: prevId, run: cursor };
+      cursor = next;
+    }
+  });
+
+  const isSupervisorWakeRun = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+  ): Effect.fn.Return<boolean, SupervisorDeliveryError> {
+    if (isSupervisorWakeMessageId(run.userMessageId)) return true;
+    const root = yield* canonicalRootRun(threadId, run);
+    return isSupervisorWakeMessageId(root.run.userMessageId);
+  });
+
   const enqueueQuestionForSupervisedChild = Effect.fnUntraced(function* (input: {
     readonly child: OrchestrationV2AppThread;
     readonly request: OrchestrationV2RuntimeRequest;
@@ -1188,6 +3556,10 @@ const make = Effect.gen(function* () {
             .getThreadRecords(child.id, ["runs"], { latestRunLimit: 1 })
             .pipe(mapPersistenceError("Failed to read latest child run for question wake.")))
             .runs[0]);
+    // Reciprocal wake-loop guard: do not enqueue a wake for a run whose trigger was itself a supervisor wake.
+    if (askingRun !== undefined && (yield* isSupervisorWakeRun(child.id, askingRun))) {
+      return;
+    }
     const effectiveRunId = runId ?? askingRun?.id;
     const taskId =
       askingRun?.delegatedTaskId ??
@@ -1214,35 +3586,12 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const canonicalRootRunId = Effect.fnUntraced(function* (
-    threadId: ThreadId,
-    run: OrchestrationV2Run,
-  ): Effect.fn.Return<RunId, SupervisorDeliveryError> {
-    let cursor: OrchestrationV2Run | undefined = run;
-    const seen = new Set<RunId>([run.id]);
-    while (cursor !== undefined) {
-      const prevId: RunId | undefined =
-        cursor.restartContinuationOfRunId ??
-        cursor.usageLimitContinuationOfRunId ??
-        cursor.manualContinuationOfRunId;
-      if (prevId === undefined || seen.has(prevId)) return cursor.id;
-      seen.add(prevId);
-      const loaded: { readonly runs: ReadonlyArray<OrchestrationV2Run> } = yield* projections
-        .getThreadRecords(threadId, ["runs"], { runIds: [prevId] })
-        .pipe(mapPersistenceError("Failed to read continuation parent run."));
-      const next: OrchestrationV2Run | undefined = loaded.runs[0];
-      if (next === undefined) return prevId;
-      cursor = next;
-    }
-    return run.id;
-  });
-
   const isRunOwnedByDelegatedTask = Effect.fnUntraced(function* (
     thread: OrchestrationV2AppThread,
     run: OrchestrationV2Run,
+    rootRunId: RunId,
   ): Effect.fn.Return<boolean, SupervisorDeliveryError> {
     if (run.delegatedTaskId !== undefined) return true;
-    const rootRunId = yield* canonicalRootRunId(thread.id, run);
     const remoteOwned = yield* sql<{ readonly hit: number }>`
       SELECT 1 AS hit FROM orchestration_v2_projection_subagents
       WHERE json_extract(payload_json, '$.origin') = 'app_owned'
@@ -1274,8 +3623,15 @@ const make = Effect.gen(function* () {
     if (run.status !== "completed" && run.status !== "failed" && run.status !== "interrupted") {
       return;
     }
-    if (yield* isRunOwnedByDelegatedTask(thread, run)) return;
-    const rootRunId = yield* canonicalRootRunId(thread.id, run);
+    const root = yield* canonicalRootRun(thread.id, run);
+    // Reciprocal wake-loop guard: never enqueue a supervisor wake for a run triggered by a supervisor wake.
+    if (
+      isSupervisorWakeMessageId(run.userMessageId) ||
+      isSupervisorWakeMessageId(root.run.userMessageId)
+    ) {
+      return;
+    }
+    if (yield* isRunOwnedByDelegatedTask(thread, run, root.id)) return;
     // Include terminal status + run id on continuation runs so a successful continuation after an
     // earlier failure/interruption emits its own wake instead of conflicting with the failure wake.
     const isContinuation =
@@ -1287,7 +3643,7 @@ const make = Effect.gen(function* () {
       sourceEnvironmentId: hereId,
       sourceThreadId: thread.id,
       eventKind: "completion",
-      subjectId: rootRunId,
+      subjectId: root.id,
       terminalOccurrence,
     });
     yield* enqueueIgnoringConflict({
@@ -1295,7 +3651,7 @@ const make = Effect.gen(function* () {
       recipient: supervisorLead,
       source: { environmentId: hereId, threadId: thread.id },
       kind: "completion",
-      runId: rootRunId,
+      runId: root.id,
       terminalOccurrence: TrimmedNonEmptyString.make(terminalOccurrence),
       summary: TrimmedNonEmptyString.make(`Supervised thread "${thread.title}" ${run.status}`),
       text: TrimmedNonEmptyString.make(
@@ -1387,12 +3743,12 @@ const make = Effect.gen(function* () {
   const handleEvent: SupervisorDelivery["Service"]["handleEvent"] = Effect.fnUntraced(
     function* (event) {
       if (event.type === "run.created" || event.type === "run.updated") {
-        // 1. Acknowledge any locally dispatched supervisor wake whose run has been observed.
+        // 1. Acknowledge any local or inbound supervisor wake targeting this host whose run has been observed.
         if (isObservedRunStatus(event.payload.status)) {
           const matching = yield* sql<{ readonly event_key: string }>`
             SELECT event_key
             FROM shuv_supervisor_deliveries
-            WHERE state = 'dispatched'
+            WHERE state IN ('dispatched', 'superseding', 'cancelling')
               AND claimed_target_environment_id = ${hereId}
               AND claimed_target_thread_id = ${event.threadId}
               AND delivery_receipt_id = ${event.payload.userMessageId}
@@ -1462,15 +3818,16 @@ const make = Effect.gen(function* () {
 
       if (event.type === "runtime-request.updated" && event.payload.kind === "user_input") {
         const sourceRef: ScopedThreadRef = { environmentId: hereId, threadId: event.threadId };
+        // Always cancel queued wakes on resolution even if an independent worker was detached after asking.
+        if (event.payload.status !== "pending") {
+          yield* cancelPendingWakesForRequest(sourceRef, event.payload.id);
+          return;
+        }
         const supervisor = yield* leadSupervision
           .getSupervisorForThread(sourceRef)
           .pipe(mapPersistenceError("Failed to resolve supervisor for runtime request."));
         if (supervisor === null) return;
 
-        if (event.payload.status !== "pending") {
-          yield* cancelPendingWakesForRequest(sourceRef, event.payload.id);
-          return;
-        }
         const child = yield* projections
           .findThread(event.threadId)
           .pipe(mapPersistenceError("Failed to read child thread for runtime request."));
@@ -1675,6 +4032,7 @@ const make = Effect.gen(function* () {
   const start: SupervisorDelivery["Service"]["start"] = Effect.fn("SupervisorDelivery.start")(
     function* () {
       yield* leadSupervision.registerRotationHook(fenceRotationInLock);
+      yield* leadSupervision.registerRetirementHook(fenceRetirementInLock);
 
       // Capture sequence BEFORE startup reconciliation so events committed mid-scan are replayed.
       const capturedSequence = yield* engine.getLatestEventSequence().pipe(
@@ -1755,13 +4113,15 @@ const make = Effect.gen(function* () {
     "SupervisorDelivery.listDeliveries",
   )(function* () {
     const rows = yield* sql<DeliveryRow>`
-      SELECT event_key,
+      SELECT event_key, admission_origin, inbound_peer_session_id,
         recipient_home_environment_id, recipient_lead_id,
         source_environment_id, source_thread_id, event_kind,
         payload_fingerprint, payload_json, state,
         claimed_generation, claimed_target_environment_id,
-        claimed_target_thread_id,
-        delivery_receipt_id, attempt_count, next_retry_at, last_error,
+        claimed_target_project_id, claimed_target_thread_id, claimed_peer_link_id,
+        delivery_receipt_id, pending_retarget_json, cancel_requested_at,
+        cancellation_kind, uncertain_replacement_generation,
+        attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
       ORDER BY created_at, event_key
@@ -1779,6 +4139,8 @@ const make = Effect.gen(function* () {
   return SupervisorDelivery.of({
     start,
     enqueueWake,
+    receiveInboundWake,
+    cancelInboundWake,
     cancelPendingWakesForRequest,
     drain,
     listDeliveries,

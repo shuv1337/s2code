@@ -401,7 +401,8 @@ describe("runMigrations", () => {
         const pendingPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN
           SELECT event_key FROM shuv_supervisor_deliveries
-          WHERE state = 'pending'
+          WHERE admission_origin = 'local'
+            AND state = 'pending'
             AND (next_retry_at IS NULL OR next_retry_at <= '2026-12-30T00:01:00.000Z')
           ORDER BY created_at
         `;
@@ -415,7 +416,8 @@ describe("runMigrations", () => {
         const dispatchedPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN
           SELECT event_key FROM shuv_supervisor_deliveries
-          WHERE state = 'dispatched'
+          WHERE admission_origin = 'local'
+            AND state IN ('dispatched', 'superseding', 'cancelling')
             AND recipient_home_environment_id = 'env-1'
             AND recipient_lead_id = 'lead-a'
         `;
@@ -425,6 +427,213 @@ describe("runMigrations", () => {
           ),
           dispatchedPlan.map((row) => row.detail).join("\n"),
         );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "upgrades fork ledger from 0012 to 0013 for cross-host supervisor deliveries while preserving existing rows and upstream ledger",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        const upstreamBefore = yield* history;
+
+        // Simulate a database at fork ledger 0012 with an existing local delivery row before 0013 ran.
+        yield* sql`DROP TABLE shuv_supervisor_deliveries`;
+        yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 13`;
+        yield* sql`
+          CREATE TABLE shuv_supervisor_deliveries (
+            event_key TEXT PRIMARY KEY NOT NULL,
+            recipient_home_environment_id TEXT NOT NULL,
+            recipient_lead_id TEXT NOT NULL,
+            source_environment_id TEXT NOT NULL,
+            source_thread_id TEXT NOT NULL,
+            event_kind TEXT NOT NULL CHECK (event_kind IN ('completion', 'question', 'blocked', 'pr-terminal')),
+            payload_fingerprint TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('pending', 'dispatched', 'acknowledged', 'blocked', 'cancelled')),
+            claimed_generation INTEGER CHECK (claimed_generation IS NULL OR claimed_generation >= 1),
+            claimed_target_environment_id TEXT,
+            claimed_target_thread_id TEXT,
+            delivery_receipt_id TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+            next_retry_at TEXT,
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          INSERT INTO shuv_supervisor_deliveries (
+            event_key, recipient_home_environment_id, recipient_lead_id,
+            source_environment_id, source_thread_id, event_kind,
+            payload_fingerprint, payload_json, state,
+            claimed_generation, claimed_target_environment_id, claimed_target_thread_id,
+            delivery_receipt_id, attempt_count, next_retry_at, last_error,
+            created_at, updated_at
+          ) VALUES (
+            'evt-pre-0013', 'env-1', 'lead-a',
+            'env-1', 'thread-w1', 'completion',
+            'fp-pre', '{}', 'dispatched',
+            2, 'env-1', 'thread-l1',
+            'msg-1', 3, NULL, NULL,
+            '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+          )
+        `;
+
+        yield* runMigrations();
+        // Repeat startup is idempotent and leaves the upstream ledger untouched.
+        assert.deepStrictEqual(yield* runMigrations(), []);
+        assert.deepStrictEqual(yield* history, upstreamBefore);
+
+        const forkRows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+          SELECT migration_id, name FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id = 13
+        `;
+        assert.deepStrictEqual(forkRows, [
+          { migration_id: 13, name: "CrossHostSupervisorDelivery" },
+        ]);
+
+        // Pre-existing row preserved with admission_origin = 'local' and monotonic attempt_count intact.
+        const migrated = yield* sql<{
+          readonly admission_origin: string;
+          readonly inbound_peer_session_id: string | null;
+          readonly claimed_target_project_id: string | null;
+          readonly pending_retarget_json: string | null;
+          readonly cancel_requested_at: string | null;
+          readonly attempt_count: number;
+        }>`
+          SELECT admission_origin, inbound_peer_session_id, claimed_target_project_id,
+            pending_retarget_json, cancel_requested_at, attempt_count
+          FROM shuv_supervisor_deliveries WHERE event_key = 'evt-pre-0013'
+        `;
+        assert.deepStrictEqual(migrated, [
+          {
+            admission_origin: "local",
+            inbound_peer_session_id: null,
+            claimed_target_project_id: null,
+            pending_retarget_json: null,
+            cancel_requested_at: null,
+            attempt_count: 3,
+          },
+        ]);
+
+        // Paired CHECK constraints enforce admission_origin <-> inbound_peer_session_id and intermediate states.
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_deliveries (
+                event_key, admission_origin, inbound_peer_session_id,
+                recipient_home_environment_id, recipient_lead_id,
+                source_environment_id, source_thread_id, event_kind,
+                payload_fingerprint, payload_json, state,
+                attempt_count, created_at, updated_at
+              ) VALUES (
+                'evt-bad-inbound', 'inbound', NULL,
+                'env-1', 'lead-a', 'env-1', 'thread-w1', 'completion',
+                'fp-b1', '{}', 'pending',
+                0, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_deliveries (
+                event_key, admission_origin, inbound_peer_session_id,
+                recipient_home_environment_id, recipient_lead_id,
+                source_environment_id, source_thread_id, event_kind,
+                payload_fingerprint, payload_json, state,
+                attempt_count, created_at, updated_at
+              ) VALUES (
+                'evt-bad-local', 'local', 'peer-sess-1',
+                'env-1', 'lead-a', 'env-1', 'thread-w1', 'completion',
+                'fp-b2', '{}', 'pending',
+                0, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_deliveries (
+                event_key, admission_origin, inbound_peer_session_id,
+                recipient_home_environment_id, recipient_lead_id,
+                source_environment_id, source_thread_id, event_kind,
+                payload_fingerprint, payload_json, state,
+                pending_retarget_json, attempt_count, created_at, updated_at
+              ) VALUES (
+                'evt-bad-superseding', 'local', NULL,
+                'env-1', 'lead-a', 'env-1', 'thread-w1', 'completion',
+                'fp-b3', '{}', 'superseding',
+                NULL, 1, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_deliveries (
+                event_key, admission_origin, inbound_peer_session_id,
+                recipient_home_environment_id, recipient_lead_id,
+                source_environment_id, source_thread_id, event_kind,
+                payload_fingerprint, payload_json, state,
+                cancel_requested_at, attempt_count, created_at, updated_at
+              ) VALUES (
+                'evt-bad-cancelling', 'local', NULL,
+                'env-1', 'lead-a', 'env-1', 'thread-w1', 'completion',
+                'fp-b4', '{}', 'cancelling',
+                NULL, 1, '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+
+        // Local inflight partial index is guarded with admission_origin = 'local'.
+        const inflightPlan = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT event_key FROM shuv_supervisor_deliveries
+          WHERE admission_origin = 'local'
+            AND state IN ('dispatched', 'superseding', 'cancelling')
+            AND (next_retry_at IS NULL OR next_retry_at <= '2026-12-30T00:01:00.000Z')
+          ORDER BY created_at
+        `;
+        assert.isTrue(
+          inflightPlan.some((row) =>
+            row.detail.includes("shuv_supervisor_deliveries_local_inflight_idx"),
+          ),
+          inflightPlan.map((row) => row.detail).join("\n"),
+        );
+
+        // Inbound cancellation fence table & edge revalidation_pending_at column exist and enforce constraints.
+        yield* sql`
+          INSERT INTO shuv_supervisor_inbound_fences (
+            row_key, inbound_peer_session_id, event_key, fenced_generation, reason,
+            created_at, updated_at
+          ) VALUES (
+            'fence-1', 'peer-1', 'evt-1', 1, 'transfer',
+            '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+          )
+        `;
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(sql`
+              INSERT INTO shuv_supervisor_inbound_fences (
+                row_key, inbound_peer_session_id, event_key, fenced_generation, reason,
+                created_at, updated_at
+              ) VALUES (
+                'fence-bad', 'peer-1', 'evt-2', 0, 'transfer',
+                '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+              )
+            `),
+          ),
+        );
+        const edgeCols = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(shuv_supervision_edges)
+        `;
+        assert.isTrue(edgeCols.some((c) => c.name === "revalidation_pending_at"));
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
