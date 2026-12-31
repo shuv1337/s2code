@@ -20,62 +20,148 @@ import * as NodeEvents from "node:events";
 import * as NodeVM from "node:vm";
 
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
-import { SessionControl } from "./SessionControl.ts";
+import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 
-describe("snapshot deadline diagnostics", () => {
-  const never = () => new Promise<never>(() => {});
-  const stalledSnapshot = async (options: {
-    readonly stalled?: "metrics";
-    readonly page?: Partial<Record<keyof Page, unknown>>;
-    readonly advanceMs: number;
-  }) => {
+describe("snapshot retries and deadlines", () => {
+  beforeEach(() => {
     vi.useFakeTimers();
-    try {
-      const frame = {};
-      const page = {
-        viewportSize: () => ({ width: 1280, height: 800 }),
-        mainFrame: () => frame,
-        frames: () => [frame],
-        on: () => {},
-        evaluate: async () => ({
-          url: "about:blank",
-          title: "",
-          loading: false,
-          visibleText: "",
-        }),
-        ariaSnapshot: async () => "",
-        ...options.page,
-      } as unknown as Page;
-      const cdp = {
-        send: async (method: string) => {
-          if (options.stalled === "metrics") return never();
-          if (method === "Page.captureScreenshot") return { data: "" };
-          if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
-          if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
-          if (method === "Runtime.evaluate") return { result: { value: [] } };
-          throw new Error(`Unexpected command: ${method}`);
-        },
-      } as unknown as CDPSession;
-      const captured = ServerBrowserPage.snapshot({
-        page,
-        cdp,
-        renderScale: options.stalled === "metrics" ? "display" : 1,
-        consoleEntries: [],
-        networkEntries: [],
-        actionTimeline: [],
-      }).catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(options.advanceMs);
-      return await captured;
-    } finally {
-      vi.useRealTimers();
-    }
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const frameTree = { frame: { id: "main" } };
+  // Chromium can see the new document's frames before Playwright receives the update.
+  const changingFrameTree = { ...frameTree, childFrames: [{ frame: { id: "child" } }] };
+  const takeSnapshot = (options: {
+    readonly getFrameTree: () => Promise<unknown>;
+    readonly renderScale?: "display";
+    readonly assertActive?: () => void;
+  }) => {
+    const frame = {};
+    const page = {
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      mainFrame: () => frame,
+      frames: () => [frame],
+      on: () => {},
+      locator: () => ({ count: async () => 0 }),
+      evaluate: async () => ({
+        url: "https://preview.test/destination",
+        title: "Destination",
+        loading: false,
+        visibleText: "Ready",
+      }),
+      ariaSnapshot: async () => '- button "Ready" [ref=e1]',
+    } as unknown as Page;
+    const cdp = {
+      send: async (method: string) => {
+        if (method === "Page.getFrameTree") return { frameTree: await options.getFrameTree() };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate") return { result: { value: [] } };
+        if (method === "Page.captureScreenshot") {
+          return { data: Buffer.alloc(24).toString("base64") };
+        }
+        throw new Error(`Unexpected command: ${method}`);
+      },
+    } as unknown as CDPSession;
+    return ServerBrowserPage.snapshot({
+      page,
+      cdp,
+      renderScale: options.renderScale ?? 1,
+      consoleEntries: [],
+      networkEntries: [],
+      actionTimeline: [],
+      assertActive: options.assertActive,
+    });
   };
 
   it("identifies a stalled metrics read", async () => {
-    expect(await stalledSnapshot({ stalled: "metrics", advanceMs: 10_000 })).toMatchObject({
+    const result = takeSnapshot({
+      getFrameTree: () => new Promise<never>(() => {}),
+      renderScale: "display",
+    }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await result).toMatchObject({
       tag: "PreviewAutomationTimeoutError",
       detail: { timeoutMs: 10_000, pendingStages: ["metrics"] },
     });
+  });
+
+  it("returns the destination on the first snapshot request after a late redirect", async () => {
+    let redirected = false;
+    const getFrameTree = vi.fn(async () => (redirected ? frameTree : changingFrameTree));
+    const result = takeSnapshot({ getFrameTree }).catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(50);
+    redirected = true;
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(await result).toMatchObject({
+      url: "https://preview.test/destination",
+      accessibilityTree: expect.stringContaining('button "Ready" [ref=t3-'),
+      loading: false,
+    });
+    expect(getFrameTree).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports page changes after the retry if navigation never settles", async () => {
+    const getFrameTree = vi.fn(async () => changingFrameTree);
+    const result = takeSnapshot({ getFrameTree }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(await result).toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+      message: "The page changed while capturing its snapshot. Take another snapshot.",
+    });
+    expect(getFrameTree).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the original deadline if the retry stalls", async () => {
+    const firstRead = Promise.withResolvers<unknown>();
+    const getFrameTree = vi
+      .fn(() => new Promise<unknown>(() => {}))
+      .mockReturnValueOnce(firstRead.promise);
+    const result = takeSnapshot({ getFrameTree }).catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(9_800);
+    firstRead.resolve(changingFrameTree);
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(await result).toMatchObject({
+      tag: "PreviewAutomationTimeoutError",
+      detail: { timeoutMs: 10_000, pendingStages: ["frames"] },
+    });
+    expect(getFrameTree).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves a frame read timeout without retrying it as a page change", async () => {
+    const getFrameTree = vi.fn(async () => {
+      throw new DOMException("Frame read timed out", "TimeoutError");
+    });
+
+    await expect(takeSnapshot({ getFrameTree })).rejects.toMatchObject({
+      tag: "PreviewAutomationTimeoutError",
+      detail: { pendingStages: ["frames"] },
+    });
+    expect(getFrameTree).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry after browser control is interrupted during the settle window", async () => {
+    let interrupted = false;
+    const getFrameTree = vi.fn(async () => changingFrameTree);
+    const result = takeSnapshot({
+      getFrameTree,
+      assertActive: () => {
+        if (interrupted) throw new BrowserControlInterrupted();
+      },
+    }).catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(50);
+    interrupted = true;
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(await result).toBeInstanceOf(BrowserControlInterrupted);
+    expect(getFrameTree).toHaveBeenCalledTimes(1);
   });
 });
 

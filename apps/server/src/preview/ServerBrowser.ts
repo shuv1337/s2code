@@ -3722,10 +3722,16 @@ const make = Effect.gen(function* () {
       }
       case "snapshot": {
         const snapshotInput = input as PreviewAutomationSnapshotInput | undefined;
+        const generation = tab.control.generation;
         const rendering = {
           ...tab,
           renderScale: tab.desktop ? "display" : RENDER_SCALE,
           fullScreenshot: snapshotInput?.fullScreenshot,
+          assertActive: () => {
+            signal.throwIfAborted();
+            tab.control.assertOpen();
+            if (generation !== tab.control.generation) throw new BrowserControlInterrupted();
+          },
         } as const;
         const snapshot = await withScreencastsPaused(tab, () =>
           snapshotInput?.pixelsRequired === false
