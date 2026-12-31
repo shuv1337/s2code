@@ -247,8 +247,8 @@ import {
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
-import type * as SqlError from "effect/sql/SqlError";
-import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
+import * as SqlError from "effect/sql/SqlError";
+import { EventSinkV2, EventSinkWriteError, type ReactorEventStream } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -261,9 +261,13 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { readSupervisorWakeGate, WAKE_MODE_REFUSAL, WAKE_WITHDRAWN } from "./SupervisorWakeGate.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
   DispatchModeLimit,
+  DispatchMinTargetModes,
+  belowMinimumModes,
+  type DispatchModes,
   exceededDispatchModeLimit,
   narrowToCeiling,
   type RuntimeModeCeiling,
@@ -510,6 +514,7 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
 }
 
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+const isEventSinkWriteError = Schema.is(EventSinkWriteError);
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
 function runtimePolicyCeilingCause(error: unknown) {
@@ -524,7 +529,11 @@ const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotF
 /** Planning could not read its state, which says nothing about the command itself. */
 function isPlanningReadFailure(error: unknown) {
   let current = error;
-  while (isOrchestratorDispatchError(current)) current = current.cause;
+  while (isOrchestratorDispatchError(current) || isEventSinkWriteError(current)) {
+    current = current.cause;
+  }
+  if (SqlError.isSqlError(current) && current.reason.operation === "supervisor wake read")
+    return true;
   return isOrchestratorProjectionError(current)
     ? !isProjectionStoreThreadNotFoundError(current.cause)
     : isProjectionStoreReadError(current);
@@ -2328,7 +2337,40 @@ export const OpeningProjectOrchestrator = Context.Reference<boolean>(
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const identity = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironmentIdentity));
   const localEnvironmentId = yield* identity?.getEnvironmentId ?? Effect.undefined;
-  const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const sql = yield* SqlClient.SqlClient;
+  const supervisorConflict = (message: string) =>
+    new SqlError.SqlError({
+      reason: new SqlError.UnknownError({ cause: message, operation: "supervisor wake", message }),
+    });
+
+  const checkSupervisorWake = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    messageId: MessageId,
+    modes: DispatchModes,
+    turnModes?: DispatchModes | null,
+  ) {
+    const read = readSupervisorWakeGate(sql, threadId, messageId, modes, turnModes);
+    const gate = yield* read.pipe(
+      Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+    );
+    if (gate === undefined) return;
+    // The supervision lock is independent of this thread's command lock.
+    const beforeCommit = Effect.gen(function* () {
+      const current = yield* read.pipe(
+        Effect.mapError(
+          (cause) =>
+            new SqlError.SqlError({
+              reason: new SqlError.UnknownError({ operation: "supervisor wake read", cause }),
+            }),
+        ),
+      );
+      if (current === undefined || current.refusal !== undefined) {
+        return yield* supervisorConflict(current?.refusal ?? WAKE_WITHDRAWN);
+      }
+    });
+    return { ...gate, beforeCommit };
+  });
+
   const encodeSupervisorWakeJson = Schema.encodeEffect(
     Schema.fromJsonString(SupervisorWakePayload),
   );
@@ -2350,7 +2392,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     task: OrchestrationV2Subagent,
     now: DateTime.Utc,
   ): Effect.fn.Return<boolean, never> {
-    if (Option.isNone(sqlOption)) return false;
     const childRef =
       task.remoteChild !== undefined
         ? { environmentId: task.remoteChild.environmentId, threadId: task.remoteChild.threadId }
@@ -2358,13 +2399,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? { environmentId: localEnvironmentId, threadId: task.childThreadId }
           : null;
     if (childRef === null) return false;
-    const sql = sqlOption.value;
 
     const workerRows = yield* sql<{
+      readonly child_key: string;
+      readonly revision: number;
       readonly parent_home_environment_id: string;
       readonly parent_lead_id: string;
     }>`
-      SELECT parent_home_environment_id, parent_lead_id
+      SELECT child_key, revision, parent_home_environment_id, parent_lead_id
       FROM shuv_supervision_edges
       WHERE child_kind = 'worker'
         AND child_environment_id = ${childRef.environmentId}
@@ -2399,10 +2441,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         leadId: LeadId.make(activeLead.lead_id),
       });
       const leadEdges = yield* sql<{
+        readonly child_key: string;
+        readonly revision: number;
         readonly parent_home_environment_id: string;
         readonly parent_lead_id: string;
       }>`
-        SELECT parent_home_environment_id, parent_lead_id
+        SELECT child_key, revision, parent_home_environment_id, parent_lead_id
         FROM shuv_supervision_edges
         WHERE child_key = ${key}
           AND parent_home_environment_id IS NOT NULL
@@ -2450,29 +2494,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (Option.isNone(encoded)) return false;
 
     // Persist durable delivery intent before disposing physical delivery; on failure, keep physical path.
-    const insertWake = sql`
-      INSERT OR IGNORE INTO shuv_supervisor_deliveries (
-        event_key, recipient_home_environment_id, recipient_lead_id,
-        source_environment_id, source_thread_id, event_kind,
-        payload_fingerprint, payload_json, state,
-        claimed_generation, claimed_target_environment_id, claimed_target_thread_id,
-        delivery_receipt_id, attempt_count, next_retry_at, last_error,
-        created_at, updated_at
-      ) VALUES (
-        ${wakeBody.eventKey}, ${recipient.homeEnvironmentId}, ${recipient.leadId},
-        ${childRef.environmentId}, ${childRef.threadId}, 'completion',
-        ${fingerprint}, ${encoded.value}, 'pending',
-        NULL, NULL, NULL,
-        NULL, 0, NULL, NULL,
-        ${nowIso}, ${nowIso}
-      )
-    `.pipe(Effect.asVoid);
+    const { child_key: childKey, revision: expectedEdgeRevision } = parentRow;
+    // The parent command already holds a thread lock. Check the revision inside its
+    // commit transaction instead of acquiring the supervision lock in reverse order.
+    const insertWake = Effect.gen(function* () {
+      const [existing] = yield* sql<{ payload_fingerprint: string }>`
+        SELECT payload_fingerprint FROM shuv_supervisor_deliveries WHERE event_key = ${wakeBody.eventKey}
+      `;
+      if (existing !== undefined) {
+        if (existing.payload_fingerprint !== fingerprint) {
+          return yield* supervisorConflict("Conflicting supervisor completion payload.");
+        }
+        return;
+      }
+      const inserted = yield* sql`
+        INSERT INTO shuv_supervisor_deliveries (
+          event_key, recipient_home_environment_id, recipient_lead_id,
+          source_environment_id, source_thread_id, event_kind,
+          payload_fingerprint, payload_json, state, created_at, updated_at,
+          required_runtime_mode, required_interaction_mode, admitted_child_key, admitted_edge_revision
+        )
+        SELECT ${wakeBody.eventKey}, ${recipient.homeEnvironmentId}, ${recipient.leadId},
+          ${childRef.environmentId}, ${childRef.threadId}, 'completion',
+          ${fingerprint}, ${encoded.value}, 'pending', ${nowIso}, ${nowIso},
+          source.runtime_mode, source.interaction_mode, child_key, revision
+        FROM shuv_supervision_edges
+        JOIN orchestration_v2_projection_threads AS source ON source.thread_id = ${childRef.threadId}
+        WHERE child_key = ${childKey} AND revision = ${expectedEdgeRevision}
+          AND parent_home_environment_id = ${recipient.homeEnvironmentId}
+          AND parent_lead_id = ${recipient.leadId}
+          AND (child_kind = 'worker' OR EXISTS (
+            SELECT 1 FROM shuv_lead_bindings
+            WHERE state = 'active' AND target_environment_id = ${childRef.environmentId}
+              AND target_thread_id = ${childRef.threadId}
+              AND json_array('lead', home_environment_id, lead_id) = ${childKey}
+          ))
+        RETURNING event_key
+      `;
+      if (inserted.length === 0)
+        return yield* supervisorConflict("Supervision edge changed before completion.");
+    });
     const pendingAdmissions = yield* PendingSupervisorAdmissions;
     if (pendingAdmissions !== undefined) {
       pendingAdmissions.push(insertWake);
       return true;
     }
-    return yield* insertWake.pipe(
+    return yield* sql.withTransaction(insertWake).pipe(
       Effect.as(true),
       Effect.catchCause((cause) =>
         Effect.logWarning(
@@ -3303,6 +3370,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     cause: unknown,
     queuedRunId?: RunId,
+    refusedWake = false,
   ) {
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
@@ -3339,16 +3407,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       "cause" in cause
         ? cause.cause
         : cause;
+    // A refused wake never executed. Cancellation keeps later queue reactions and
+    // recovery reads pointing at the last real provider failure.
+    const status = refusedWake ? ("cancelled" as const) : ("failed" as const);
     const failure = makeProviderFailure({
       cause: failureCause,
       code: handoffUnsupported ? "context_handoff_unsupported" : "queued_start_failed",
-      class: handoffUnsupported ? "validation_error" : "unknown",
+      class: handoffUnsupported || refusedWake ? "validation_error" : "unknown",
     });
     yield* writeSystemEvents([
       ...retainedUserItems.map((item) => {
         const failedItem = {
           ...item,
-          status: "failed" as const,
+          status: item.messageId.startsWith("message:supervisor-wake:")
+            ? ("cancelled" as const)
+            : ("failed" as const),
           completedAt: now,
           updatedAt: now,
         };
@@ -3377,7 +3450,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               nodeId: rootNode.id,
               providerInstanceId: queuedRun.providerInstanceId,
               occurredAt: now,
-              payload: { ...attempt, status: "failed" as const, completedAt: now },
+              payload: { ...attempt, status, completedAt: now },
             },
           ]
         : []),
@@ -3391,7 +3464,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               nodeId: rootNode.id,
               providerInstanceId: queuedRun.providerInstanceId,
               occurredAt: now,
-              payload: { ...rootNode, status: "failed" as const, completedAt: now },
+              payload: { ...rootNode, status, completedAt: now },
             },
           ]),
       ...(rootNode === undefined || providerThread === undefined
@@ -3434,7 +3507,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, status: "failed", queuePosition: null, completedAt: now },
+        payload: {
+          ...queuedRun,
+          status,
+          queuePosition: null,
+          ...(refusedWake ? { startedAt: null } : {}),
+          completedAt: now,
+        },
       },
     ]);
   });
@@ -3636,7 +3715,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.queuedRunId === undefined
           ? nextQueuedRun(projection)
           : projection.runs.find(
-              (run) => run.id === options.queuedRunId && run.status === "queued",
+              (run) =>
+                run.id === options.queuedRunId && run.status === "queued" && run.queueHeld !== true,
             );
       while (
         storedQueuedRun !== undefined &&
@@ -3781,6 +3861,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         return unheld.length > 0;
       }
+      const refuseWake = Effect.fnUntraced(function* (cause: string) {
+        yield* failQueuedRunStart(threadId, cause, queuedRun.id, true);
+        return "refused" as const;
+      });
+      const gate = yield* checkSupervisorWake(threadId, queuedRun.userMessageId, projection.thread);
+      if (gate?.refusal !== undefined) return yield* refuseWake(gate.refusal);
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
       // Started runs have prompts; cancelled queued messages do not.
       const newerRunIds = projection.runs
@@ -4465,7 +4551,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? []
           : yield* pendingSecretRequestClosures(threadId, now, true);
       const thread = yield* threadWithLastResult(projection, queuedMessage);
-      yield* writeSystemEvents(
+      const write = yield* writeSystemEvents(
         [
           ...closedSecretCards,
           ...(thread === projection.thread
@@ -4647,19 +4733,75 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             request: { type: "provider-turn.start", runId: queuedRun.id },
           },
         ],
-      );
+        gate === undefined ? {} : { inTransactionBeforeCommit: gate.beforeCommit },
+      ).pipe(Effect.result);
+      if (write._tag === "Failure") {
+        const cause = write.failure.cause;
+        if (SqlError.isSqlError(cause)) {
+          if (cause.reason.operation === "supervisor wake") return yield* refuseWake(cause.message);
+          if (cause.reason.operation === "supervisor wake read") {
+            return yield* new OrchestratorProjectionError({ threadId, cause });
+          }
+        }
+        return yield* write.failure;
+      }
     },
     (effect, threadId, options?) =>
       effect.pipe(
-        Effect.catch((cause) => failQueuedRunStart(threadId, cause, options?.queuedRunId)),
+        Effect.catchIf(
+          (cause) => !isOrchestratorProjectionError(cause),
+          (cause) => failQueuedRunStart(threadId, cause, options?.queuedRunId),
+        ),
       ),
   );
 
-  // A second pass starts the first run exempt from the provider failure hold.
-  const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
-    startNextQueuedRunOnce(...args).pipe(
-      Effect.flatMap((runLeftUnheld) =>
-        runLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
+  const startNextQueuedRun = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    options?: Parameters<typeof startNextQueuedRunOnce>[1],
+  ) {
+    let holdRetried = false;
+    while (true) {
+      const result = yield* startNextQueuedRunOnce(threadId, options);
+      if (!result) return;
+      // Only refusing a wake guarantees progress. Give exempt work one pass after a hold.
+      if (result === true) {
+        if (holdRetried) return;
+        holdRetried = true;
+        options = undefined;
+      } else {
+        const { queuedRunId: _selected, ...remaining } = options ?? {};
+        options = remaining;
+      }
+    }
+  });
+
+  const startQueueForCommand = (
+    command: Extract<
+      OrchestrationV2ServerCommand,
+      {
+        type:
+          | "queued-run.start"
+          | "queue.resume"
+          | "thread.runtime-mode.set"
+          | "queued-message.promote-to-steer";
+      }
+    >,
+  ) =>
+    startNextQueuedRun(command.threadId, {
+      userStarted: command.type !== "thread.runtime-mode.set",
+      ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
+      ...(command.type === "queued-message.promote-to-steer"
+        ? { queuedRunId: command.queuedRunId }
+        : {}),
+    }).pipe(
+      Effect.mapError((cause) =>
+        isOrchestratorProjectionError(cause)
+          ? cause
+          : new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause,
+            }),
       ),
     );
 
@@ -16024,6 +16166,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? null
         : parsedGoalCommand;
     const target = projection.runs.find((run) => run.id === command.targetRunId);
+    const gate = yield* checkSupervisorWake(
+      command.threadId,
+      queuedMessage.id,
+      projection.thread,
+      target !== undefined && isLiveRun(target)
+        ? (projection.attempts.find((attempt) => attempt.id === target.activeAttemptId)
+            ?.startedModes ?? null)
+        : undefined,
+    );
+    if (gate?.refusal !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: gate.refusal,
+      });
+    }
+    if (gate !== undefined) (yield* PendingSupervisorAdmissions)?.push(gate.beforeCommit);
     const targetMessage = projection.messages.find(
       (message) => message.id === target?.userMessageId,
     );
@@ -16062,7 +16221,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Retry worktree setup or choose a workspace before resuming the queue.",
         });
       }
-      return releaseQueuedRunHold(queuedRun);
+      // A released message starts its own run. Clear any parked steer so receipt
+      // replay can distinguish this release from a new request to wait for a turn.
+      const { steerWhenReadyRunId: _parked, ...released } = releaseQueuedRunHold(queuedRun);
+      return released;
     });
     // The ended turn's reaction already skipped this message, so nothing else would start it.
     const startsReleased =
@@ -21767,13 +21929,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     );
-    if (command.type === "queue.resume" || command.type === "queued-run.start") {
-      yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, {
-          userStarted: true,
-          ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
-        }),
-      );
+    if (
+      command.type === "queue.resume" ||
+      command.type === "queued-run.start" ||
+      (command.type === "queued-message.promote-to-steer" &&
+        storedEvents.some(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === command.queuedRunId &&
+            event.payload.status === "queued" &&
+            event.payload.queueHeld === false &&
+            event.payload.steerWhenReadyRunId === undefined,
+        ))
+    ) {
+      yield* startQueueForCommand(command);
     }
     // Archive refusal receipts outlive their events. A queued continuation already
     // has a message even while the failed run is still the latest executed run.
@@ -21876,15 +22045,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
-    // Recheck under the lock; the user may have raised modes since sender preflight.
+    // Target modes can change in either direction after sender preflight.
     const limit = yield* DispatchModeLimit;
-    if (limit !== undefined) {
+    const minimum = command.type === "message.dispatch" ? yield* DispatchMinTargetModes : undefined;
+    if (limit !== undefined || minimum !== undefined) {
       // Fork and merge-back sources are unlocked; validate the modes copied by their dispatch.
       const threadId = commandThreadId(command);
       const shell = yield* projectionStore
         .getThreadShell(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-      if (shell !== null) yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+      if (shell !== null) {
+        yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+        if (minimum !== undefined && belowMinimumModes(minimum, shell)) {
+          if (minimum.refused !== undefined) yield* Ref.set(minimum.refused, true);
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: WAKE_MODE_REFUSAL,
+          });
+        }
+      }
     }
 
     // The run-end release can lag behind a new send; start the queue first so the send waits behind it.
@@ -22018,7 +22198,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-            cause._tag === "OrchestratorSteerBlockedByQuestionError"
+            cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
+            (command.type === "queued-message.promote-to-steer" &&
+              (isPlanningReadFailure(cause) ||
+                (cause._tag === "OrchestratorDispatchError" && cause.cause === WAKE_MODE_REFUSAL)))
           ) {
             return yield* cause;
           }
@@ -22230,22 +22413,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "queue.resume" ||
       command.type === "queued-run.start" ||
-      (command.type === "thread.runtime-mode.set" && runtimeModeCeiling !== undefined)
+      (command.type === "thread.runtime-mode.set" && runtimeModeCeiling !== undefined) ||
+      (command.type === "queued-message.promote-to-steer" && plan.startsQueuedRun === true)
     ) {
-      yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, {
-          userStarted: command.type !== "thread.runtime-mode.set",
-          ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
-        }),
-      );
-    }
-    if (command.type === "queued-message.promote-to-steer" && plan.startsQueuedRun === true) {
-      yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, {
-          userStarted: true,
-          queuedRunId: command.queuedRunId,
-        }),
-      );
+      yield* startQueueForCommand(command);
     }
     if (
       command.type === "notification.delivery.accept" ||
@@ -22680,6 +22851,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     const dropped = turnItems.flatMap((item) =>
       item.type === "user_message" &&
+      !item.messageId.startsWith("message:supervisor-wake:") &&
       (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
         ? [item.messageId]
         : [],
@@ -23872,6 +24044,7 @@ export const layer: Layer.Layer<
   | ProjectionStoreV2
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
+  | SqlClient.SqlClient
   | TaskFolderStore.TaskFolderStore
   | ThreadBodyRestore.ThreadBodyRestore
   | ThreadForkServiceV2

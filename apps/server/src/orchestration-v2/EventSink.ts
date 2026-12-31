@@ -168,6 +168,8 @@ export interface EventSinkV2Shape {
     readonly inTransactionBeforeCommit?: Effect.Effect<void, SqlError.SqlError>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (input: {
+    /** A refusal aborts the transition before any events or effects are written. */
+    readonly inTransactionBeforeCommit?: Effect.Effect<string | undefined, SqlError.SqlError>;
     readonly cancelPendingRunRequests?: boolean;
     readonly retainedRuntimeRequestIds?: ReadonlyArray<RuntimeRequestId>;
     readonly guardPendingRequestCancellations?: boolean;
@@ -197,6 +199,7 @@ export interface EventSinkV2Shape {
     readonly whileProviderTurnsStopped?: ReadonlyArray<ProviderTurnId>;
   }) => Effect.Effect<
     {
+      readonly refusal?: string;
       readonly committed: boolean;
       readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
     },
@@ -1240,6 +1243,11 @@ const layerBase: Layer.Layer<
               }
             }
 
+            if (input.inTransactionBeforeCommit) {
+              const refusal = yield* input.inTransactionBeforeCommit;
+              if (refusal !== undefined)
+                return { committed: false as const, storedEvents: [], refusal };
+            }
             const requested =
               input.keepEndedProviderTurns === true
                 ? yield* Effect.filter(input.events, (event) =>

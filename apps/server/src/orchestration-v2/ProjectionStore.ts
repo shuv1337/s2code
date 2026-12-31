@@ -8782,8 +8782,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 item: Exclude<ProviderSwitchHistoryItem, OrchestrationV2TurnItem>,
               ) => void;
             },
-        visit: (item: OrchestrationV2TurnItem) => void,
+        consume: (item: OrchestrationV2TurnItem) => void,
       ) {
+        const visit = Effect.fnUntraced(function* (item: OrchestrationV2TurnItem) {
+          if (
+            item.type === "user_message" &&
+            item.messageId.startsWith("message:supervisor-wake:")
+          ) {
+            if (item.status !== "completed" || item.runId === null) return;
+            const [abandoned] = yield* sql`
+              SELECT 1 FROM orchestration_v2_projection_runs AS r
+              LEFT JOIN orchestration_v2_projection_run_attempts AS a
+                ON a.attempt_id = json_extract(r.payload_json, '$.activeAttemptId')
+              WHERE r.run_id = ${item.runId} AND r.status IN ('failed', 'interrupted', 'cancelled')
+                AND (json_extract(r.payload_json, '$.startedAt') IS NULL OR
+                  (json_extract(r.payload_json, '$.userMessageId') = ${item.messageId}
+                    AND a.attempt_id IS NOT NULL AND json_extract(a.payload_json, '$.startedAt') IS NULL))
+            `;
+            if (abandoned) return;
+          }
+          consume(item);
+        });
         const { mode } = options;
         if (mode !== "turn-start") {
           const threads =
@@ -8804,7 +8823,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           `;
           return yield* visitPayloadPages(
             keys,
-            (_key, payload) => decodeTurnItemPayload(payload).pipe(Effect.map(visit)),
+            (_key, payload) => decodeTurnItemPayload(payload).pipe(Effect.flatMap(visit)),
             options.isDone,
           );
         }
@@ -8845,7 +8864,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             return past.has(row) ? { ...key, unread: true } : key;
           }),
           (key, payload) => {
-            if (key.bytes !== null) return decodeTurnItemPayload(payload).pipe(Effect.map(visit));
+            if (key.bytes !== null)
+              return decodeTurnItemPayload(payload).pipe(Effect.flatMap(visit));
             const id = TurnItemId.make(key.turn_item_id);
             return Effect.sync(() =>
               options.leaveOut(

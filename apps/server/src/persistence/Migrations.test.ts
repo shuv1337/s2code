@@ -18,6 +18,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
+import supervisorDelivery0012 from "./ForkMigrations/0012_SupervisorDelivery.ts";
 import { FORK_MIGRATIONS_TABLE } from "./ForkMigrations.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 
@@ -214,6 +215,8 @@ describe("runMigrations", () => {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
       yield* sql`DROP TABLE orchestration_v2_body_archive`;
+      yield* sql`DROP TABLE shuv_supervisor_deliveries`;
+      yield* sql`DROP TABLE shuv_supervision_edges`;
       yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 9`;
 
       yield* runMigrations();
@@ -257,6 +260,7 @@ describe("runMigrations", () => {
         const upstreamBefore = yield* history;
 
         // Simulate a database at fork ledger 0010 before 0011_LeadSupervision ran.
+        yield* sql`DROP TABLE shuv_supervisor_deliveries`;
         yield* sql`DROP TABLE shuv_lead_supervision_receipts`;
         yield* sql`DROP TABLE shuv_supervision_edges`;
         yield* sql`DROP TABLE shuv_lead_bindings`;
@@ -334,7 +338,6 @@ describe("runMigrations", () => {
         yield* runMigrations();
         const upstreamBefore = yield* history;
 
-        // Simulate a database at fork ledger 0011 before 0012_SupervisorDelivery ran.
         yield* sql`DROP TABLE shuv_supervisor_deliveries`;
         yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 12`;
 
@@ -415,7 +418,7 @@ describe("runMigrations", () => {
         const dispatchedPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN
           SELECT event_key FROM shuv_supervisor_deliveries
-          WHERE state = 'dispatched'
+          WHERE state IN ('dispatched', 'cancelling', 'superseding')
             AND recipient_home_environment_id = 'env-1'
             AND recipient_lead_id = 'lead-a'
         `;
@@ -425,6 +428,100 @@ describe("runMigrations", () => {
           ),
           dispatchedPlan.map((row) => row.detail).join("\n"),
         );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "preserves queued deliveries and constrains the fork 0013 mode and cancellation fields",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        const upstream = yield* history;
+        yield* sql`DROP TABLE shuv_supervisor_deliveries`;
+        yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 13`;
+        yield* supervisorDelivery0012;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, provider_instance_id, runtime_mode,
+            interaction_mode, created_at, updated_at, payload_json
+          ) VALUES ('child', 'project', 'Child', 'codex', 'codex', 'auto', 'default', 't', 't', '{}')
+        `;
+        yield* sql`
+        INSERT INTO shuv_supervisor_deliveries (
+          event_key, recipient_home_environment_id, recipient_lead_id, source_environment_id,
+          source_thread_id, event_kind, payload_fingerprint, payload_json, state,
+          claimed_target_environment_id, claimed_target_thread_id, delivery_receipt_id, created_at, updated_at
+        ) VALUES ('wake', 'home', 'lead', 'home', 'child', 'completion', 'hash', '{}',
+          'dispatched', 'home', 'target', 'receipt', 't', 't'),
+          ('early', 'home', 'lead', 'home', 'child', 'completion', 'hash', '{}',
+          'acknowledged', 'home', 'target', 'early', 't', 't'),
+          ('failed', 'home', 'lead', 'home', 'child', 'completion', 'hash', '{}',
+          'acknowledged', 'home', 'target', 'failed', 't', 't'),
+          ('interrupted', 'home', 'lead', 'home', 'child', 'completion', 'hash', '{}',
+          'acknowledged', 'home', 'target', 'interrupted', 't', 't'),
+          ('waiting', 'home', 'lead', 'home', 'child', 'completion', 'hash', '{}',
+          'pending', NULL, NULL, NULL, 't', 't'),
+          ('observed', 'home', 'lead', 'home', 'child', 'completion', 'hash', '{}',
+          'acknowledged', 'home', 'target', 'observed', 't', 't')
+      `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs (
+            run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json
+          ) VALUES ('starting', 'target', 1, 'codex', 'codex', 'starting', 't',
+            '{"userMessageId":"early","startedAt":null}'),
+            ('failed', 'target', 2, 'codex', 'codex', 'failed', 't',
+            '{"userMessageId":"failed","startedAt":null}'),
+            ('interrupted', 'target', 3, 'codex', 'codex', 'interrupted', 't',
+            '{"userMessageId":"interrupted","startedAt":null}'),
+            ('observed', 'target', 4, 'codex', 'codex', 'failed', 't',
+            '{"userMessageId":"observed","startedAt":"t"}')
+        `;
+        yield* runMigrations();
+        assert.deepStrictEqual(yield* runMigrations(), []);
+        assert.deepStrictEqual(yield* history, upstream);
+        assert.deepStrictEqual(
+          yield* sql`
+        SELECT state, delivery_receipt_id, required_runtime_mode, required_interaction_mode,
+          cancellation_kind FROM shuv_supervisor_deliveries WHERE state = 'dispatched'
+          ORDER BY delivery_receipt_id
+      `,
+          ["early", "failed", "interrupted", "receipt"].map((receipt) => ({
+            state: "dispatched",
+            delivery_receipt_id: receipt,
+            required_runtime_mode: "full-access",
+            required_interaction_mode: "default",
+            cancellation_kind: null,
+          })),
+        );
+        assert.deepStrictEqual(
+          yield* sql`
+          SELECT state, required_runtime_mode, required_interaction_mode FROM shuv_supervisor_deliveries
+          WHERE state IN ('acknowledged', 'pending') ORDER BY state
+        `,
+          ["acknowledged", "pending"].map((state) => ({
+            state,
+            required_runtime_mode: "full-access",
+            required_interaction_mode: "default",
+          })),
+        );
+        yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'superseding', cancellation_kind = 'transfer'`;
+        yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling', cancellation_kind = 'final',
+        required_runtime_mode = 'auto', required_interaction_mode = 'default'`;
+        for (const column of [
+          "state",
+          "required_runtime_mode",
+          "required_interaction_mode",
+          "cancellation_kind",
+        ]) {
+          assert.isTrue(
+            Exit.isFailure(
+              yield* Effect.exit(
+                sql`UPDATE shuv_supervisor_deliveries SET ${sql(column)} = 'invalid'`,
+              ),
+            ),
+          );
+        }
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

@@ -1,3 +1,4 @@
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatAttachment,
   getProviderAttachmentLimitError,
@@ -68,7 +69,12 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
       runStatuses: ["queued"],
     });
     const waiting = runs
-      .filter((queued) => queued.steerWhenReadyRunId === run.id)
+      .filter(
+        (queued) =>
+          queued.steerWhenReadyRunId === run.id &&
+          // Only deferred promotion rechecks the wake receipt after startup.
+          !queued.userMessageId.startsWith("message:supervisor-wake:"),
+      )
       .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
     if (waiting.length === 0) return { steers, promptText, attachments };
     const messages = yield* store.getMessagesById(
@@ -147,20 +153,25 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
               !item.textOmitted &&
               !isSlashCommandMessage({ role: "user", text: item.text }) &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
-                ? [withMessageReferences(item, input.session, false)]
+                ? [item]
                 : [],
             )
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
-    const promptMessages = [...carriedSteers, providerMessage];
-    const promptText = promptMessages
-      .map((part, index) => promptPartText(part, promptMessages[index - 1]?.createdBy))
-      .join("\n\n");
-    const promptAttachments = promptMessages.flatMap((part) => part.attachments);
-    return {
-      promptText,
-      promptAttachments,
-      carriedSteerMessageIds: carriedSteers.map((steer) => steer.messageId),
+    const render = (excluded: ReadonlySet<MessageId>) => {
+      const included = carriedSteers.filter((item) => !excluded.has(item.messageId));
+      const promptMessages = [
+        ...included.map((item) => withMessageReferences(item, input.session, false)),
+        providerMessage,
+      ];
+      return {
+        promptText: promptMessages
+          .map((part, index) => promptPartText(part, promptMessages[index - 1]?.createdBy))
+          .join("\n\n"),
+        promptAttachments: promptMessages.flatMap((part) => part.attachments),
+        carriedSteerMessageIds: included.map((steer) => steer.messageId),
+      };
     };
+    return { carriedSteers, render };
   },
 );

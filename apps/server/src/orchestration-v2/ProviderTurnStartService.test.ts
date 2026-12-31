@@ -19,6 +19,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   ProjectId,
 } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError } from "@t3tools/contracts/git";
@@ -43,6 +44,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
@@ -179,6 +181,7 @@ function startWithMissingWorktree(
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        SqlitePersistence.layerMemory.pipe(Layer.orDie),
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: () => Effect.succeed({ status: "no-script" }),
         }),
@@ -1258,6 +1261,7 @@ function makeLocalCommandHarness(input: {
     Effect.succeed(sideChatThread),
   );
   const sideChatSession = {
+    supportsRestartSteerReceipts: () => true,
     driver: providerThread.driver,
     providerSession,
     ensureThread: () => Effect.succeed(sideChatThread),
@@ -1369,7 +1373,8 @@ function makeLocalCommandHarness(input: {
       Effect.succeed({
         cwd: thread.worktreePath ?? "/tmp/native-account-command",
         runtimeMode: thread.runtimeMode,
-      } as never),
+        interactionMode: thread.interactionMode,
+      }),
   );
   const updateWorktreeSubmodules = vi.fn<
     GitWorkflow.GitWorkflowService["Service"]["updateWorktreeSubmodules"]
@@ -1473,6 +1478,7 @@ function makeLocalCommandHarness(input: {
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        SqlitePersistence.layerMemory.pipe(Layer.orDie),
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({
           prepareProviderHandoff,
         }),
@@ -1533,6 +1539,7 @@ function makeLocalCommandHarness(input: {
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
           getThreadRecords,
+          getMessagesById: () => Effect.succeed(new Map(projection.messages.map((m) => [m.id, m]))),
           getTurnStartContext,
           getTurnItem: () => Effect.succeed(null),
           getInheritedBackgroundTurnItems,
@@ -2269,6 +2276,130 @@ effectIt.effect.each([
     expect(source).toBe(input.source);
   }),
 );
+
+effectIt.effect("leaves supervisor wakes for guarded promotion when joining waiting steers", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "First",
+      sideChat: { contextRun: "delivered" },
+    });
+    const projection = harness.projection();
+    const run = projection.runs.at(-1)!;
+    const queued = ["message:supervisor-wake:late", "user"].map((id, index) => ({
+      ...run,
+      id: RunId.make(id),
+      ordinal: run.ordinal + index + 1,
+      status: "queued" as const,
+      userMessageId: MessageId.make(id),
+      steerWhenReadyRunId: run.id,
+    }));
+    harness.setProjection({
+      ...projection,
+      runs: [...projection.runs, ...queued],
+      messages: [
+        ...projection.messages,
+        ...queued.map((q) => ({
+          ...projection.messages[0]!,
+          id: q.userMessageId,
+          runId: q.id,
+          text: String(q.id),
+        })),
+      ],
+    });
+    yield* harness.start;
+    const text = harness.startRootRun.mock.calls[0]?.[0].message.text;
+    expect(text).toContain("user");
+    expect(text).not.toContain("supervisor-wake");
+  }),
+);
+
+effectIt.effect("drops only refused carried wakes before and during the running write", () => {
+  const harness = makeLocalCommandHarness({
+    text: "New instruction",
+    steeringRestart: true,
+    sideChat: { contextRun: "delivered" },
+  });
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projection = harness.projection();
+    const attempt = projection.attempts[0]!;
+    const { runId, providerThreadId, rootNodeId } = attempt;
+    const threadId = projection.thread.id;
+    const early = MessageId.make("message:supervisor-wake:early");
+    const late = MessageId.make("message:supervisor-wake:late");
+    const keep = MessageId.make("keep");
+    const items = [early, late, keep].map((messageId, ordinal): OrchestrationV2TurnItem => ({
+      type: "user_message",
+      id: TurnItemId.make(messageId),
+      threadId,
+      runId,
+      nodeId: rootNodeId,
+      providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      title: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: projection.updatedAt,
+      ordinal,
+      messageId,
+      status: "pending",
+      inputIntent: "promoted_queued_to_steer",
+      createdBy: messageId === keep ? "user" : "agent",
+      creationSource: messageId === keep ? "web" : "mcp",
+      text: messageId,
+      attachments: [],
+    }));
+    harness.setProjection({
+      ...projection,
+      attempts: [
+        { ...attempt, id: RunAttemptId.make("previous"), reason: "initial", status: "superseded" },
+        { ...attempt, attemptOrdinal: 2 },
+      ],
+      turnItems: items,
+    });
+    yield* sql`INSERT INTO orchestration_v2_projection_threads (
+      thread_id, project_id, title, default_provider, provider_instance_id, runtime_mode,
+      interaction_mode, created_at, updated_at, payload_json
+    ) VALUES (${threadId}, 'p', 'Lead', 'codex', 'codex', 'full-access', 'default', 't', 't', '{}')`;
+    yield* sql`INSERT INTO shuv_lead_bindings VALUES ('home','lead',1,'lead','home','p',${threadId},'active','t',NULL)`;
+    yield* sql`INSERT INTO shuv_supervisor_deliveries (
+      event_key, recipient_home_environment_id, recipient_lead_id, source_environment_id,
+      source_thread_id, event_kind, payload_fingerprint, payload_json, state, claimed_generation,
+      claimed_target_environment_id, claimed_target_thread_id, delivery_receipt_id, created_at, updated_at,
+      required_runtime_mode, required_interaction_mode
+    ) VALUES ('wake','home','lead','home','child','completion','hash','{}','acknowledged',1,
+      'home',${threadId},${late},'t','t','full-access','default')`;
+    const write = harness.writeIfRunCurrent.getMockImplementation()!;
+    harness.writeIfRunCurrent.mockImplementation((input) =>
+      Effect.gen(function* () {
+        if (input.inTransactionBeforeCommit) {
+          yield* sql`UPDATE shuv_lead_bindings SET state = 'retired'`.pipe(Effect.orDie);
+          const refusal = yield* input.inTransactionBeforeCommit.pipe(Effect.orDie);
+          if (refusal) return { committed: false, storedEvents: [], refusal };
+        }
+        return yield* write(input);
+      }),
+    );
+    yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({ threadId, runId });
+    expect(harness.startRootRun.mock.calls[0]?.[0].message).toMatchObject({
+      text: "keep\n\nNew instruction",
+      carriedSteerMessageIds: [keep],
+    });
+    expect(
+      harness
+        .projection()
+        .turnItems.filter((item) => item.status === "cancelled")
+        .map((item) => item.id),
+    ).toEqual([early, late]);
+    expect(
+      harness.writeIfRunCurrent.mock.calls.some(
+        ([input]) => input.inTransactionBeforeCommit !== undefined,
+      ),
+    ).toBe(true);
+  }).pipe(Effect.provide(Layer.merge(harness.layer, SqlitePersistence.layerMemory)));
+});
 
 effectIt.effect("sends new steering text when restarting a manual continuation", () =>
   Effect.gen(function* () {

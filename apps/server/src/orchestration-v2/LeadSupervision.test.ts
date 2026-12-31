@@ -997,6 +997,57 @@ describe("LeadSupervision", () => {
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
+  it.effect("withdraws only the invalid edge's wakes in the mode-detach transaction", () =>
+    Effect.gen(function* () {
+      const supervision = yield* LeadSupervision.LeadSupervision;
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const worker = ThreadId.make("worker");
+      const target = ThreadId.make("target");
+      const lead = leadRef("lead");
+      yield* createThread(worker, { interactionMode: "default" });
+      yield* createThread(target, { interactionMode: "default" });
+      yield* supervision.dispatch(bindCmd("bind", lead, "lead", target));
+      yield* supervision.dispatch(reparentCmd("adopt", workerSubject(worker), null, 0, lead));
+      expect((yield* supervision.listActiveSupervisedLocalTargets())[0]?.revision).toBe(1);
+      for (const state of ["pending", "blocked", "dispatched", "acknowledged", "other"]) {
+        yield* sql`
+          INSERT INTO shuv_supervisor_deliveries (
+            event_key, recipient_home_environment_id, recipient_lead_id, source_environment_id,
+            source_thread_id, event_kind, payload_fingerprint, payload_json, state, created_at, updated_at
+          ) VALUES (${state}, ${HOME_ENV}, ${lead.leadId}, ${HOME_ENV},
+            ${state === "other" ? "other" : worker}, 'completion', 'hash', '{}',
+            ${state === "other" ? "pending" : state}, 't', 't')
+        `;
+      }
+      yield* engine.dispatch({
+        type: "thread.interaction-mode.set",
+        commandId: CommandId.make("narrow"),
+        threadId: target,
+        interactionMode: "plan",
+      });
+      yield* sql`CREATE TRIGGER refuse_withdrawal BEFORE UPDATE ON shuv_supervisor_deliveries
+        BEGIN SELECT RAISE(ABORT, 'withdrawal failed'); END`;
+      expect((yield* Effect.flip(supervision.revalidateThreadModes(target))).reason).toBe(
+        "persistence_error",
+      );
+      expect((yield* supervision.getEdgeForSubject(workerSubject(worker)))?.parent).toEqual(lead);
+      yield* sql`DROP TRIGGER refuse_withdrawal`;
+      expect(yield* supervision.revalidateThreadModes(target)).toHaveLength(1);
+      expect(
+        yield* sql`
+        SELECT event_key, state, cancellation_kind FROM shuv_supervisor_deliveries ORDER BY event_key
+      `,
+      ).toEqual([
+        { event_key: "acknowledged", state: "acknowledged", cancellation_kind: null },
+        { event_key: "blocked", state: "cancelled", cancellation_kind: "final" },
+        { event_key: "dispatched", state: "cancelling", cancellation_kind: "final" },
+        { event_key: "other", state: "pending", cancellation_kind: null },
+        { event_key: "pending", state: "cancelled", cancellation_kind: "final" },
+      ]);
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
   it.effect(
     "revalidates runtime/interaction mode changes and syncs project moves via lifecycle events and startup reconciliation",
     () =>

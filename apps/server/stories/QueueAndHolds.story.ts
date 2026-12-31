@@ -353,6 +353,22 @@ describe("Spec: Queue and Holds", () => {
     },
   );
 
+  it.effect("starts the next fresh tick on the failed provider while holding other work", () => {
+    const story = Story.make({ name: "queue-exempt-tick" });
+    const thread = Thread.ref("exempt-tick");
+    const tick = { freshContext: true, scheduledTaskId: ScheduledTaskId.make("task:daily") };
+    return story(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "first tick", tick)),
+      Story.turnStarts(thread, /first tick/),
+      Story.when(Thread.queue(thread, "user"), Thread.queue(thread, "next tick", tick)),
+      Story.emit(Provider.turnFailed(thread, { class: "provider_error", message: "HTTP 502" })),
+      Story.turnStarts(thread, /next tick/),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.runs(thread, ["failed", "queued:held", "completed"]),
+    );
+  });
+
   it.effect("edits, re-targets provider/model, and removes queued runs", () => {
     const story = Story.make({
       name: "queue-edit-remove",
