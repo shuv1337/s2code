@@ -32,6 +32,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   OPENCODE_2_STILL_STOPPING,
@@ -73,6 +74,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -8464,13 +8467,17 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
     );
 
-    it.effect(
-      "registers T3 MCP on a configured server on this machine, and its credential reports the OpenCode thread",
-      () =>
+    it.effect.each([true, false])(
+      "registers the thread's T3 MCP server and aligns its background wait guidance (capability=%s)",
+      (supportsBackgroundWait) =>
         Effect.scoped(
           Effect.gen(function* () {
             const registry = yield* McpSessionRegistry.McpSessionRegistry;
-            const issued = yield* registry.issue({ threadId, providerInstanceId: instanceId });
+            const issued = yield* registry.issue({
+              threadId,
+              providerInstanceId: instanceId,
+              capabilities: new Set(supportsBackgroundWait ? ["background-wait"] : []),
+            });
             yield* HttpRouter.serve(McpHttpServer.layerMcpTransport(layerOrchestratorMcpToolkit), {
               disableListenLog: true,
               disableLogger: true,
@@ -8507,6 +8514,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 external: true,
                 mcpReachable: true,
                 onMcpAdd: (input) => registrations.push(input),
+                instructions: [
+                  buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
+                  t3OrchestrationSystemPrompt(true, false, false),
+                  ...(supportsBackgroundWait
+                    ? [
+                        'Before ending your turn to await a shell, look up T3\'s `t3_background_wait` (Code Mode: `search` and use the returned path). If listed, call it with `taskIds: ["<shellId>"]`. Add `needsUserAction: true` if only the user can finish it (sign-in). Skip work you leave running and PRs.',
+                      ]
+                    : []),
+                ].join("\n\n"),
               },
             );
             const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
@@ -8522,6 +8538,39 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             // The issued thread credential reaches the configured server, not a placeholder.
             assert.equal(added[0]?.config.url, issued.config.endpoint);
             assert.equal(added[0]?.config.headers.Authorization, issued.config.authorizationHeader);
+
+            const http = yield* HttpClient.HttpClient;
+            const listed = yield* http.post("/mcp", {
+              headers: {
+                accept: "application/json, text/event-stream",
+                authorization: added[0]!.config.headers.Authorization,
+                "mcp-method": "tools/list",
+                "mcp-protocol-version": "2026-07-28",
+              },
+              body: HttpBody.jsonUnsafe({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/list",
+                params: {
+                  _meta: {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": {
+                      name: "opencode2-thread",
+                      version: "1",
+                    },
+                  },
+                },
+              }),
+            });
+            assert.equal(listed.status, 200);
+            const { result } = (yield* listed.json) as {
+              result: { tools: ReadonlyArray<{ name: string }> };
+            };
+            assert.equal(
+              result.tools.some((tool) => tool.name === "t3_background_wait"),
+              supportsBackgroundWait,
+            );
 
             const capabilities = yield* mcpToolSession({
               endpoint: added[0]!.config.url,
