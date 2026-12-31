@@ -5643,6 +5643,18 @@ describe("SupervisorDelivery", () => {
             requiredRuntimeMode: "full-access",
           });
           expect(g1Blocked.status).toBe("queued");
+          yield* delivery.receiveInboundWake({
+            peerSessionId,
+            wake: wakeSameThreadBlocked,
+            target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: t1 },
+            generation: PositiveInt.make(1),
+            requiredRuntimeMode: "auto",
+            requiredInteractionMode: "default",
+          });
+          const mRows = yield* sql<{
+            readonly m: string;
+          }>`SELECT required_runtime_mode || ':' || required_interaction_mode AS m FROM shuv_supervisor_deliveries WHERE event_key = ${rowKey2}`;
+          expect(mRows[0]?.m).toBe("full-access:default");
           // Mark row blocked at gen 1 and downgrade T1 to 'auto' so gen-2 on SAME thread t1 is still refused:
           yield* sql`
             UPDATE shuv_supervisor_deliveries
@@ -5694,13 +5706,14 @@ describe("SupervisorDelivery", () => {
           );
           expect(queuedG3Run).toBeDefined();
 
-          // Downgrade T1 to 'auto' AFTER g3 was queued -> queued-message.promote-to-steer MUST reject!
+          // Downgrade T1 to 'auto' AFTER g3 was queued -> queued-message.promote-to-steer MUST reject (including superseding pending_retarget_json)!
           yield* engine.dispatch({
             type: "thread.runtime-mode.set",
             commandId: CommandId.make("cmd:r1-112-t1-downgrade-queued"),
             threadId: t1,
             runtimeMode: "auto",
           });
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'superseding', claimed_target_thread_id = ${t2}, required_runtime_mode = NULL, pending_retarget_json = ${JSON.stringify({ generation: 3, target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: t1 }, requiredRuntimeMode: "full-access" })} WHERE event_key = ${rowKey2}`;
           const promoteErr = yield* Effect.flip(
             engine.dispatch({
               type: "queued-message.promote-to-steer",

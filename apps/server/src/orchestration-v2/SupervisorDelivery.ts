@@ -73,7 +73,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { ServerActivation, forkParked } from "../serverActivation.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
-import { DispatchMinTargetModes } from "./DispatchModeLimit.ts";
+import { DispatchMinTargetModes, DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as LeadSupervision from "./LeadSupervision.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -206,6 +206,7 @@ export interface ReceiveInboundWakeInput {
   readonly authorizeTarget?:
     | ((threadId: ThreadId) => Effect.Effect<void, SupervisorDeliveryError>)
     | undefined;
+  readonly authorizeCancelTarget?: ReceiveInboundWakeInput["authorizeTarget"];
 }
 
 export interface CancelInboundWakeInput {
@@ -1122,7 +1123,7 @@ const make = Effect.gen(function* () {
             threadId: targetThreadId,
             runId: run.id,
           }),
-        );
+        ).pipe(Effect.provideService(DispatchModeLimit, undefined));
         if (cancelExit._tag === "Failure") {
           yield* Effect.logWarning(
             "supervisor delivery failed to cancel superseded queued run; retaining dispatched claim",
@@ -1453,6 +1454,7 @@ const make = Effect.gen(function* () {
     row: DeliveryRow,
     payload: SupervisorWakePayload,
     activeBinding: LeadBinding,
+    req?: { runtimeMode: RuntimeMode; interactionMode: ProviderInteractionMode } | null,
   ) {
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
     const generation = activeBinding.generation;
@@ -1471,6 +1473,8 @@ const make = Effect.gen(function* () {
         pending_retarget_json = NULL,
         cancel_requested_at = NULL,
         cancel_requested_generation = NULL,
+        required_runtime_mode = ${req?.runtimeMode ?? null},
+        required_interaction_mode = ${req?.interactionMode ?? null},
         attempt_count = ${nextAttempt},
         next_retry_at = NULL,
         last_error = NULL,
@@ -1480,6 +1484,7 @@ const make = Effect.gen(function* () {
 
     // Dispatch with creationSource "mcp" and explicitQueue so questionHeld semantics hold the wake
     // behind any pending message-backed question without steering through or dismissing it.
+    const refused = yield* Ref.make<"runtime" | "interaction" | undefined>(undefined);
     const dispatchExit = yield* Effect.exit(
       engine.dispatch({
         type: "message.dispatch",
@@ -1496,7 +1501,7 @@ const make = Effect.gen(function* () {
           ? { senderThreadId: payload.source.threadId }
           : {}),
       }),
-    );
+    ).pipe(Effect.provideService(DispatchMinTargetModes, req ? { ...req, refused } : undefined));
 
     if (dispatchExit._tag === "Success") {
       const dispatchedRun = extractDispatchedRun(dispatchExit.value.storedEvents, messageId);
@@ -1505,6 +1510,7 @@ const make = Effect.gen(function* () {
       }
       return;
     }
+    if (yield* Ref.get(refused)) return yield* markCancelled(row.event_key, "final");
 
     const err = extractFailureError<Orchestrator.OrchestratorV2Error>(dispatchExit.cause);
     if (err !== undefined && isTerminalLocalDispatchError(err)) {
@@ -1995,6 +2001,8 @@ const make = Effect.gen(function* () {
                     yield* markCancelled(eventKey, "final");
                     return { _tag: "done" as const, plan: null };
                   }
+                  yield* dispatchLocalUnderLock(row, payload, activeBinding, sourceModesOpt.value);
+                  return { _tag: "done" as const, plan: null };
                 }
                 yield* dispatchLocalUnderLock(row, payload, activeBinding);
                 return { _tag: "done" as const, plan: null };
@@ -3195,7 +3203,8 @@ const make = Effect.gen(function* () {
       sql
         .withTransaction(
           Effect.gen(function* () {
-            if (input.expectedEdgeRevision !== undefined) {
+            const existing = yield* queryRowByKey(input.eventKey);
+            if (existing === null && input.expectedEdgeRevision !== undefined) {
               const currentSup = yield* leadSupervision
                 .getSupervisorForThread(input.source)
                 .pipe(mapPersistenceError("Failed to verify supervision edge during admission."));
@@ -3211,7 +3220,6 @@ const make = Effect.gen(function* () {
               }
             }
 
-            const existing = yield* queryRowByKey(input.eventKey);
             if (existing !== null) {
               if (existing.payload_fingerprint !== fingerprint) {
                 return yield* failDelivery(
@@ -3783,6 +3791,8 @@ const make = Effect.gen(function* () {
   const receiveInboundWake: SupervisorDelivery["Service"]["receiveInboundWake"] = Effect.fn(
     "SupervisorDelivery.receiveInboundWake",
   )(function* (input) {
+    if (input.authorizeCancelTarget)
+      input = { ...input, authorizeTarget: input.authorizeCancelTarget };
     if (input.target.environmentId !== hereId) {
       return yield* failDelivery(
         "request_conflict",
@@ -3883,17 +3893,22 @@ const make = Effect.gen(function* () {
             ? null
             : PositiveInt.make(existing.claimed_generation);
 
+        const maxRt = (a?: RuntimeMode | null, b?: RuntimeMode | null) =>
+          !a ? (b ?? undefined) : b && isRuntimeModeAbove(b, a) ? b : a;
         const resolveEffectiveRequiredModes = (retarget?: PendingRetarget) => {
-          const runtimeMode =
-            retarget?.requiredRuntimeMode ??
-            input.requiredRuntimeMode ??
-            existing.required_runtime_mode ??
-            undefined;
+          const runtimeMode = maxRt(
+            retarget?.requiredRuntimeMode,
+            maxRt(input.requiredRuntimeMode, existing.required_runtime_mode),
+          );
           const interactionMode =
-            retarget?.requiredInteractionMode ??
-            input.requiredInteractionMode ??
-            existing.required_interaction_mode ??
-            undefined;
+            retarget?.requiredInteractionMode === "default" ||
+            input.requiredInteractionMode === "default" ||
+            existing.required_interaction_mode === "default"
+              ? ("default" as const)
+              : (retarget?.requiredInteractionMode ??
+                input.requiredInteractionMode ??
+                existing.required_interaction_mode ??
+                undefined);
           return runtimeMode === undefined && interactionMode === undefined
             ? undefined
             : { runtimeMode, interactionMode };
@@ -3902,8 +3917,9 @@ const make = Effect.gen(function* () {
         const makeRetarget = (
           generation: PositiveIntValue,
           target: LeadTarget,
+          prior?: PendingRetarget,
         ): PendingRetarget => {
-          const modes = resolveEffectiveRequiredModes();
+          const modes = resolveEffectiveRequiredModes(prior);
           return {
             generation,
             target,
@@ -4334,6 +4350,13 @@ const make = Effect.gen(function* () {
               const reloaded = yield* queryRowByKey(rowKey);
               if (reloaded !== null) activeRow = reloaded;
             }
+          } else {
+            const n = makeRetarget(retarget.generation, retarget.target, retarget);
+            if (
+              n.requiredRuntimeMode !== retarget.requiredRuntimeMode ||
+              n.requiredInteractionMode !== retarget.requiredInteractionMode
+            )
+              yield* markSuperseding(rowKey, (retarget = n));
           }
           return yield* runInboundSuperseding(activeRow, retarget, { priorAlreadyDead });
         }
@@ -4421,8 +4444,12 @@ const make = Effect.gen(function* () {
               detail: truncateError(failDetail),
             } satisfies LeadWakeDeliverResult;
           }
+          const effModes = resolveEffectiveRequiredModes();
+          if (effModes)
+            yield* sql`UPDATE shuv_supervisor_deliveries SET required_runtime_mode = ${effModes.runtimeMode ?? null}, required_interaction_mode = ${effModes.interactionMode ?? null} WHERE event_key = ${rowKey} AND (required_runtime_mode IS NOT ${effModes.runtimeMode ?? null} OR required_interaction_mode IS NOT ${effModes.interactionMode ?? null})`.pipe(
+              mapPersistenceError("Failed to persist strengthened inbound required modes."),
+            );
           if (outcome === "uncommitted") {
-            const effModes = resolveEffectiveRequiredModes();
             yield* validateInboundTargetThread(input.target, effModes);
             return yield* dispatchInboundAttempt({
               rowKey,
@@ -4848,8 +4875,8 @@ const make = Effect.gen(function* () {
     return nodes[0]?.runId ?? undefined;
   });
 
-  const enqueueIgnoringConflict = Effect.fnUntraced(function* (input: EnqueueSupervisorWakeInput) {
-    yield* enqueueWake(input).pipe(
+  const enqueueIgnoringConflict = (input: EnqueueSupervisorWakeInput, rev?: number) =>
+    enqueueWake(rev === undefined ? input : { ...input, expectedEdgeRevision: rev }).pipe(
       Effect.asVoid,
       Effect.catchIf(
         (error) => error.reason === "request_conflict",
@@ -4860,7 +4887,6 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-  });
 
   const canonicalRootRun = Effect.fnUntraced(function* (
     threadId: ThreadId,
@@ -5243,6 +5269,7 @@ const make = Effect.gen(function* () {
       );
 
     for (const target of targets) {
+      const rev = target.revision;
       const adoptedAt = DateTime.makeUnsafe(target.changedAt);
       const child = yield* projections
         .findThread(target.threadId)
@@ -5274,6 +5301,7 @@ const make = Effect.gen(function* () {
               source: { environmentId: hereId, threadId: child.id },
               task,
             }),
+            target.revision,
           ).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("supervisor delivery startup task catch-up failed", {
@@ -5326,6 +5354,7 @@ const make = Effect.gen(function* () {
             source: { environmentId: hereId, threadId: child.id },
             task,
           }),
+          target.revision,
         ).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("supervisor delivery startup remoteChild task catch-up failed", {
@@ -5347,7 +5376,7 @@ const make = Effect.gen(function* () {
         latestRun.completedAt !== null &&
         !DateTime.isLessThan(latestRun.completedAt, adoptedAt)
       ) {
-        yield* enqueueWorkerRunCompletion(child, latestRun, target.parentLead).pipe(
+        yield* enqueueWorkerRunCompletion(child, latestRun, target.parentLead, rev).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("supervisor delivery startup worker run catch-up failed", {
               childThreadId: child.id,
@@ -5373,6 +5402,7 @@ const make = Effect.gen(function* () {
             request,
             runId: requestRunId,
             supervisorLead: target.parentLead,
+            expectedEdgeRevision: target.revision,
           });
         }).pipe(
           Effect.catchCause((cause) =>

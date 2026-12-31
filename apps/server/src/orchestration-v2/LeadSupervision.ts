@@ -1,4 +1,3 @@
-import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
   type CommandId,
   EnvironmentId,
@@ -147,6 +146,7 @@ export interface ActiveSupervisedLocalTarget {
   readonly subject: SupervisedSubject;
   readonly parentLead: LeadRef;
   readonly threadId: ThreadId;
+  readonly revision: number;
   readonly changedAt: IsoDateTime;
 }
 
@@ -167,7 +167,7 @@ type RemoteInspectionEntry =
       readonly runtimeMode: RuntimeMode;
       readonly interactionMode: ProviderInteractionMode;
       readonly linkIdentity: string;
-      readonly linkAccess: AuthMcpClientAccess;
+      readonly linkAccess: RuntimeMode;
       readonly linkExpiresAtIso: string;
     }
   | {
@@ -488,9 +488,7 @@ const make = Effect.gen(function* () {
         snap.linkIdentity !== entry.linkIdentity ||
         snap.link.access !== entry.linkAccess ||
         snap.linkExpiresAtIso !== entry.linkExpiresAtIso ||
-        snap.link.access === "read-only" ||
-        DateTime.isLessThanOrEqualTo(snap.link.expiresAt, now) ||
-        isRuntimeModeAbove(entry.runtimeMode, snap.link.access)
+        DateTime.isLessThanOrEqualTo(snap.link.expiresAt, now)
       ) {
         return false;
       }
@@ -592,18 +590,12 @@ const make = Effect.gen(function* () {
         confirmedUnavailable: true,
       };
     }
-    // Fail closed when the remote thread runs above the peer link's approved access, matching McpToolAccess.writesThreads.
-    if (isRuntimeModeAbove(inspected.runtimeMode, link.access)) {
-      return {
-        kind: "cleanup_allowed",
-        reason: "capability_denied",
-        detail: `Remote target thread runs in ${inspected.runtimeMode}, above the peer link's approved ${link.access} access.`,
-      };
-    }
     return {
       kind: "active",
       projectId: inspected.projectId,
-      runtimeMode: minRuntimeMode(inspected.runtimeMode, link.access),
+      runtimeMode: isRuntimeModeAbove(inspected.runtimeMode, link.access)
+        ? inspected.runtimeMode
+        : minRuntimeMode(inspected.runtimeMode, link.access),
       interactionMode: minInteractionMode(inspected.interactionMode, "default"),
       linkIdentity,
       linkAccess: link.access,
@@ -655,6 +647,8 @@ const make = Effect.gen(function* () {
         if (allowInactiveLocal) return null;
         return yield* failSupervision(entry.reason, entry.detail);
       }
+      if (!allowInactiveLocal && isRuntimeModeAbove(entry.runtimeMode, entry.linkAccess))
+        return yield* failSupervision("capability_denied", "Remote target exceeds link access.");
       if (
         (flags?.requireProjectId === true || !allowInactiveLocal) &&
         entry.projectId !== target.projectId
@@ -2315,7 +2309,10 @@ const make = Effect.gen(function* () {
                       if (entry?.kind === "active") {
                         if (isModeAboveParent(threadModes, entry)) {
                           yield* detachForModeViolation(edgeRow, parentRef, source);
-                        } else if (entry.projectId !== parentActive.target.projectId) {
+                        } else if (
+                          isRuntimeModeAbove(entry.runtimeMode, entry.linkAccess) ||
+                          entry.projectId !== parentActive.target.projectId
+                        ) {
                           // Remote supervisor moved projects: do not clear pending revalidation as verified.
                           yield* markEdgePendingIfUnset(edgeRow.child_key);
                         } else if (edgeRow.revalidation_pending_at != null) {
@@ -2895,6 +2892,7 @@ const make = Effect.gen(function* () {
           subject: edge.child,
           parentLead: edge.parent,
           threadId: edge.child.threadId,
+          revision: edge.revision,
           changedAt: edge.changedAt,
         });
       }
@@ -2917,6 +2915,7 @@ const make = Effect.gen(function* () {
           subject: edge.child,
           parentLead: edge.parent,
           threadId: active.target.threadId,
+          revision: edge.revision,
           changedAt: edge.changedAt,
         });
       }

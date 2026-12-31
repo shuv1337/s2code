@@ -631,6 +631,7 @@ const handlers = {
               ? {}
               : { requiredInteractionMode: input.requiredInteractionMode }),
             authorizeTarget: makeLinkedPeerTargetAuthorizer(caller),
+            authorizeCancelTarget: makeLinkedPeerCancelAuthorizer(caller),
           })
           .pipe(Effect.mapError(mapSupervisorDeliveryError));
       }),

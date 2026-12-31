@@ -237,6 +237,7 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
   buildTaskCompletionSupervisorWake,
   canonicalWakePayloadFingerprint,
@@ -3309,23 +3310,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return null;
     }
     const rows = yield* sqlOption.value<{
+      readonly event_key: string;
+      readonly state: string;
+      readonly delivery_receipt_id: string | null;
       readonly required_runtime_mode: RuntimeMode | null;
       readonly required_interaction_mode: ProviderInteractionMode | null;
+      readonly rg: number | null;
     }>`
-      SELECT required_runtime_mode, required_interaction_mode
+      SELECT event_key, state, delivery_receipt_id, json_extract(pending_retarget_json, '$.generation') AS rg,
+        COALESCE(json_extract(pending_retarget_json, '$.requiredRuntimeMode'), required_runtime_mode) AS required_runtime_mode,
+        COALESCE(json_extract(pending_retarget_json, '$.requiredInteractionMode'), required_interaction_mode) AS required_interaction_mode
       FROM shuv_supervisor_deliveries
-      WHERE admission_origin = 'inbound'
-        AND claimed_target_thread_id = ${threadId}
-        AND delivery_receipt_id = ${userMessageId}
-        AND (required_runtime_mode IS NOT NULL OR required_interaction_mode IS NOT NULL)
-      LIMIT 1
+      WHERE admission_origin IN ('local', 'inbound')
+        AND ((claimed_target_thread_id = ${threadId} AND delivery_receipt_id = ${userMessageId})
+          OR (state = 'superseding' AND json_extract(pending_retarget_json, '$.target.threadId') = ${threadId}))
     `.pipe(
       NodeSqliteClient.readOnly,
-      Effect.orElseSucceed(() => []),
+      Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
     );
-    const row = rows[0];
+    const row = rows.find(
+      (r) =>
+        r.delivery_receipt_id === userMessageId ||
+        (r.rg !== null &&
+          userMessageId ===
+            `message:supervisor-wake:${canonicalJsonDigest(r.event_key).slice(0, 32)}:g${r.rg}`),
+    );
     if (row === undefined) return null;
     return {
+      cancelled: row.state === "cancelling" || row.state === "cancelled",
       ...(row.required_runtime_mode === null ? {} : { runtimeMode: row.required_runtime_mode }),
       ...(row.required_interaction_mode === null
         ? {}
@@ -3758,7 +3770,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       if (
         inboundMinModes !== null &&
-        belowMinimumTargetModes(inboundMinModes, projection.thread) !== undefined
+        (inboundMinModes.cancelled ||
+          belowMinimumTargetModes(inboundMinModes, projection.thread) !== undefined)
       ) {
         yield* failQueuedRunStart(
           threadId,
@@ -16068,7 +16081,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     if (
       inboundMinModes !== null &&
-      belowMinimumTargetModes(inboundMinModes, projection.thread) !== undefined
+      (inboundMinModes.cancelled ||
+        belowMinimumTargetModes(inboundMinModes, projection.thread) !== undefined)
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
