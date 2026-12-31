@@ -760,15 +760,17 @@ const launchesThread = McpToolAccess.startsThreads(
       const thread = result.projection.thread;
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
-      if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
-        yield* (yield* LaunchNotices.LaunchNotices).watch({
+      if (caller !== undefined) {
+        yield* LaunchNotices.registerLocalLaunch({
           callerId: caller.id,
-          environmentId: null,
+          environmentId: scope.environmentId,
           threadId: thread.id,
           projectId: thread.projectId,
-          runId: run.id,
+          notifyRunId: input.notifyOnCompletion === true ? run?.id : undefined,
           link: link ?? null,
+          replay: result.resumed,
         });
+      }
       return {
         threadId: thread.id,
         link,

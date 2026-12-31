@@ -27,6 +27,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { selectProjectModel } from "../provider/orchestrationModels.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as LeadSupervision from "./LeadSupervision.ts";
 import { OpeningProjectOrchestrator } from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
@@ -53,7 +54,9 @@ export const layer = Layer.effect(
   ProjectOrchestration,
   Effect.gen(function* () {
     const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
-    const threadId = projectOrchestratorThreadId(yield* environment.getEnvironmentId);
+    const environmentId = yield* environment.getEnvironmentId;
+    const threadId = projectOrchestratorThreadId(environmentId);
+    const supervision = yield* LeadSupervision.LeadSupervision;
     const settings = yield* ServerSettings.ServerSettingsService;
     const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -172,6 +175,9 @@ export const layer = Layer.effect(
           return { threadId, projectId };
         },
         Effect.mapError((error) => unavailable(error.message)),
+        Effect.tap((target) =>
+          supervision.ensureSystemOrchestratorBound({ environmentId, ...target }),
+        ),
         lock.withPermits(1),
       ),
       preparePrompt: Effect.fn("ProjectOrchestration.preparePrompt")(

@@ -1,4 +1,5 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind an isolated WebSocket negotiation fixture.
 import * as NodeHttp from "node:http";
@@ -22,12 +23,14 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   type AuthAccessStreamEvent,
 } from "@t3tools/contracts/auth";
 import {
   AuthSessionId,
+  CommandId,
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
@@ -46,6 +49,10 @@ import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
 } from "@t3tools/contracts/environment";
 import { GitManagerError } from "@t3tools/contracts/git";
+import { LeadId } from "@t3tools/contracts/leadSupervision";
+import * as LeadSupervision from "./orchestration-v2/LeadSupervision.ts";
+import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
+import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
@@ -4770,6 +4777,71 @@ it.effect(
       assert.isTrue(expandCompactServerConfig(changedBootstrap.config).settings.defaultAutoPull);
       yield* server.write(0, { _tag: "Interrupt", requestId: changedId, interruptors: [] });
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);
+
+it.effect("lead RPC enforces managed mode even on replay and scopes receipts to the session", () =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("env:ws");
+    const threadId = ThreadId.make("thread:ws");
+    const thread = makeThread(threadId, yield* DateTime.now, { runtimeMode: "full-access" });
+    const supervision = yield* LeadSupervision.LeadSupervision.pipe(
+      Effect.provide(
+        LeadSupervision.layer.pipe(
+          Layer.provide(
+            Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+              getEnvironmentId: Effect.succeed(environmentId),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              findThread: () => Effect.succeed(thread),
+            }),
+          ),
+        ),
+      ),
+    );
+    const call = Effect.fn("test.dispatchLead")(function* (id: string, limited = false) {
+      const client = yield* RpcTest.makeClient(
+        pickWsRpcs([WS_METHODS.serverDispatchLeadSupervision]),
+      ).pipe(
+        Effect.provide(
+          Ws.layerLeadSupervisionWsRpc(AuthSessionId.make(id)).pipe(
+            Layer.provide(Layer.succeed(LeadSupervision.LeadSupervision, supervision)),
+            Layer.provide(
+              ServerSettings.layerTest(
+                {},
+                limited
+                  ? {
+                      organization: "Test",
+                      lockedSettings: [],
+                      limits: { maxRuntimeMode: "auto" },
+                    }
+                  : undefined,
+              ),
+            ),
+            Layer.merge(RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+          ),
+        ),
+      );
+      return yield* client[WS_METHODS.serverDispatchLeadSupervision]({
+        type: "lead.bind",
+        lead: { homeEnvironmentId: environmentId, leadId: LeadId.make("lead:ws") },
+        target: { environmentId, projectId: thread.projectId, threadId },
+        role: "lead",
+        commandId: CommandId.make("ws:bind"),
+        expectedThread: null,
+        expectedGeneration: null,
+      });
+    });
+    assert.propertyVal(yield* Effect.flip(call("a", true)), "reason", "capability_denied");
+    assert.equal((yield* call("a")).replayed, false);
+    assert.equal((yield* call("a")).replayed, true);
+    assert.propertyVal(yield* Effect.flip(call("a", true)), "reason", "capability_denied");
+    assert.propertyVal(yield* Effect.flip(call("b")), "reason", "stale_binding");
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer))),
+  ),
 );
 
 const targetedProjectionRpcs = pickWsRpcs([ORCHESTRATION_V2_WS_METHODS.getThreadProjection]);

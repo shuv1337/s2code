@@ -23,6 +23,7 @@ export const LeadId = TrimmedNonEmptyString.check(
   Schema.isPattern(/^[a-zA-Z0-9._:-]+$/),
 ).pipe(Schema.brand("LeadId"));
 export type LeadId = typeof LeadId.Type;
+export const SYSTEM_ORCHESTRATOR_LEAD_ID = LeadId.make("system:orchestrator");
 
 export const LeadRole = Schema.Literals(["pm", "lead"]);
 export type LeadRole = typeof LeadRole.Type;

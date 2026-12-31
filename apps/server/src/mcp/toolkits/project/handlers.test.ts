@@ -11,6 +11,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { LeadId } from "@t3tools/contracts/leadSupervision";
+import * as LeadSupervision from "../../../orchestration-v2/LeadSupervision.ts";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import { vi } from "vite-plus/test";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadShell,
@@ -1660,6 +1664,15 @@ it.live("notifyOnCompletion wakes the caller after a restart resumes the launche
     const makeServer = (restarted: boolean) =>
       McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
         Layer.provideMerge(
+          LeadSupervision.layer.pipe(
+            Layer.provide(
+              Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+                getEnvironmentId: Effect.succeed(EnvironmentId.make("environment")),
+              }),
+            ),
+          ),
+        ),
+        Layer.provideMerge(
           Layer.mergeAll(
             McpToolkitSupport.makeMcpTestBaseLayer({
               prefix: "t3-launch-notice-",
@@ -1819,6 +1832,41 @@ it.live("notifyOnCompletion wakes the caller after a restart resumes the launche
           event.payload.id !== turns[0]!.turn.runId,
       ).pipe(Effect.timeoutOption("3 seconds"), Effect.map(Option.flatten));
       expect(Option.isSome(woken), "the caller hears that the resumed run ended").toBe(true);
+
+      const supervision = yield* LeadSupervision.LeadSupervision;
+      const environmentId = EnvironmentId.make("environment");
+      const lead = { homeEnvironmentId: environmentId, leadId: LeadId.make("lead:launcher") };
+      yield* supervision.dispatch({
+        type: "lead.bind",
+        commandId: CommandId.make("bind:launcher"),
+        role: "lead",
+        lead,
+        target: { environmentId, projectId, threadId: callerId },
+        expectedGeneration: null,
+        expectedThread: null,
+      });
+      using watch = vi.spyOn(yield* LaunchNotices.LaunchNotices, "watch");
+      const toolkit = yield* ProjectToolkit;
+      const launch = toolkit
+        .handle("t3_thread_launch", {
+          title: "Supervised",
+          message: "Work",
+          clientRequestId: "supervised",
+          notifyOnCompletion: true,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      const launched = (yield* launch).at(-1)!.result;
+      if (!("threadId" in launched)) throw new Error("Expected a successful launch");
+      yield* launch;
+      expect((yield* supervision.snapshot()).edges).toMatchObject([
+        {
+          child: { kind: "worker", threadId: launched.threadId },
+          parent: lead,
+          ownership: "spawned",
+          revision: 1,
+        },
+      ]);
+      expect(watch).not.toHaveBeenCalled();
     }).pipe(Effect.provide(makeServer(true)));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

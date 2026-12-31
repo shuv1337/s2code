@@ -59,6 +59,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { makeProviderThread, makeRun } from "../../testkit/PersistenceFixtures.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -327,6 +328,146 @@ const busySupervisor = Effect.gen(function* () {
 });
 
 describe("SupervisorDelivery", () => {
+  it.effect("only lead failures and interruptions wake the PM on terminal runs", () =>
+    Effect.gen(function* () {
+      const { supervision, delivery, threadId, now, wake } = yield* busySupervisor;
+      const pm = leadRef("pm");
+      const pmId = ThreadId.make("pm");
+      yield* createThread(pmId);
+      yield* supervision.dispatch({
+        type: "lead.bind",
+        commandId: CommandId.make("bind:pm"),
+        role: "pm",
+        lead: pm,
+        target: { environmentId: HOME_ENV, projectId: PROJECT_A, threadId: pmId },
+        expectedGeneration: null,
+        expectedThread: null,
+      });
+      yield* supervision.dispatch({
+        type: "supervision.reparent",
+        commandId: CommandId.make("manage"),
+        child: { kind: "lead", lead: wake("lead").recipient },
+        parent: pm,
+        expectedParent: null,
+        expectedRevision: 0,
+      });
+      for (const status of ["completed", "failed", "interrupted"] as const) {
+        const runId = RunId.make(status);
+        yield* delivery.handleEvent({
+          id: EventId.make(status),
+          type: "run.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: makeRun(threadId, runId, now, { status }),
+        });
+      }
+      yield* delivery.handleEvent({
+        id: EventId.make("lead-pr"),
+        type: "thread.pull-request-link-updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          host: "github.com",
+          repository: "acme/repo",
+          number: 1,
+          url: "https://github.com/acme/repo/pull/1",
+          source: "manual",
+          linkedAt: IsoDateTime.make(DateTime.formatIso(now)),
+          stack: null,
+          snapshot: {
+            state: "merged",
+            title: "Complete",
+            headBranch: "topic",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: IsoDateTime.make(DateTime.formatIso(now)),
+            syncedAt: IsoDateTime.make(DateTime.formatIso(now)),
+            closedAt: null,
+            mergedAt: null,
+          },
+        },
+      });
+      expect((yield* delivery.listDeliveries()).map((row) => row.payload.runId).sort()).toEqual([
+        "failed",
+        "interrupted",
+      ]);
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "holds worker success through live children and awaited work, then releases it once",
+    () =>
+      Effect.gen(function* () {
+        const { delivery, worker, sink, now } = yield* busySupervisor;
+        const runId = RunId.make("work");
+        const nodeId = NodeId.make("subagent");
+        const task = (status: "waiting" | "completed") =>
+          ({
+            id: EventId.make(`task:${status}`),
+            type: "subagent.updated",
+            threadId: worker,
+            nodeId,
+            occurredAt: now,
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            payload: {
+              id: nodeId,
+              threadId: worker,
+              runId,
+              parentNodeId: NodeId.make("root"),
+              origin: "app_owned",
+              createdBy: "agent",
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              providerThreadId: null,
+              childThreadId: ThreadId.make("child"),
+              nativeTaskRef: null,
+              prompt: "work",
+              title: null,
+              model: null,
+              status,
+              result: null,
+              startedAt: now,
+              completedAt: status === "completed" ? now : null,
+              updatedAt: now,
+            },
+          }) as const;
+        const provider = (awaited: boolean) =>
+          ({
+            id: EventId.make(`provider:${awaited}`),
+            type: "provider-thread.updated",
+            threadId: worker,
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: makeProviderThread(worker, ProviderThreadId.make("provider"), now, {
+              pendingBackgroundTasks: awaited
+                ? [{ kind: "command", taskId: "shell", awaited: true, runId }]
+                : [],
+            }),
+          }) as const;
+        const terminal = {
+          id: EventId.make("done"),
+          type: "run.updated",
+          threadId: worker,
+          runId,
+          occurredAt: now,
+          payload: makeRun(worker, runId, now),
+        } as const;
+        yield* sink.write({ events: [task("waiting"), terminal] });
+        yield* delivery.handleEvent(terminal);
+        expect(yield* delivery.listDeliveries()).toHaveLength(0);
+        yield* sink.write({ events: [provider(true), task("completed")] });
+        yield* delivery.handleEvent(task("completed"));
+        expect(yield* delivery.listDeliveries()).toHaveLength(0);
+        yield* sink.write({ events: [provider(false)] });
+        yield* delivery.handleEvent(provider(false));
+        expect(yield* delivery.listDeliveries()).toMatchObject([{ payload: { runId } }]);
+        yield* delivery.handleEvent(terminal);
+        expect(yield* delivery.listDeliveries()).toMatchObject([{ payload: { runId } }]);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
   it.effect("rejects stale live and startup snapshots after the same lead re-adopts a worker", () =>
     Effect.scoped(
       Effect.gen(function* () {

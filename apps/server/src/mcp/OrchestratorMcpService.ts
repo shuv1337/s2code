@@ -15,6 +15,7 @@ export { withWorkspaceModels } from "../provider/orchestrationModels.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import * as LeadSupervision from "../orchestration-v2/LeadSupervision.ts";
 
 import {
   CommandId,
@@ -1973,6 +1974,9 @@ const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const projects = yield* ProjectService.ProjectService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
+  const supervision = Option.getOrUndefined(
+    yield* Effect.serviceOption(LeadSupervision.LeadSupervision),
+  );
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
@@ -4130,6 +4134,13 @@ const make = Effect.gen(function* () {
             "The management thread no longer owns this run.",
           );
         }
+        if (supervision) {
+          yield* supervision.ensureSystemOrchestratorBound({
+            environmentId: scope.environmentId,
+            threadId: parent.thread.id,
+            projectId: parent.thread.projectId,
+          });
+        }
         const commandId = yield* launchCommandId(
           `project-dispatch:${parent.thread.id}`,
           input.clientRequestId,
@@ -4180,6 +4191,23 @@ const make = Effect.gen(function* () {
               ) {
                 if (task.status === "held") return task;
                 const childId = task.childThreadId ?? task.remoteChild?.threadId;
+                if (
+                  supervision &&
+                  claim === "accepted" &&
+                  childId !== undefined &&
+                  (task.remoteChild === undefined ||
+                    task.remoteChild.environmentId === scope.environmentId)
+                ) {
+                  yield* supervision.ensureSpawnedWorkerSupervised({
+                    callerId: parent.thread.id,
+                    worker: {
+                      environmentId: scope.environmentId,
+                      projectId: assignment.projectId,
+                      threadId: childId,
+                    },
+                    projectDispatch: true,
+                  });
+                }
                 const child =
                   childId === undefined
                     ? null
@@ -5205,6 +5233,16 @@ const make = Effect.gen(function* () {
                   ),
                 ),
               );
+              if (supervision && !isRetryOfAcceptedCreation) {
+                yield* supervision.ensureSpawnedWorkerSupervised({
+                  callerId: parent.thread.id,
+                  worker: {
+                    environmentId: scope.environmentId,
+                    projectId: parent.thread.projectId,
+                    threadId,
+                  },
+                });
+              }
               // A replayed creation that carried no prompt has no run yet.
               if (
                 initialMessage !== undefined &&
