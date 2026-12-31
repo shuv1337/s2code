@@ -86,12 +86,16 @@ export const certificateErrorCode = (error: unknown) => {
   return undefined;
 };
 
+export const identityOf = (link: PeerLink & { readonly linkIdentity?: string }) =>
+  link.linkIdentity ?? `link:${link.environmentId}:${DateTime.formatIso(link.linkedAt)}`;
+
 /** A usable link: where to reach the peer and the token to send there. */
 export interface ResolvedPeerLink {
   readonly link: PeerLink;
   /** The first address that answered as this peer. */
   readonly url: string;
   readonly token: string;
+  readonly linkIdentity?: string | undefined;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
 }
@@ -136,7 +140,7 @@ export class PeerLinks extends Context.Service<
     /** The stored link, without asking the peer whether it answers. */
     readonly get: (
       environmentId: EnvironmentId,
-    ) => Effect.Effect<Option.Option<PeerLink>, PeerLinkError>;
+    ) => Effect.Effect<Option.Option<PeerLink & { readonly linkIdentity?: string }>, PeerLinkError>;
     /** Forgets the link here, then asks the peer to end the link's session. */
     readonly unlink: (
       environmentId: EnvironmentId,
@@ -839,7 +843,10 @@ const make = Effect.gen(function* () {
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.succeedNone,
-          onSome: (row) => Effect.asSome(toLink(row)),
+          onSome: (row) =>
+            toLink(row).pipe(
+              Effect.map((link) => Option.some({ ...link, linkIdentity: row.secret_name })),
+            ),
         }),
       ),
     );
@@ -976,6 +983,7 @@ const make = Effect.gen(function* () {
         link: yield* withLabel(link, peer.label),
         url,
         token: new TextDecoder().decode(stored.value),
+        linkIdentity: row.value.secret_name,
         capabilities: peer.capabilities,
       };
     },

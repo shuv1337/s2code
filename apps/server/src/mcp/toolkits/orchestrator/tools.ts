@@ -53,6 +53,12 @@ import {
 } from "@t3tools/contracts/orchestratorWeights";
 import {
   LeadSupervisionSnapshot,
+  LeadTargetInspectInput,
+  LeadTargetInspectResult,
+  LeadWakeCancelInput,
+  LeadWakeCancelResult,
+  LeadWakeDeliverInput,
+  LeadWakeDeliverResult,
   SupervisionCommand,
   SupervisionCommandResult,
 } from "@t3tools/contracts/leadSupervision";
@@ -508,6 +514,49 @@ const LeadSupervisionTool = Tool.make("t3_lead_supervision", {
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
 
+const LeadTargetInspectTool = Tool.make("t3_lead_target_inspect", {
+  description:
+    "Peer protocol tool returning authoritative thread activity, projectId, and mode metadata for remote lead supervision validation.",
+  parameters: LeadTargetInspectInput,
+  success: LeadTargetInspectResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Inspect remote lead target")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
+const LeadWakeDeliverTool = Tool.make("t3_lead_wake_deliver", {
+  description:
+    "Peer protocol tool for authenticated idempotent delivery and generation superseding of supervisor wakes.",
+  parameters: LeadWakeDeliverInput,
+  success: LeadWakeDeliverResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Deliver remote supervisor wake")
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
+const LeadWakeCancelTool = Tool.make("t3_lead_wake_cancel", {
+  description:
+    "Peer protocol tool for authenticated idempotent cancellation of queued remote supervisor wakes.",
+  parameters: LeadWakeCancelInput,
+  success: LeadWakeCancelResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Cancel remote supervisor wake")
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   OrchestratorUsageLimitsTool,
@@ -537,4 +586,7 @@ export const OrchestratorToolkit = Toolkit.make(
   EnvironmentUnlinkTool,
   ThreadHandoffTool,
   LeadSupervisionTool,
+  LeadTargetInspectTool,
+  LeadWakeDeliverTool,
+  LeadWakeCancelTool,
 );

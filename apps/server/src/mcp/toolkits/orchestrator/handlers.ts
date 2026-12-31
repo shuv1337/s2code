@@ -1,10 +1,15 @@
+import { type ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   mcpClientScopes,
 } from "@t3tools/contracts/auth";
-import { projectOrchestratorThreadId } from "@t3tools/contracts/environment";
-import { isProjectDispatchParent } from "@t3tools/contracts/orchestrationV2";
+import { isProjectAssignment, projectOrchestratorThreadId } from "@t3tools/contracts/environment";
+import {
+  isProjectDispatchParent,
+  linkOriginIsFenced,
+  isProviderNativeSubagentThread,
+} from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { LeadSupervisionError } from "@t3tools/contracts/leadSupervision";
 import type { OrchestratorWeightsError } from "@t3tools/contracts/orchestratorWeights";
@@ -12,14 +17,25 @@ import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { DispatchModeLimit } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as LeadSupervision from "../../../orchestration-v2/LeadSupervision.ts";
 import * as OrchestratorWeights from "../../../orchestration-v2/OrchestratorWeights.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import * as SupervisorDelivery from "../../../orchestration-v2/SupervisorDelivery.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { PROJECT_HOLD_OWNER_WORK_MESSAGE, readCaller } from "../../threadAccess.ts";
+import { assertSameLink } from "../../linkOrigin.ts";
+import {
+  assertProjectThreadSendAllowed,
+  assertTargetWithinLimits,
+  PROJECT_HOLD_OWNER_WORK_MESSAGE,
+  readCaller,
+  resolveProjectAssignmentLimits,
+  unavailable,
+} from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -50,6 +66,99 @@ const mapLeadSupervisionError = (error: LeadSupervisionError) =>
           : "invalid_request",
     message: `${error.reason}: ${error.message}`,
   });
+
+const mapSupervisorDeliveryError = (error: SupervisorDelivery.SupervisorDeliveryError) =>
+  new OrchestratorMcpFailure({
+    code:
+      error.modeRefusal === "runtime"
+        ? "runtime_mode_escalation_denied"
+        : error.modeRefusal === "interaction"
+          ? "interaction_mode_escalation_denied"
+          : error.reason === "capability_denied"
+            ? "capability_denied"
+            : error.reason === "target_unavailable"
+              ? "thread_not_sendable"
+              : error.reason === "persistence_error"
+                ? "orchestration_error"
+                : "invalid_request",
+    message: `${error.reason}: ${error.message}`,
+  });
+
+const requireLinkedPeerCaller = Effect.fn("requireLinkedPeerCaller")(function* (
+  toolName: string,
+  requiredScope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,
+) {
+  const caller = yield* readCaller();
+  if (caller.scope.thread !== undefined || caller.scope.client?.linked !== true) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `${toolName} is restricted to authenticated linked peer callers.`,
+    });
+  }
+  const grantedScopes = mcpClientScopes(caller.scope.client.access);
+  if (!grantedScopes.includes(requiredScope)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `This linked peer lacks the required ${requiredScope} scope for ${toolName}.`,
+    });
+  }
+  return {
+    caller,
+    linkAccess: caller.scope.client.access,
+    peerSessionId: caller.scope.client.sessionId,
+  };
+});
+
+const makeLinkedPeerTargetAuthorizer =
+  (caller: Effect.Success<ReturnType<typeof readCaller>>) =>
+  (threadId: ThreadId): Effect.Effect<void, SupervisorDelivery.SupervisorDeliveryError> =>
+    Effect.gen(function* () {
+      const target = yield* caller.threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(unavailable));
+      if (target === null || target.deletedAt !== null)
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Cannot verify link ownership of the wake target.",
+        });
+      const targetLimits = isProjectAssignment(target.id)
+        ? yield* resolveProjectAssignmentLimits(caller.scope, caller.limits, target.projectId)
+        : caller.limits;
+      yield* assertTargetWithinLimits(targetLimits, target, caller.scope.client);
+      yield* assertSameLink(caller, target);
+      yield* assertProjectThreadSendAllowed(caller, target);
+    }).pipe(
+      Effect.mapError(
+        (failure) =>
+          new SupervisorDelivery.SupervisorDeliveryError({
+            reason:
+              failure.code === "orchestration_error" ? "persistence_error" : "capability_denied",
+            detail: TrimmedNonEmptyString.make(failure.message),
+          }),
+      ),
+    );
+
+const makeLinkedPeerCancelAuthorizer =
+  (caller: Effect.Success<ReturnType<typeof readCaller>>) =>
+  (threadId: ThreadId): Effect.Effect<void, SupervisorDelivery.SupervisorDeliveryError> =>
+    Effect.gen(function* () {
+      const target = yield* caller.threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(unavailable));
+      if (target === null || target.deletedAt !== null) return;
+      // Cancelling an already-admitted wake must succeed even if the target thread's mode
+      // was raised above the peer's limit after admission; still enforce link ownership.
+      yield* assertSameLink(caller, target);
+    }).pipe(
+      Effect.mapError(
+        (failure) =>
+          new SupervisorDelivery.SupervisorDeliveryError({
+            reason:
+              failure.code === "orchestration_error" ? "persistence_error" : "capability_denied",
+            detail: TrimmedNonEmptyString.make(failure.message),
+          }),
+      ),
+    );
 
 const requireOrchestratorWeightsWriter = Effect.gen(function* () {
   const { scope, caller } = yield* readCaller();
@@ -467,6 +576,121 @@ const handlers = {
         .pipe(Effect.mapError(mapLeadSupervisionError));
       return { result };
     }),
+  ),
+  t3_lead_target_inspect: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const { caller, linkAccess } = yield* requireLinkedPeerCaller(
+        "t3_lead_target_inspect",
+        AuthOrchestrationReadScope,
+      );
+      const projectionStoreOption = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+      const thread = Option.isSome(projectionStoreOption)
+        ? yield* projectionStoreOption.value
+            .findThread(input.threadId)
+            .pipe(Effect.mapError(unavailable))
+        : yield* caller.threads.getThreadShell(input.threadId).pipe(Effect.mapError(unavailable));
+      if (thread === null) {
+        return {
+          linkAccess,
+          exists: false,
+          active: false,
+          projectId: null,
+          runtimeMode: null,
+          interactionMode: null,
+        };
+      }
+      yield* assertSameLink(caller, thread);
+      const active =
+        thread.deletedAt === null &&
+        thread.archivedAt === null &&
+        thread.handoff?.state !== "departed" &&
+        !isProviderNativeSubagentThread(thread);
+      const effectiveLimits = isProjectAssignment(thread.id)
+        ? yield* resolveProjectAssignmentLimits(caller.scope, caller.limits, thread.projectId)
+        : caller.limits;
+      if (active && thread.linkOrigin && linkOriginIsFenced(thread.linkOrigin))
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "A fenced thread cannot answer requests in the source environment.",
+        });
+      return {
+        linkAccess:
+          linkAccess === "read-only" ||
+          (effectiveLimits.interactionMode === "plan" && thread.interactionMode !== "plan")
+            ? "read-only"
+            : effectiveLimits.runtimeMode,
+        exists: true,
+        active,
+        projectId: thread.projectId,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+      };
+    }),
+  ),
+  t3_lead_wake_deliver: McpToolAccess.writesThreads(
+    (input) => [input.target.threadId],
+    (input) =>
+      Effect.gen(function* () {
+        const { caller, peerSessionId } = yield* requireLinkedPeerCaller(
+          "t3_lead_wake_deliver",
+          AuthOrchestrationOperateScope,
+        );
+        const deliveryOption = yield* Effect.serviceOption(SupervisorDelivery.SupervisorDelivery);
+        if (Option.isNone(deliveryOption)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Supervisor delivery service is unavailable on this environment.",
+          });
+        }
+        const limit = yield* DispatchModeLimit;
+        if (!limit)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "A linked wake requires an authenticated dispatch limit.",
+          });
+        return yield* deliveryOption.value
+          .receiveInboundWake({
+            peerSessionId,
+            ...input,
+            maxRuntimeMode: limit.runtimeMode,
+            maxInteractionMode: limit.interactionMode,
+            authorizeTarget: makeLinkedPeerTargetAuthorizer(caller),
+            authorizeCancelTarget: makeLinkedPeerCancelAuthorizer(caller),
+          })
+          .pipe(Effect.mapError(mapSupervisorDeliveryError));
+      }),
+    { restrictProjectHoldToDescendants: true },
+  ),
+  t3_lead_wake_cancel: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const { caller, peerSessionId } = yield* requireLinkedPeerCaller(
+          "t3_lead_wake_cancel",
+          AuthOrchestrationOperateScope,
+        );
+        const authorizeCancelTarget = makeLinkedPeerCancelAuthorizer(caller);
+        yield* authorizeCancelTarget(input.target.threadId).pipe(
+          Effect.mapError(mapSupervisorDeliveryError),
+        );
+        const deliveryOption = yield* Effect.serviceOption(SupervisorDelivery.SupervisorDelivery);
+        if (Option.isNone(deliveryOption)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Supervisor delivery service is unavailable on this environment.",
+          });
+        }
+        return yield* deliveryOption.value
+          .cancelInboundWake({
+            peerSessionId,
+            eventKey: input.eventKey,
+            expectedGeneration: input.expectedGeneration,
+            target: input.target,
+            reason: input.reason,
+            authorizeTarget: authorizeCancelTarget,
+          })
+          .pipe(Effect.mapError(mapSupervisorDeliveryError));
+      }),
+    { linkedCallers: "allowed" },
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 
