@@ -1511,6 +1511,7 @@ describe("LeadSupervision", () => {
     "allows an authorized controller with caller mode ceilings to retire, rotate away from, or detach a remote lead after link removal, expiry, disable, or read-only downgrade",
     () => {
       let changedBeforeSend = false;
+      let changeInFlight = false;
       const linksState = new Map<EnvironmentId, PeerLink>();
       let linksDisabled: string | undefined = undefined;
       const remoteThreads = new Map<
@@ -1562,6 +1563,7 @@ describe("LeadSupervision", () => {
           call: (input) => {
             if (changedBeforeSend) {
               changedBeforeSend = false;
+              changeInFlight = true;
               return Effect.fail(
                 new PeerMcpClient.PeerLinkChanged({
                   beforeSend: true,
@@ -1572,6 +1574,14 @@ describe("LeadSupervision", () => {
             }
             const threadId = input.arguments.threadId as ThreadId;
             const found = remoteThreads.get(`${input.environmentId}:${threadId}`);
+            if (changeInFlight) {
+              changeInFlight = false;
+              linksState.set(REMOTE_ENV, {
+                ...linksState.get(REMOTE_ENV)!,
+                linkedAt: DateTime.makeUnsafe(10),
+              });
+              return Effect.fail(PeerMcpClient.PeerTransportFailure.from({ kind: "replyLost" }));
+            }
             if (found === undefined) {
               return Effect.fail(
                 new OrchestratorMcpFailure({
@@ -2342,6 +2352,7 @@ describe("LeadSupervision", () => {
               runtimeMode: "full-access",
               interactionMode: "default",
             });
+          const live = inspectBehavior;
           yield* supervision.dispatch(
             reparentCmd("detach-before-response", workerSubject(workerF7), leadF7, 1, null),
           );
@@ -2364,6 +2375,15 @@ describe("LeadSupervision", () => {
               runtimeMode: null,
               interactionMode: null,
             });
+          const missing = inspectBehavior;
+          inspectBehavior = () => {
+            inspectBehavior = live;
+            return supervision
+              .revalidateThreadModes(workerF7)
+              .pipe(Effect.orDie, Effect.andThen(missing(workerF7)));
+          };
+          expect(yield* supervision.revalidateThreadModes(workerF7)).toHaveLength(0);
+          inspectBehavior = missing;
           const detachedMissing = yield* supervision.revalidateThreadModes(workerF7);
           expect(detachedMissing).toHaveLength(1);
           expect(

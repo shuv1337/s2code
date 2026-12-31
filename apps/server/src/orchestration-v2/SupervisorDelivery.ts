@@ -615,7 +615,7 @@ const make = Effect.gen(function* () {
     const receiptMessageId = MessageId.make(row.delivery_receipt_id);
     const finishFailedStart = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
       if (run.status !== "failed") return yield* finishUnobserved(isSuperseded);
-      if (!isSuperseded && !inbound) {
+      if (!isSuperseded) {
         const items = yield* projections
           .getThreadRecords(targetThreadId, ["turnItems"], {
             turnItemTypes: ["error"],
@@ -624,6 +624,10 @@ const make = Effect.gen(function* () {
           .pipe(Effect.result);
         if (items._tag === "Failure") return "retained" as const;
         if (latestRootProviderFailure(run, items.success.turnItems)?.class !== "validation_error") {
+          if (inbound)
+            return row.attempt_count < MAX_DELIVERY_ATTEMPTS
+              ? "retry_scheduled"
+              : "unobserved_failed";
           const retry = yield* Effect.exit(
             recordRetryBackoff(
               row.event_key,
@@ -1058,7 +1062,7 @@ const make = Effect.gen(function* () {
     yield* sql`
       UPDATE shuv_supervisor_deliveries SET state = 'dispatched', claimed_generation = ${intent.generation},
         claimed_target_environment_id = ${hereId}, claimed_target_project_id = ${intent.target.projectId},
-        max_runtime_mode = ${intent.maxRuntimeMode}, max_interaction_mode = ${intent.maxInteractionMode},
+        max_runtime_mode = ${intent.maxRuntimeMode}, max_interaction_mode = ${intent.maxInteractionMode}, next_retry_at = NULL,
         claimed_target_thread_id = ${intent.target.threadId}, delivery_receipt_id = ${intent.receipt ?? null},
         pending_retarget_json = NULL, cancellation_kind = NULL, cancel_requested_at = NULL, cancel_requested_generation = NULL,
         updated_at = ${DateTime.formatIso(yield* DateTime.now)}
@@ -1218,12 +1222,27 @@ const make = Effect.gen(function* () {
             boundAt: wake.createdAt,
           });
           if (outcome === "acknowledged") return { ...prior, status: "observed" };
+          if (outcome === "retry_scheduled") {
+            // Keep the generation and target pinned while waiting for the next peer probe.
+            const next = yield* nextBackoffIso(row.attempt_count);
+            yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'pending', next_retry_at = ${next},
+              delivery_receipt_id = NULL, updated_at = ${now} WHERE event_key = ${key}
+            `.pipe(mapPersistenceError("Failed to schedule inbound retry."));
+            return { ...prior, status: "queued", deliveryReceiptId: null };
+          }
           if (outcome === "unobserved_failed") {
             yield* markBlocked(key, "Inbound wake stopped before provider startup.");
             return { ...prior, status: "blocked" };
           }
           return { ...prior, status: "queued" };
         }
+        if (
+          row?.state === "pending" &&
+          generation === highest &&
+          row.next_retry_at &&
+          row.next_retry_at > now
+        )
+          return { ...prior, status: "queued", deliveryReceiptId: null };
         if (row?.state === "blocked" && generation === highest)
           return { ...prior, status: "blocked" };
 
@@ -1444,6 +1463,7 @@ const make = Effect.gen(function* () {
       !active ||
       active.target.environmentId !== target.environmentId ||
       row.cancel_requested_generation !== null ||
+      (row.state === "superseding" && (yield* pendingVerification(row))) ||
       row.state === "cancelling"
     ) {
       const reason: LeadWakeCancelReason = final ? "final" : "transfer";
@@ -1589,6 +1609,12 @@ const make = Effect.gen(function* () {
           .pipe(mapPersistenceError("Failed to verify remote generation."));
         if (active?.generation !== plan.generation) return;
         if (response._tag === "Failure") {
+          // Don't back off a stronger probe requested while this call was in flight.
+          if (
+            row.required_runtime_mode !== plan.modes.requiredRuntimeMode ||
+            row.required_interaction_mode !== plan.modes.requiredInteractionMode
+          )
+            return;
           const err = response.failure;
           if (
             row.state === "superseding" &&
@@ -2673,8 +2699,9 @@ const make = Effect.gen(function* () {
         Queue.offer(drainSignal, undefined).pipe(Effect.asVoid),
       );
       yield* leadSupervision.registerRotationHook(fenceRotationInLock);
-      yield* leadSupervision.registerModeDetachHook(({ cancellingEventKeys: keys }) =>
+      yield* leadSupervision.registerModeDetachHook(({ cancellingEventKeys: keys, drainRemote }) =>
         Effect.forEach(keys, cancelInLock, { discard: true }).pipe(
+          Effect.tap(() => (drainRemote ? Queue.offer(drainSignal, undefined) : Effect.void)),
           Effect.catch((cause) =>
             Effect.logWarning("Supervisor wake cancellation deferred", { cause }),
           ),

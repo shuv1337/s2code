@@ -39,7 +39,7 @@ import {
   isInteractionModeAbove,
   isRuntimeModeAbove,
   type ProviderInteractionMode,
-  type RuntimeMode,
+  RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -133,6 +133,7 @@ export interface LeadRetirementEvent {
 
 export interface LeadModeDetachEvent {
   readonly cancellingEventKeys: ReadonlyArray<string>;
+  readonly drainRemote: boolean;
 }
 
 export interface ThreadSupervisorMatch {
@@ -279,7 +280,7 @@ export class LeadSupervision extends Context.Service<
     readonly registerRetirementHook: (
       hook: (event: LeadRetirementEvent) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
-    /** Registers a hook invoked inside the unified lock immediately after mode-violation detaches invalidate wakes. */
+    /** Runs under the lock after revalidation withdraws wakes or raises their minimum modes. */
     readonly registerModeDetachHook: (
       hook: (event: LeadModeDetachEvent) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
@@ -556,6 +557,9 @@ const make = Effect.gen(function* () {
       if (PeerMcpClient.isPeerLinkChanged(err)) return { kind: "stale" };
       return {
         kind: "cleanup_allowed",
+        linkIdentity,
+        linkAccess: link.access,
+        linkExpiresAtIso,
         reason: err?.code === "capability_denied" ? "capability_denied" : "target_unavailable",
         detail: err?.message ?? "Remote target inspection failed.",
       };
@@ -1940,10 +1944,11 @@ const make = Effect.gen(function* () {
   const runModeDetachHooks = Effect.fnUntraced(function* (
     threadId: ThreadId,
     cancellingEventKeys: ReadonlyArray<string>,
+    drainRemote: boolean,
   ) {
-    if (cancellingEventKeys.length === 0) return;
+    if (!drainRemote && cancellingEventKeys.length === 0) return;
     const hooks = yield* Ref.get(modeDetachHooks);
-    const event: LeadModeDetachEvent = { cancellingEventKeys };
+    const event: LeadModeDetachEvent = { cancellingEventKeys, drainRemote };
     for (const hook of hooks) {
       yield* hook(event).pipe(
         Effect.catchCause((cause) =>
@@ -1960,6 +1965,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     inspected?: RemoteInspectionMap,
   ) {
+    let drainRemote = false;
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
     const txResult = yield* sql
       .withTransaction(
@@ -2022,6 +2028,25 @@ const make = Effect.gen(function* () {
                 if (isModeAboveParent(threadModes, entry)) {
                   yield* detachForModeViolation(edgeRow, parentRef, source);
                 } else if (edgeRow.revalidation_pending_at != null) {
+                  const raiseRuntime = sql.in(
+                    "required_runtime_mode",
+                    RuntimeMode.literals.filter((mode) =>
+                      isRuntimeModeAbove(thread.runtimeMode, mode),
+                    ),
+                  );
+                  const raiseInteraction = sql`required_interaction_mode = 'plan' AND ${thread.interactionMode} = 'default'`;
+                  const raised = yield* sql`
+                    UPDATE shuv_supervisor_deliveries SET next_retry_at = NULL, updated_at = ${nowIso},
+                      required_runtime_mode = CASE WHEN ${raiseRuntime} THEN ${thread.runtimeMode} ELSE required_runtime_mode END,
+                      required_interaction_mode = CASE WHEN ${raiseInteraction} THEN 'default' ELSE required_interaction_mode END
+                    WHERE admission_origin = 'local' AND state = 'dispatched'
+                      AND source_environment_id = ${hereId} AND source_thread_id = ${threadId}
+                      AND recipient_home_environment_id = ${parentRef.homeEnvironmentId} AND recipient_lead_id = ${parentRef.leadId}
+                      AND claimed_target_environment_id = ${parentActive.target.environmentId}
+                      AND (admitted_child_key IS NULL OR (admitted_child_key = ${edgeRow.child_key} AND admitted_edge_revision = ${edgeRow.revision}))
+                      AND (${raiseRuntime} OR (${raiseInteraction})) RETURNING event_key
+                  `.pipe(mapPersistenceError("Failed to raise remote supervisor wake modes."));
+                  drainRemote ||= raised.length > 0;
                   yield* sql`UPDATE shuv_supervision_edges SET revalidation_pending_at = NULL WHERE child_key = ${edgeRow.child_key}`.pipe(
                     mapPersistenceError("Failed to clear remote revalidation marker."),
                   );
@@ -2152,19 +2177,22 @@ const make = Effect.gen(function* () {
         ),
       );
     for (const binding of txResult.retiredBindings) yield* runRetirementHooks(binding);
-    yield* runModeDetachHooks(threadId, txResult.cancellingEventKeys);
+    yield* runModeDetachHooks(threadId, txResult.cancellingEventKeys, drainRemote);
     if (txResult.changed) {
       yield* markCommittedAndPublish();
     }
     return txResult.detached;
   });
 
+  let inspectionSequence = 0;
+  const verifiedSequence = new Map<string, number>();
   const prepareRevalidation = (threadId: ThreadId) =>
     lock.withPermits(1)(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const detached = yield* revalidateEdgesLocked(threadId);
-          return { threadId, detached, parent: yield* remoteParent(threadId) };
+          const parent = yield* remoteParent(threadId);
+          return { threadId, detached, parent, token: ++inspectionSequence };
         }),
       ),
     );
@@ -2180,12 +2208,22 @@ const make = Effect.gen(function* () {
       Effect.uninterruptible(
         Effect.gen(function* () {
           const current = yield* remoteParent(threadId);
+          const key = remoteTargetKey(parent.target);
           if (
+            (verifiedSequence.get(key) ?? 0) > prepared.token ||
             current?.key !== parent.key ||
             !(yield* verifyCachedRemoteLinks([parent.target], inspected))
           )
             return detached;
-          return [...detached, ...(yield* revalidateEdgesLocked(threadId, inspected))];
+          const result = yield* revalidateEdgesLocked(threadId, inspected);
+          const entry = inspected.get(key);
+          if (
+            entry?.kind === "active" &&
+            entry.projectId === parent.target.projectId &&
+            !entry.aboveCeiling
+          )
+            verifiedSequence.set(key, prepared.token);
+          return [...detached, ...result];
         }),
       ),
     );

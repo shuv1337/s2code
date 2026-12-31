@@ -3184,7 +3184,28 @@ describe("SupervisorDelivery", () => {
           expect((yield* delivery.cancelInboundWake(transfer)).status).toBe("cancelled");
           expect(cancelIds).toHaveLength(2);
           expect(cancelIds[1]).not.toBe(cancelIds[0]);
+          const first = yield* deliver(3);
+          const run = (yield* projections.getThreadRecords(targetThread, ["runs"])).runs.find(
+            (r) => r.userMessageId === first.deliveryReceiptId,
+          )!;
+          const now = yield* DateTime.now;
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                id: EventId.make("inbound-failed"),
+                type: "run.updated",
+                threadId: targetThread,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...run, status: "failed", startedAt: null, completedAt: now },
+              },
+            ],
+          });
+          expect((yield* deliver(3)).deliveryReceiptId).toBeNull();
+          expect((yield* deliver(3)).deliveryReceiptId).toBeNull();
+          yield* TestClock.adjust(Duration.minutes(6));
           const returned = yield* deliver(3);
+          expect(returned.deliveryReceiptId).not.toBe(first.deliveryReceiptId);
           expect(returned.claimedGeneration).toBe(3);
           if (!returned.deliveryReceiptId) throw new Error("Missing transfer receipt");
           duringReplacement = MessageId.make(returned.deliveryReceiptId);
@@ -3630,6 +3651,12 @@ describe("SupervisorDelivery", () => {
           claimedGeneration: 1,
           nextRetryAt: expect.any(String),
         });
+        yield* sql`UPDATE shuv_supervisor_deliveries SET required_runtime_mode = 'auto', required_interaction_mode = 'plan'`;
+        yield* supervision.revalidateThreadModes(worker);
+        expect(
+          yield* sql`SELECT required_runtime_mode AS runtime, required_interaction_mode AS interaction,
+            next_retry_at AS retry FROM shuv_supervisor_deliveries`,
+        ).toEqual([{ runtime: "full-access", interaction: "default", retry: null }]);
         yield* engine.dispatch({
           type: "thread.runtime-mode.set",
           commandId: CommandId.make("lower-source"),
@@ -3678,6 +3705,7 @@ describe("SupervisorDelivery", () => {
             .revalidationPending,
         ).toBe(true);
         offline = false;
+        yield* supervision.revalidateThreadModes(worker);
         loseReplacement = true;
         yield* delivery.drain();
         expect(calls.at(-1)).toMatchObject({
@@ -3687,6 +3715,17 @@ describe("SupervisorDelivery", () => {
         expect(
           yield* sql`SELECT claimed_generation, uncertain_replacement_generation FROM shuv_supervisor_deliveries`,
         ).toEqual([{ claimed_generation: 3, uncertain_replacement_generation: 4 }]);
+        offline = true;
+        yield* supervision.revalidateThreadModes(worker);
+        hang = true;
+        yield* TestClock.adjust(Duration.minutes(6));
+        yield* drainHung;
+        expect(calls.at(-1)).toMatchObject({
+          tool: "t3_lead_wake_cancel",
+          arguments: { reason: "transfer", expectedGeneration: 4 },
+        });
+        hang = false;
+        offline = false;
         archived = true;
         expect(yield* supervision.revalidateThreadModes(worker)).toHaveLength(1);
         expect(yield* supervision.getActiveBinding(lead)).toBeNull();
