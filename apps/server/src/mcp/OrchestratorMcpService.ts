@@ -2437,6 +2437,19 @@ const make = Effect.gen(function* () {
           orchestrationCapableInstanceIds.has(provider.instanceId),
       );
       if (drivers.length === 0) {
+        const matchingInstance = input.providers.find(
+          (provider) => String(provider.instanceId) === String(requestedDriver),
+        );
+        if (matchingInstance !== undefined) {
+          return yield* failure(
+            "provider_unavailable",
+            `"${requestedDriver}" is ${
+              orchestrationCapableInstanceIds.has(matchingInstance.instanceId)
+                ? "an available provider instance"
+                : "a registered provider instance"
+            } (driver ${matchingInstance.driver}), not a driver kind. Pass target.providerInstanceId: "${requestedDriver}" instead of target.driverKind.`,
+          );
+        }
         return yield* failure(
           "provider_unavailable",
           `No V2 provider adapter is registered for driver ${requestedDriver}.`,

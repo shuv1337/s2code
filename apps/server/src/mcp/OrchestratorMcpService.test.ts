@@ -9607,6 +9607,91 @@ describe("OrchestratorMcpService thread stop", () => {
     );
 
     it.effect(
+      "suggests providerInstanceId when a driverKind names a registered provider instance",
+      () =>
+        Effect.gen(function* () {
+          const availableInstanceId = ProviderInstanceId.make("codex-work");
+          const availableDriver = ProviderDriverKind.make("codex");
+          const registeredInstanceId = ProviderInstanceId.make("claude-review");
+          const registeredDriver = ProviderDriverKind.make("claudeAgent");
+          const dependencies = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              hasReceipt: () => Effect.succeed(false),
+              hasAcceptedReceipt: () => Effect.succeed(false),
+              assertProviderInstanceEnabled: () => Effect.void,
+              getThreadRecords: (threadId) =>
+                Effect.succeed(
+                  threadId === parentThreadId ? parentProjection([]) : childProjection,
+                ),
+              dispatch: () => Effect.die("an invalid target must not dispatch"),
+            }),
+            ServerSettings.layerTest(),
+            providerRegistryLayer([
+              providerSnapshot({
+                instanceId: availableInstanceId,
+                driver: availableDriver,
+                model: "gpt-5.4",
+              }),
+              providerSnapshot({
+                instanceId: registeredInstanceId,
+                driver: registeredDriver,
+                model: "claude-sonnet-4-6",
+              }),
+            ]),
+            adapterRegistryLayer([availableInstanceId]),
+            Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          );
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            for (const [kind, instanceId, driver] of [
+              ["available", availableInstanceId, availableDriver],
+              ["registered", registeredInstanceId, registeredDriver],
+            ] as const) {
+              const target = yield* decodeTarget({ driverKind: instanceId });
+              const error = yield* service
+                .delegateTask(scope, {
+                  task: "Review the change.",
+                  target,
+                  mode: "async",
+                  clientRequestId: `driver-kind-instance-delegate-${kind}`,
+                })
+                .pipe(Effect.flip);
+              assert.equal(error.code, "provider_unavailable");
+              assert.include(error.message, `${kind} provider instance`);
+              assert.include(error.message, `driver ${driver}`);
+              assert.include(error.message, `target.providerInstanceId: "${instanceId}"`);
+              assert.include(error.message, "target.driverKind");
+              const threadError = yield* service
+                .createThreads(scope, {
+                  threads: [{ prompt: "Review the change.", target }],
+                  clientRequestId: `driver-kind-instance-threads-${kind}`,
+                })
+                .pipe(Effect.flip);
+              assert.equal(threadError.code, "provider_unavailable");
+              assert.equal(threadError.message, error.message);
+            }
+            const unknown = yield* service
+              .delegateTask(scope, {
+                task: "Review the change.",
+                target: yield* decodeTarget({ driverKind: "missingDriver" }),
+                mode: "async",
+                clientRequestId: "driver-kind-missing",
+              })
+              .pipe(Effect.flip);
+            assert.equal(
+              unknown.message,
+              "No V2 provider adapter is registered for driver missingDriver.",
+            );
+          }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+        }),
+    );
+
+    it.effect(
       "reports the dispatch cause instead of the generic wrapper when interrupting fails",
       () =>
         Effect.gen(function* () {
