@@ -33,10 +33,17 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
+import {
+  type RuntimeMode,
+  type ProviderInteractionMode,
+  isRuntimeModeAbove,
+  isInteractionModeAbove,
+} from "@t3tools/contracts/providerPolicy";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -112,6 +119,8 @@ interface DeliveryRow {
   readonly claimed_generation: number | null;
   readonly claimed_target_environment_id: string | null;
   readonly claimed_target_thread_id: string | null;
+  readonly required_runtime_mode: RuntimeMode | null;
+  readonly required_interaction_mode: ProviderInteractionMode | null;
   readonly delivery_receipt_id: string | null;
   readonly attempt_count: number;
   readonly next_retry_at: string | null;
@@ -181,18 +190,14 @@ const wakeCommandId = (rowKey: string, generation: number, attemptCount = 1): Co
 const isReceiptUncommitted = (r: Option.Option<CommandReceiptStore.CommandReceiptV2>): boolean =>
   Option.isNone(r) || r.value.status === "rejected";
 
-const wakeMessageId = (rowKey: string, generation: number): MessageId =>
-  MessageId.make(`message:supervisor-wake:${wakeHash(rowKey)}:g${generation}`);
+const wakeMessageId = (rowKey: string, generation: number, attempt: number): MessageId =>
+  MessageId.make(`message:supervisor-wake:${wakeHash(rowKey)}:g${generation}:a${attempt}`);
 
 const wakeCancelCommandId = (rowKey: string, generation: number, runId: RunId): CommandId =>
   CommandId.make(`server:supervisor-wake-cancel:${wakeHash(rowKey)}:g${generation}:${runId}`);
 
 const isObservedRunStatus = (status: OrchestrationV2Run["status"]): boolean =>
-  status === "preparing" ||
-  status === "starting" ||
-  status === "running" ||
-  status === "waiting" ||
-  status === "completed";
+  status === "running" || status === "waiting" || status === "completed";
 
 const isTerminalTaskStatus = (
   status: OrchestrationV2Subagent["status"],
@@ -322,7 +327,7 @@ const make = Effect.gen(function* () {
         source_environment_id, source_thread_id, event_kind,
         payload_fingerprint, payload_json, state,
         claimed_generation, claimed_target_environment_id,
-        claimed_target_thread_id,
+        claimed_target_thread_id, required_runtime_mode, required_interaction_mode,
         delivery_receipt_id, attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
@@ -435,7 +440,12 @@ const make = Effect.gen(function* () {
     row: DeliveryRow,
     activeBinding: LeadBinding | null,
   ): Effect.fn.Return<
-    "acknowledged" | "reset_pending" | "cancelled" | "unobserved_failed" | "retained",
+    | "acknowledged"
+    | "retry_scheduled"
+    | "reset_pending"
+    | "cancelled"
+    | "unobserved_failed"
+    | "retained",
     never
   > {
     const final = row.state === "cancelling";
@@ -456,11 +466,6 @@ const make = Effect.gen(function* () {
       return cancelled._tag === "Success" ? ("cancelled" as const) : ("retained" as const);
     });
 
-    const finishFailedStart = Effect.fnUntraced(function* () {
-      const result = yield* finishUnobserved(isSuperseded);
-      return result === "cancelled" ? ("unobserved_failed" as const) : result;
-    });
-
     // Incomplete local claim (no target or no receipt recorded) could not have been dispatched.
     if (
       row.claimed_target_environment_id === null ||
@@ -477,6 +482,30 @@ const make = Effect.gen(function* () {
 
     const targetThreadId = ThreadId.make(row.claimed_target_thread_id);
     const receiptMessageId = MessageId.make(row.delivery_receipt_id);
+    const finishFailedStart = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+      if (!isSuperseded) {
+        const items = yield* projections
+          .getThreadRecords(targetThreadId, ["turnItems"], {
+            turnItemTypes: ["error"],
+            turnItemRunIds: [run.id],
+          })
+          .pipe(Effect.result);
+        if (items._tag === "Failure") return "retained" as const;
+        if (latestRootProviderFailure(run, items.success.turnItems)?.class !== "validation_error") {
+          const retry = yield* Effect.exit(
+            recordRetryBackoff(
+              row.event_key,
+              row.attempt_count,
+              "Supervisor wake failed before provider start.",
+            ),
+          );
+          return retry._tag === "Success" ? ("retry_scheduled" as const) : ("retained" as const);
+        }
+      }
+      const result = yield* finishUnobserved(isSuperseded);
+      return result === "cancelled" ? ("unobserved_failed" as const) : result;
+    });
+
     const threadOpt = yield* projections.findThread(targetThreadId).pipe(
       Effect.asSome,
       Effect.catchCause((cause) =>
@@ -612,13 +641,13 @@ const make = Effect.gen(function* () {
           (rereadRun.status === "failed" || rereadRun.status === "interrupted") &&
           rereadRun.startedAt === null
         ) {
-          return yield* finishFailedStart();
+          return yield* finishFailedStart(rereadRun);
         }
         return "retained";
       }
       if (run.status === "cancelled") return yield* finishUnobserved(isSuperseded);
       if (run.status === "failed" || run.status === "interrupted") {
-        if (run.startedAt === null) return yield* finishFailedStart();
+        if (run.startedAt === null) return yield* finishFailedStart(run);
         const ackExit = yield* Effect.exit(markAcknowledged(row.event_key));
         return ackExit._tag === "Success" ? "acknowledged" : "retained";
       }
@@ -657,13 +686,13 @@ const make = Effect.gen(function* () {
         source_environment_id, source_thread_id, event_kind,
         payload_fingerprint, payload_json, state,
         claimed_generation, claimed_target_environment_id,
-        claimed_target_thread_id,
+        claimed_target_thread_id, required_runtime_mode, required_interaction_mode,
         delivery_receipt_id, attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
       WHERE recipient_home_environment_id = ${event.lead.homeEnvironmentId}
         AND recipient_lead_id = ${event.lead.leadId}
-        AND state IN ('dispatched', 'superseding')
+        AND state IN ('dispatched', 'cancelling', 'superseding')
         AND (claimed_generation IS NULL OR claimed_generation != ${event.nextBinding.generation})
     `.pipe(
       Effect.catchCause((cause) =>
@@ -700,8 +729,12 @@ const make = Effect.gen(function* () {
     const generation = activeBinding.generation;
     const nextAttempt = row.attempt_count + 1;
     const commandId = wakeCommandId(row.event_key, generation, nextAttempt);
-    const messageId = wakeMessageId(row.event_key, generation);
+    const messageId = wakeMessageId(row.event_key, generation, nextAttempt);
 
+    if (payload.source.environmentId !== hereId) {
+      yield* markBlocked(row.event_key, "Remote supervisor wake sources are unavailable.");
+      return;
+    }
     const source = yield* projections.getThreadShell(payload.source.threadId).pipe(Effect.result);
     if (source._tag === "Failure" || source.success === null) {
       yield* recordRetryBackoff(
@@ -711,7 +744,16 @@ const make = Effect.gen(function* () {
       );
       return;
     }
-    const { runtimeMode, interactionMode } = source.success;
+    const runtimeMode =
+      row.required_runtime_mode !== null &&
+      isRuntimeModeAbove(row.required_runtime_mode, source.success.runtimeMode)
+        ? row.required_runtime_mode
+        : source.success.runtimeMode;
+    const interactionMode =
+      row.required_interaction_mode !== null &&
+      isInteractionModeAbove(row.required_interaction_mode, source.success.interactionMode)
+        ? row.required_interaction_mode
+        : source.success.interactionMode;
     const refused = yield* Ref.make(false);
     yield* sql`
       UPDATE shuv_supervisor_deliveries
@@ -743,9 +785,7 @@ const make = Effect.gen(function* () {
           explicitQueue: true,
           createdBy: "agent",
           creationSource: "mcp",
-          ...(payload.source.environmentId === hereId
-            ? { senderThreadId: payload.source.threadId }
-            : {}),
+          senderThreadId: payload.source.threadId,
         })
         .pipe(
           Effect.provideService(DispatchMinTargetModes, {
@@ -862,12 +902,20 @@ const make = Effect.gen(function* () {
               return null;
             }
             // An ordinary detach preserves the original logical recipient of admitted work.
-            const activeBinding =
+            const binding = yield* (
               supervisor.success !== null && sameLeadRef(supervisor.success.parentLead, recipient)
-                ? supervisor.success.parentActiveBinding
-                : yield* leadSupervision
-                    .getActiveBinding(recipient)
-                    .pipe(mapPersistenceError("Failed to resolve active supervisor binding."));
+                ? Effect.succeed(supervisor.success.parentActiveBinding)
+                : leadSupervision.getActiveBinding(recipient)
+            ).pipe(Effect.result);
+            if (binding._tag === "Failure") {
+              yield* recordRetryBackoff(
+                eventKey,
+                row.attempt_count + 1,
+                "Could not verify supervisor binding.",
+              );
+              return null;
+            }
+            const activeBinding = binding.success;
             if (activeBinding === null) {
               const nextAttempt = row.attempt_count + 1;
               const nextRetryAt = yield* nextBackoffIso(nextAttempt);
@@ -903,7 +951,7 @@ const make = Effect.gen(function* () {
         source_environment_id, source_thread_id, event_kind,
         payload_fingerprint, payload_json, state,
         claimed_generation, claimed_target_environment_id,
-        claimed_target_thread_id,
+        claimed_target_thread_id, required_runtime_mode, required_interaction_mode,
         delivery_receipt_id, attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries
@@ -1454,7 +1502,7 @@ const make = Effect.gen(function* () {
           const matching = yield* sql<{ readonly event_key: string }>`
             SELECT event_key
             FROM shuv_supervisor_deliveries
-            WHERE state = 'dispatched'
+            WHERE state IN ('dispatched', 'cancelling', 'superseding')
               AND claimed_target_environment_id = ${hereId}
               AND claimed_target_thread_id = ${event.threadId}
               AND delivery_receipt_id = ${event.payload.userMessageId}
@@ -1844,7 +1892,7 @@ const make = Effect.gen(function* () {
         source_environment_id, source_thread_id, event_kind,
         payload_fingerprint, payload_json, state,
         claimed_generation, claimed_target_environment_id,
-        claimed_target_thread_id,
+        claimed_target_thread_id, required_runtime_mode, required_interaction_mode,
         delivery_receipt_id, attempt_count, next_retry_at, last_error,
         created_at, updated_at
       FROM shuv_supervisor_deliveries

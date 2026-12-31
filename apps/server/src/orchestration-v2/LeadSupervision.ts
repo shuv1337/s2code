@@ -451,6 +451,16 @@ const make = Effect.gen(function* () {
     return info;
   });
 
+  const supersedeDeliveries = (lead: LeadRef, nowIso: IsoDateTime) =>
+    sql`
+    UPDATE shuv_supervisor_deliveries
+    SET state = 'superseding', cancellation_kind = 'transfer', updated_at = ${nowIso}
+    WHERE recipient_home_environment_id = ${lead.homeEnvironmentId}
+      AND recipient_lead_id = ${lead.leadId}
+      AND claimed_target_environment_id = ${hereId}
+      AND state = 'dispatched'
+  `.pipe(mapPersistenceError("Failed to fence old supervisor deliveries."));
+
   const queryActiveBinding = Effect.fnUntraced(function* (lead: LeadRef) {
     const rows = yield* sql<LeadBindingRow>`
       SELECT home_environment_id, lead_id, generation, role, target_environment_id,
@@ -891,15 +901,8 @@ const make = Effect.gen(function* () {
                           state: "active",
                           boundAt: nowIso,
                         };
+                        if (latest !== null) yield* supersedeDeliveries(command.lead, nowIso);
                         if (active !== null) {
-                          yield* sql`
-                            UPDATE shuv_supervisor_deliveries
-                            SET state = 'superseding', cancellation_kind = 'transfer', updated_at = ${nowIso}
-                            WHERE recipient_home_environment_id = ${command.lead.homeEnvironmentId}
-                              AND recipient_lead_id = ${command.lead.leadId}
-                              AND claimed_target_environment_id = ${hereId}
-                              AND state = 'dispatched'
-                          `.pipe(mapPersistenceError("Failed to fence old supervisor deliveries."));
                           rotation = {
                             lead: command.lead,
                             previousBinding: { ...active, state: "retired", retiredAt: nowIso },
@@ -1226,6 +1229,7 @@ const make = Effect.gen(function* () {
                           WHERE home_environment_id = ${active.lead.homeEnvironmentId}
                             AND lead_id = ${active.lead.leadId} AND generation = ${active.generation}
                         `.pipe(mapPersistenceError("Failed to retire lead binding."));
+                        yield* supersedeDeliveries(command.lead, nowIso);
                         const detachedChildren = yield* detachDirectChildren(command.lead, nowIso);
                         committed = {
                           commandId: command.commandId,
@@ -1327,6 +1331,7 @@ const make = Effect.gen(function* () {
                     WHERE home_environment_id = ${activeBinding.lead.homeEnvironmentId}
                       AND lead_id = ${activeBinding.lead.leadId} AND generation = ${activeBinding.generation}
                   `.pipe(mapPersistenceError("Failed to retire removed thread lead binding."));
+                  yield* supersedeDeliveries(activeBinding.lead, nowIso);
                   detached.push(...(yield* detachDirectChildren(activeBinding.lead, nowIso)));
                   changed = true;
                 }

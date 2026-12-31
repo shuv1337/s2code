@@ -338,7 +338,6 @@ describe("runMigrations", () => {
         yield* runMigrations();
         const upstreamBefore = yield* history;
 
-        yield* sql`ALTER TABLE shuv_supervision_edges DROP COLUMN revalidation_pending_at`;
         yield* sql`DROP TABLE shuv_supervisor_deliveries`;
         yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 12`;
 
@@ -419,7 +418,7 @@ describe("runMigrations", () => {
         const dispatchedPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN
           SELECT event_key FROM shuv_supervisor_deliveries
-          WHERE state = 'dispatched'
+          WHERE state IN ('dispatched', 'cancelling', 'superseding')
             AND recipient_home_environment_id = 'env-1'
             AND recipient_lead_id = 'lead-a'
         `;
@@ -439,17 +438,22 @@ describe("runMigrations", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations();
         const upstream = yield* history;
-        yield* sql`ALTER TABLE shuv_supervision_edges DROP COLUMN revalidation_pending_at`;
         yield* sql`DROP TABLE shuv_supervisor_deliveries`;
         yield* sql`DELETE FROM ${sql(FORK_MIGRATIONS_TABLE)} WHERE migration_id >= 13`;
         yield* supervisorDelivery0012;
         yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, provider_instance_id, runtime_mode,
+            interaction_mode, created_at, updated_at, payload_json
+          ) VALUES ('child', 'project', 'Child', 'codex', 'codex', 'auto', 'default', 't', 't', '{}')
+        `;
+        yield* sql`
         INSERT INTO shuv_supervisor_deliveries (
           event_key, recipient_home_environment_id, recipient_lead_id, source_environment_id,
           source_thread_id, event_kind, payload_fingerprint, payload_json, state,
-          claimed_target_thread_id, delivery_receipt_id, created_at, updated_at
+          claimed_target_environment_id, claimed_target_thread_id, delivery_receipt_id, created_at, updated_at
         ) VALUES ('wake', 'home', 'lead', 'home', 'child', 'completion', 'hash', '{}',
-          'dispatched', 'target', 'receipt', 't', 't')
+          'dispatched', 'home', 'target', 'receipt', 't', 't')
       `;
         yield* runMigrations();
         assert.deepStrictEqual(yield* runMigrations(), []);
@@ -463,13 +467,12 @@ describe("runMigrations", () => {
             {
               state: "dispatched",
               delivery_receipt_id: "receipt",
-              required_runtime_mode: null,
-              required_interaction_mode: null,
+              required_runtime_mode: "auto",
+              required_interaction_mode: "default",
               cancellation_kind: null,
             },
           ],
         );
-        yield* sql`SELECT revalidation_pending_at FROM shuv_supervision_edges`;
         yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'superseding', cancellation_kind = 'transfer'`;
         yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling', cancellation_kind = 'final',
         required_runtime_mode = 'auto', required_interaction_mode = 'default'`;

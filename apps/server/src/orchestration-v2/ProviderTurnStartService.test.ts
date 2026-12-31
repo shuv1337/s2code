@@ -179,6 +179,7 @@ function startWithMissingWorktree(
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        SqlitePersistence.layerMemory.pipe(Layer.orDie),
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: () => Effect.succeed({ status: "no-script" }),
         }),
@@ -1369,7 +1370,8 @@ function makeLocalCommandHarness(input: {
       Effect.succeed({
         cwd: thread.worktreePath ?? "/tmp/native-account-command",
         runtimeMode: thread.runtimeMode,
-      } as never),
+        interactionMode: thread.interactionMode,
+      }),
   );
   const updateWorktreeSubmodules = vi.fn<
     GitWorkflow.GitWorkflowService["Service"]["updateWorktreeSubmodules"]
@@ -1473,6 +1475,7 @@ function makeLocalCommandHarness(input: {
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        SqlitePersistence.layerMemory.pipe(Layer.orDie),
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({
           prepareProviderHandoff,
         }),

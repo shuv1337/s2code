@@ -48,6 +48,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
@@ -69,6 +70,7 @@ import {
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
+import { readSupervisorWakeGate, WAKE_WITHDRAWN } from "./SupervisorWakeGate.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectOrchestration from "./ProjectOrchestration.ts";
@@ -550,9 +552,11 @@ export const layer: Layer.Layer<
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | TaskFolders.TaskFolders
   | ThreadWorktreeRestore
+  | SqlClient.SqlClient
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
@@ -1790,6 +1794,34 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      const checkWake = readSupervisorWakeGate(
+        sql,
+        threadId,
+        run.userMessageId,
+        resolvedRuntimePolicy,
+      );
+      const refuseWake = (message: string, now: DateTime.Utc) =>
+        writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "supervisor-wake-refused",
+          status: "failed",
+          now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Supervisor wake could not start",
+            failure: makeProviderFailure({ class: "validation_error", message }),
+          },
+        });
+      const wake = yield* checkWake;
+      if (wake?.refusal !== undefined) {
+        yield* refuseWake(wake.refusal, yield* DateTime.now);
+        return;
+      }
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );
@@ -3536,8 +3568,8 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: now,
         startedModes: {
-          runtimeMode: projection.thread.runtimeMode,
-          interactionMode: projection.thread.interactionMode,
+          runtimeMode: resolvedRuntimePolicy.runtimeMode,
+          interactionMode: resolvedRuntimePolicy.interactionMode,
         },
       };
       const runningRootNode: OrchestrationV2ExecutionNode = {
@@ -3685,6 +3717,14 @@ export const layer: Layer.Layer<
               payload: item,
             });
           }
+        }
+      }
+      // Session setup can outlive a lead rotation or withdrawal.
+      if (wake !== undefined) {
+        const current = yield* checkWake;
+        if (current === undefined || current.refusal !== undefined) {
+          yield* refuseWake(current?.refusal ?? WAKE_WITHDRAWN, yield* DateTime.now);
+          return;
         }
       }
       const runningWrite = yield* eventSink.writeIfRunCurrent({

@@ -4,8 +4,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
-  yield* sql`ALTER TABLE shuv_supervision_edges ADD COLUMN revalidation_pending_at TEXT`;
-
   // SQLite needs a table rebuild to widen the delivery state CHECK.
   yield* sql`ALTER TABLE shuv_supervisor_deliveries RENAME TO shuv_supervisor_deliveries_0012`;
   yield* sql`
@@ -45,6 +43,14 @@ export default Effect.gen(function* () {
     SELECT * FROM shuv_supervisor_deliveries_0012
   `;
   yield* sql`DROP TABLE shuv_supervisor_deliveries_0012`;
+  yield* sql`
+    UPDATE shuv_supervisor_deliveries AS wake
+    SET required_runtime_mode = source.runtime_mode,
+        required_interaction_mode = source.interaction_mode
+    FROM orchestration_v2_projection_threads AS source
+    WHERE wake.state = 'dispatched' AND wake.source_thread_id = source.thread_id
+      AND wake.source_environment_id = wake.claimed_target_environment_id
+  `;
 
   yield* sql`
     CREATE INDEX shuv_supervisor_deliveries_pending_retry_idx
@@ -55,7 +61,7 @@ export default Effect.gen(function* () {
   yield* sql`
     CREATE INDEX shuv_supervisor_deliveries_dispatched_lead_idx
     ON shuv_supervisor_deliveries (recipient_home_environment_id, recipient_lead_id, claimed_generation)
-    WHERE state = 'dispatched'
+    WHERE state IN ('dispatched', 'cancelling', 'superseding')
   `;
 
   yield* sql`
