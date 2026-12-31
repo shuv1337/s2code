@@ -263,6 +263,7 @@ const withoutTreeDataPayloads = (tree: string) =>
 
 // The broker waits 15s for the host; a snapshot, retry included, answers well before.
 const SNAPSHOT_TIMEOUT_MS = 10_000;
+const SNAPSHOT_PAGE_CHANGE_RETRY_MS = 100;
 const FRAME_ANSWER_MS = 1_000;
 const CATCH_UP_FRAMES = 30;
 const CATCH_UP_LIMIT_MS = 2_000;
@@ -270,11 +271,11 @@ const CATCH_UP_LIMIT_MS = 2_000;
 // Include password and CSS-masked text in open shadow roots, normalized like accessible text.
 const DOTTED_SCRIPT = rawAsset("preview/maskedText.raw.js");
 
-const pageChanged = () =>
-  new ServerBrowserOperationError({
-    tag: "PreviewAutomationExecutionError",
-    message: "The page changed while capturing its snapshot. Take another snapshot.",
-  });
+class SnapshotPageChanged extends Schema.TaggedError<SnapshotPageChanged>()("SnapshotPageChanged", {
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+const isSnapshotPageChanged = Schema.is(SnapshotPageChanged);
 
 type SnapshotStage = typeof PreviewAutomationSnapshotStage.Type;
 
@@ -287,13 +288,13 @@ interface SnapshotStages {
   readonly timedOut: Set<SnapshotStage>;
 }
 
-const snapshotTimedOut = (stages?: SnapshotStages) =>
+const snapshotTimedOut = (stages: SnapshotStages, timeoutMs: number) =>
   new ServerBrowserOperationError({
     tag: "PreviewAutomationTimeoutError",
-    message: `Snapshot capture timed out after ${SNAPSHOT_TIMEOUT_MS}ms. Try the snapshot again.`,
+    message: `Snapshot capture timed out after ${timeoutMs}ms. Try the snapshot again.`,
     detail: {
-      timeoutMs: SNAPSHOT_TIMEOUT_MS,
-      pendingStages: stages ? [...new Set([...stages.timedOut, ...stages.running.keys()])] : [],
+      timeoutMs,
+      pendingStages: [...new Set([...stages.timedOut, ...stages.running.keys()])],
     },
   });
 
@@ -305,6 +306,20 @@ const frameUnanswered = () =>
   });
 
 const isTimeout = (cause: unknown) => cause instanceof Error && cause.name === "TimeoutError";
+
+const NAVIGATION_TEARDOWN =
+  /^[^\n]*\b(?:execution context was destroyed|frame was detached|cannot find (?:execution )?context)\b/i;
+const TAB_GONE =
+  /^[^\n]*\b(?:(?:target|session|page|context|browser) (?:(?:has been|was|is) )?closed|(?:page|target) (?:has )?crashed)\b/i;
+
+const isTerminalSnapshotFailure = (cause: unknown) =>
+  isTimeout(cause) ||
+  isBrowserControlInterrupted(cause) ||
+  (isServerBrowserOperationError(cause) && cause.tag === "PreviewAutomationTimeoutError") ||
+  (cause instanceof Error &&
+    (cause.name === "AbortError" ||
+      cause.name === "TargetClosedError" ||
+      TAB_GONE.test(cause.message)));
 
 const VALUE_TOO_LONG = "A password field holds a value too long to hide, so no snapshot was taken.";
 
@@ -355,7 +370,7 @@ const openReaders = async (page: Page, cdp: CDPSession) => {
         ...(node.childFrames ?? []).flatMap(ids),
       ];
       // A frame Playwright knows but this session doesn't would go unread.
-      if (ids(frameTree).length !== owned.length) throw pageChanged();
+      if (ids(frameTree).length !== owned.length) throw new SnapshotPageChanged();
       return Promise.all(
         ids(frameTree).map(async (frameId) => {
           const world = await session.send("Page.createIsolatedWorld", {
@@ -376,7 +391,7 @@ const openReaders = async (page: Page, cdp: CDPSession) => {
               expression: DOTTED_SCRIPT,
               returnByValue: true,
             });
-            if (exceptionDetails) throw pageChanged();
+            if (exceptionDetails) throw new SnapshotPageChanged();
             return result.value as Array<string>;
           }),
         ),
@@ -408,11 +423,11 @@ const openReaders = async (page: Page, cdp: CDPSession) => {
     read: async (before?: ReadonlyArray<unknown>) => {
       const now = page.frames();
       if (now.length !== frames.length || now.some((frame, i) => frame !== frames[i])) {
-        throw pageChanged();
+        throw new SnapshotPageChanged();
       }
       return Promise.all(
         readers.map((reader, i) => {
-          if (i === 0) return reader.read().catch(() => Promise.reject(pageChanged()));
+          if (i === 0) return reader.read();
           return before && !before[i] ? undefined : answered(reader.read());
         }),
       );
@@ -494,13 +509,15 @@ const EXPOSED_ELEMENTS =
 const hasRefs = (tree: string) => /\[ref=(?:f\d+)?e\d+\]/.test(tree);
 
 const readSnapshotTree = async (page: Page, deadline: number) => {
-  const snapshot = (root: Page | Locator) =>
-    root.ariaSnapshot({
+  const snapshot = (root: Page | Locator) => {
+    const remainingMs = deadline - performance.now();
+    return root.ariaSnapshot({
       mode: "ai",
       boxes: true,
       // Leave time for the second frame read if Playwright waits for an iframe.
-      timeout: Math.max(1, deadline - Date.now() - 2_000),
+      timeout: Math.max(1, remainingMs - Math.min(2_000, remainingMs / 2)),
     });
+  };
   const fromPage = async (pruneHidden: boolean) => {
     const raw = await snapshot(page);
     const exposed = pruneHidden ? withoutAriaHidden(raw) : raw;
@@ -895,6 +912,9 @@ type SnapshotInput = {
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
   readonly networkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
   readonly actionTimeline: PreviewAutomationSnapshot["actionTimeline"];
+  /** The monotonic request deadline includes time spent waiting for the tab. */
+  readonly deadlineMs?: number | undefined;
+  readonly assertActive?: (() => void) | undefined;
 };
 
 /** The scale a page renders at and its viewport in device-independent pixels. */
@@ -919,7 +939,15 @@ const capture = async (
   deadline: number,
   stages: SnapshotStages,
   metadataOnly: boolean,
+  assertActive: () => void,
 ) => {
+  const state = refsFor(input.page);
+  invalidateRefs(input.page);
+  const generation = state.generation;
+  const assertCurrent = () => {
+    assertActive();
+    if (state.generation !== generation) throw new SnapshotPageChanged();
+  };
   const { running } = stages;
   const track = async <A>(stage: SnapshotStage, operation: () => Promise<A>) => {
     running.set(stage, (running.get(stage) ?? 0) + 1);
@@ -929,6 +957,15 @@ const capture = async (
       return result;
     } catch (cause) {
       if (isTimeout(cause)) stages.timedOut.add(stage);
+      if (
+        !input.page.isClosed?.() &&
+        !isTerminalSnapshotFailure(cause) &&
+        !isSnapshotPageChanged(cause) &&
+        (state.generation !== generation ||
+          (cause instanceof Error && NAVIGATION_TEARDOWN.test(cause.message)))
+      ) {
+        throw new SnapshotPageChanged({ cause });
+      }
       throw cause;
     } finally {
       const count = (running.get(stage) ?? 1) - 1;
@@ -938,13 +975,11 @@ const capture = async (
   };
   const { renderScale, viewport } = await track("metrics", () => renderingOf(input));
   // A late metrics reply must not begin a capture after viewers have resumed.
-  if (Date.now() >= deadline) throw snapshotTimedOut();
+  assertCurrent();
   const scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * renderScale));
-  const state = refsFor(input.page);
-  invalidateRefs(input.page);
-  const generation = state.generation;
   const { readers, read } = await track("frames", () => openReaders(input.page, input.cdp));
   const before = await track("frames", () => read());
+  assertCurrent();
   // Bracket the tree with value reads to detect changes; await tree completion before retrying failed captures.
   const pageAndScreenshot = Promise.all([
     track(
@@ -979,7 +1014,7 @@ const capture = async (
   ]);
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
-    throw pageChanged();
+    throw new SnapshotPageChanged();
   const dotted = dottedPattern(after.flatMap((values) => values ?? []));
   // Unread frames can expose values only if their content appears in the tree.
   const unread = readers.flatMap((reader, i) => (after[i] ? [] : reader.frames));
@@ -988,13 +1023,13 @@ const capture = async (
     const iframe = await track("frames", () =>
       input.page.locator(`aria-ref=${ref}`).elementHandle({ timeout: 2_000 }),
     );
-    if (!iframe) throw pageChanged();
+    if (!iframe) throw new SnapshotPageChanged();
     const frame = await track("frames", () => iframe.contentFrame());
     void iframe.dispose().catch(Function.constVoid);
     if (frame && unread.includes(frame)) throw frameUnanswered();
   }
   const [page, { full, data }] = await pageAndScreenshot;
-  if (state.generation !== generation) throw pageChanged();
+  assertCurrent();
   const mask = (text: string) => (dotted ? text.replace(dotted, MASKED_VALUE) : text);
   // Redacted before the cut, so a payload crossing it can't leave its start showing, and before
   // masking, which could hide the `data:` scheme behind a password value's dots.
@@ -1031,26 +1066,67 @@ const capture = async (
 const snapshotTurns = new WeakMap<Page, number>();
 
 const runSnapshot = async (input: SnapshotInput, metadataOnly: boolean) => {
-  const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
+  const startedAt = performance.now();
+  const timeoutMs = Math.min(
+    SNAPSHOT_TIMEOUT_MS,
+    Math.max(1, Math.floor((input.deadlineMs ?? Infinity) - startedAt)),
+  );
+  const deadline = startedAt + timeoutMs;
   const stages: SnapshotStages = { running: new Map(), timedOut: new Set() };
+  const assertActive = () => {
+    input.assertActive?.();
+    if (input.page.isClosed?.()) {
+      throw new BrowserControlInterrupted({
+        reason: "closed",
+        message: "This browser tab is closed.",
+      });
+    }
+    if (performance.now() >= deadline) throw snapshotTimedOut(stages, timeoutMs);
+  };
+  assertActive();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(snapshotTimedOut(stages)), SNAPSHOT_TIMEOUT_MS);
+    timer = setTimeout(() => reject(snapshotTimedOut(stages, timeoutMs)), timeoutMs);
   });
   const turn = (snapshotTurns.get(input.page) ?? 0) + 1;
   snapshotTurns.set(input.page, turn);
-  // Retry only before the deadline and the next snapshot, whose refs a later retry would revoke.
-  const captured = capture(input, deadline, stages, metadataOnly).catch((cause: unknown) =>
-    Date.now() < deadline &&
-    snapshotTurns.get(input.page) === turn &&
-    !(cause instanceof Error && cause.message === VALUE_TOO_LONG)
-      ? capture(input, deadline, stages, metadataOnly)
-      : Promise.reject(cause),
+  const captured = capture(input, deadline, stages, metadataOnly, assertActive).catch(
+    async (cause: unknown) => {
+      // A newer snapshot owns the refs; a retry would revoke them.
+      if (
+        snapshotTurns.get(input.page) !== turn ||
+        isTerminalSnapshotFailure(cause) ||
+        (cause instanceof Error && cause.message === VALUE_TOO_LONG)
+      ) {
+        throw cause;
+      }
+      assertActive();
+      if (isSnapshotPageChanged(cause)) {
+        // CDP and Playwright can briefly disagree about the document during a navigation.
+        const settleMs = Math.min(
+          SNAPSHOT_PAGE_CHANGE_RETRY_MS,
+          Math.floor((deadline - performance.now()) / 2),
+        );
+        if (settleMs > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, settleMs));
+          assertActive();
+          if (snapshotTurns.get(input.page) !== turn) throw cause;
+        }
+      }
+      return capture(input, deadline, stages, metadataOnly, assertActive);
+    },
   );
   try {
     return await Promise.race([captured, expired]);
   } catch (cause) {
-    throw isTimeout(cause) ? snapshotTimedOut(stages) : cause;
+    if (isSnapshotPageChanged(cause)) {
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: "The page changed while capturing its snapshot. Take another snapshot.",
+        cause,
+      });
+    }
+    throw isTimeout(cause) ? snapshotTimedOut(stages, timeoutMs) : cause;
   } finally {
     clearTimeout(timer);
   }
