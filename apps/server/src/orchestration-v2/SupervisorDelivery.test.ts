@@ -200,6 +200,15 @@ const workerSubject = (
   threadId,
 });
 
+const edge = (c: string, t: ThreadId, p: LeadRef | null, ep: LeadRef | null = null, r = 0) => ({
+  type: "supervision.reparent" as const,
+  commandId: CommandId.make(c),
+  child: workerSubject(t),
+  expectedParent: ep,
+  expectedRevision: NonNegativeInt.make(r),
+  parent: p,
+});
+
 describe("SupervisorDelivery", () => {
   it.effect(
     "deduplicates wakes across steered/restarted runs, rejects payload conflicts, and fences rotation from gen 1 to gen 2",
@@ -2269,6 +2278,7 @@ describe("SupervisorDelivery", () => {
             expectedThread: null,
             target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: remoteAT1 },
           });
+          yield* supervision.dispatch(edge("cmd:ce-adopt", workerThread, lead1));
 
           const key1 = supervisorWakeEventKey({
             sourceEnvironmentId: HOME_ENV,
@@ -2367,6 +2377,7 @@ describe("SupervisorDelivery", () => {
           );
 
           // 2. Remote question resolution withdraws queued remote wake via t3_lead_wake_cancel!
+          yield* supervision.dispatch(edge("cmd:ce-det", workerThread, null, lead1, 1));
           const qLead = leadRef("lead:remote-question");
           const remoteAQ = ThreadId.make("thread:remote-a-q");
           yield* supervision.dispatch({
@@ -2615,6 +2626,7 @@ describe("SupervisorDelivery", () => {
             expectedThread: null,
             target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: remoteT1 },
           });
+          yield* supervision.dispatch(edge("cmd:u-adopt", worker, lead));
 
           const key = supervisorWakeEventKey({
             sourceEnvironmentId: HOME_ENV,
@@ -3235,7 +3247,7 @@ describe("SupervisorDelivery", () => {
       const REMOTE_A = EnvironmentId.make("env:remote-r1-a");
       let linkLinkedAt = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
       let remoteInspectReachable = true;
-      let remoteInspectMode: "auto" | "full-access" = "auto";
+      let remoteInspectMode: "auto" | "full-access" = "full-access";
       let deliverBehavior: (
         args: Record<string, unknown>,
       ) => Effect.Effect<LeadWakeDeliverResult, OrchestratorMcpFailure> = () =>
@@ -3371,6 +3383,7 @@ describe("SupervisorDelivery", () => {
             expectedThread: null,
             target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: remoteT1 },
           });
+          yield* supervision.dispatch(edge("cmd:r1-adopt", worker, lead1));
           const key1 = supervisorWakeEventKey({
             sourceEnvironmentId: HOME_ENV,
             sourceThreadId: worker,
@@ -3446,6 +3459,7 @@ describe("SupervisorDelivery", () => {
             expectedThread: null,
             target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: r4t1 },
           });
+          yield* supervision.dispatch(edge("cmd:r4-adopt", worker, lead4, lead1, 1));
           const key4 = supervisorWakeEventKey({
             sourceEnvironmentId: HOME_ENV,
             sourceThreadId: worker,
@@ -3521,6 +3535,7 @@ describe("SupervisorDelivery", () => {
           expect(["dispatched", "acknowledged"]).toContain(afterR4?.state);
           expect(afterR4?.claimedTargetThreadId).toBe(local4);
           expect(afterR4?.claimedGeneration).toBe(3);
+          yield* supervision.dispatch(edge("cmd:r4-det", worker, null, lead4, 2));
 
           // Fix #2 & #5: unfenced not_found rejected, and retiring remote lead withdraws queued wake.
           const lead5 = leadRef("lead:r1-retire-remote");
@@ -3830,6 +3845,10 @@ describe("SupervisorDelivery", () => {
           expect(deliverCalls).toHaveLength(0);
           expect((yield* delivery.getDelivery(key8))?.state).toBe("cancelled");
           expect((yield* supervision.getEdgeForSubject(workerSubject(worker8)))?.parent).toBeNull();
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'dispatched', next_retry_at = NULL WHERE event_key = ${key8}`;
+          yield* delivery.drain();
+          expect(deliverCalls).toHaveLength(0);
+          expect(["cancelling", "cancelled"]).toContain((yield* delivery.getDelivery(key8))?.state);
         }),
       ).pipe(Effect.provide(layerDelivery));
     },

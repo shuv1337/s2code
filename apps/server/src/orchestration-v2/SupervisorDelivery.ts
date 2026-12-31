@@ -1940,13 +1940,17 @@ const make = Effect.gen(function* () {
     const expectedLinkIdentity = current.claimed_peer_link_id ?? undefined;
     const passRevalidationGate = Effect.fnUntraced(function* (attempt: number) {
       if (payload.source.environmentId !== hereId) return true;
-      const read = leadSupervision
-        .getSupervisorForThread(payload.source)
-        .pipe(Effect.orElseSucceed(() => null));
-      const sup = yield* read;
-      if (!sup?.edge.revalidationPending || !sameLeadRef(sup.parentLead, recipient)) return true;
-      yield* leadSupervision.revalidateThreadModes(payload.source.threadId).pipe(Effect.ignore);
-      const after = yield* read;
+      const read = leadSupervision.getSupervisorForThread(payload.source).pipe(Effect.option);
+      let res = yield* read;
+      if (Option.isSome(res) && res.value?.edge.revalidationPending) {
+        yield* leadSupervision.revalidateThreadModes(payload.source.threadId).pipe(Effect.ignore);
+        res = yield* read;
+      }
+      if (Option.isNone(res)) {
+        yield* recordRemoteClaimBackoff(eventKey, attempt, "Failed to verify supervision edge.");
+        return false;
+      }
+      const after = res.value;
       if (!after || !sameLeadRef(after.parentLead, recipient)) {
         yield* markCancelling(eventKey, "final").pipe(
           Effect.andThen(Queue.offer(drainSignal, undefined)),
