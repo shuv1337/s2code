@@ -3,7 +3,7 @@ import type {
   ThreadStructure,
   ThreadStructureVisibleTurnItem,
 } from "@t3tools/client-runtime/state/shell";
-import { orchestratorSessionMarker } from "@t3tools/client-runtime/state/orchestrator-weights";
+import { orchestratorSessionMarker } from "@t3tools/client-runtime/state/orchestrator-status";
 import {
   deriveLatestThreadRun,
   deriveProviderSubagentStatus,

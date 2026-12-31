@@ -337,7 +337,6 @@ import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as WrappedService from "./wrapped/WrappedService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
-import * as OrchestratorWeights from "./orchestration-v2/OrchestratorWeights.ts";
 import * as LeadSupervision from "./orchestration-v2/LeadSupervision.ts";
 import * as ProjectOrchestration from "./orchestration-v2/ProjectOrchestration.ts";
 import * as TriageService from "./triage/TriageService.ts";
@@ -3567,7 +3566,6 @@ const layerWsRpc = (
         );
         const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
         const triage = yield* TriageService.TriageService;
-        const orchestratorWeights = yield* OrchestratorWeights.OrchestratorWeights;
         const leadSupervision = yield* LeadSupervision.LeadSupervision;
         const projectOrchestration = yield* ProjectOrchestration.ProjectOrchestration;
         const hostResources = yield* HostResources.HostResources;
@@ -4520,9 +4518,6 @@ const layerWsRpc = (
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverOpenProjectOrchestrator]: () => projectOrchestration.open(),
-          [WS_METHODS.serverSubscribeOrchestratorWeights]: (_input) => orchestratorWeights.changes,
-          [WS_METHODS.serverClearOrchestratorTrials]: (input) =>
-            orchestratorWeights.clearTrials(input),
           [WS_METHODS.serverGetLeadSupervision]: (_input) => leadSupervision.snapshot(),
           [WS_METHODS.serverSubscribeLeadSupervision]: (_input) => leadSupervision.changes,
           [WS_METHODS.serverDispatchLeadSupervision]: (input) => leadSupervision.dispatch(input),

@@ -74,7 +74,7 @@ import {
   projectOrchestrationKeywords,
   withoutProjectOrchestratorThreads,
 } from "@t3tools/client-runtime/state/project-orchestration";
-import { ORCHESTRATOR_SLASH_COMMANDS } from "@t3tools/client-runtime/state/orchestrator-weights";
+import { ORCHESTRATOR_COMMAND } from "@t3tools/client-runtime/state/orchestrator-status";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -480,9 +480,8 @@ export function CommandPalette(props: {
             kind: "action",
             title: gt`Orchestrator status`,
             ...detail,
-            searchTerms: ORCHESTRATOR_SLASH_COMMANDS.map((command) => `/${command}`),
-            run: () =>
-              navigation.navigate("OrchestratorStatus", { environmentId, section: "orchestrator" }),
+            searchTerms: [`/${ORCHESTRATOR_COMMAND}`],
+            run: () => navigation.navigate("OrchestratorStatus", { environmentId }),
           },
         ];
       }),

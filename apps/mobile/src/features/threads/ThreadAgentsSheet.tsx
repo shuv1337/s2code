@@ -3,7 +3,7 @@ import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { LegendList } from "@legendapp/list/react-native";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
-import { orchestratorAccessLabel } from "@t3tools/client-runtime/state/orchestrator-weights";
+import { orchestratorAccessLabel } from "@t3tools/client-runtime/state/orchestrator-status";
 import {
   deriveThreadSubagentsOverview,
   deriveThreadTurnSubagents,

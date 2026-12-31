@@ -6,7 +6,6 @@ import {
 } from "@t3tools/contracts/leadSupervision";
 import * as LeadSupervision from "../orchestration-v2/LeadSupervision.ts";
 import * as SupervisorDelivery from "../orchestration-v2/SupervisorDelivery.ts";
-import * as OrchestratorWeights from "../orchestration-v2/OrchestratorWeights.ts";
 import * as ProjectOrchestration from "../orchestration-v2/ProjectOrchestration.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -948,9 +947,8 @@ const boxToolkitLayer = (thread: BoxThread, pooled: boolean, options?: BoxOption
       }),
     ),
     Layer.provide(
-      Layer.mergeAll(
+      Layer.merge(
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        Layer.mock(OrchestratorWeights.OrchestratorWeights)({}),
         Layer.mock(ThreadSearch.ThreadSearch)({}),
       ),
     ),
@@ -1299,12 +1297,7 @@ const makeLaptop = (
       ),
       Layer.provide(localProviders),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters(adapters)),
-      Layer.provide(
-        Layer.merge(
-          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-          Layer.mock(OrchestratorWeights.OrchestratorWeights)({}),
-        ),
-      ),
+      Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
       Layer.provide(localProjects),
       Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),

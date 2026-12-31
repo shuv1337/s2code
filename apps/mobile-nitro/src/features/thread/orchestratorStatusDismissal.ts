@@ -2,7 +2,7 @@ import {
   orchestratorStatusDismissalsAtom,
   withOrchestratorStatusDismissed,
   withoutOrchestratorStatusDismissal,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+} from "@t3tools/client-runtime/state/orchestrator-status";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import { freshSessionAtom } from "../../state/composerDrafts.ts";

@@ -86,11 +86,9 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
 import {
   isOrchestratorStatusDismissed,
-  orchestratorComparisonDraft,
   orchestratorStatusDismissalsAtom,
-  type OrchestratorSlashCommand,
   withOrchestratorStatusDismissed,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+} from "@t3tools/client-runtime/state/orchestrator-status";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
@@ -3184,30 +3182,11 @@ export default function ChatView(props: ChatViewProps) {
     selectOrchestratorSession,
   );
   const orchestratorStatusDismissals = useAtomValue(orchestratorStatusDismissalsAtom);
-  const openOrchestratorStatusStable = useStableCallback((command: OrchestratorSlashCommand) => {
-    if (activeThreadKey !== null) openOrchestratorStatusDialog(activeThreadKey, command);
+  const openOrchestratorStatusStable = useStableCallback(() => {
+    if (activeThreadKey !== null) openOrchestratorStatusDialog(activeThreadKey);
   });
-  // Its status UI streams weights while mounted, so it unmounts under Settings and Usage.
   const showsOrchestratorStatus = isOrchestratorThread && !hiddenThread;
   const onOrchestratorCommand = isOrchestratorThread ? openOrchestratorStatusStable : undefined;
-  const draftOrchestratorComparisonStable = useStableCallback(() => {
-    const draft = promptRef.current;
-    const next = orchestratorComparisonDraft(draft);
-    if (
-      next !== null &&
-      // Otherwise the text would join an answer, an approval's feedback or a queued message.
-      (!canRunThreadCommand ||
-        composerRef.current?.insertTextAtEnd(next.slice(draft.trimEnd().length)) !== true)
-    ) {
-      toastManager.add({
-        type: "error",
-        title: gt`Unable to add to chat`,
-        description: gt`The composer is busy; try again once it is ready.`,
-      });
-      return;
-    }
-    scheduleComposerFocusStable();
-  });
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
   const cancelHeldSendStable = useStableCallback(() => {
@@ -3285,8 +3264,7 @@ export default function ChatView(props: ChatViewProps) {
               environmentId,
               runtimeMode: storedRuntimeMode,
               pendingRuntimeMode,
-              onOpenDetails: () => openOrchestratorStatusStable("orchestrator"),
-              onDraftComparison: draftOrchestratorComparisonStable,
+              onOpenDetails: openOrchestratorStatusStable,
               onDismiss: () =>
                 appAtomRegistry.update(orchestratorStatusDismissalsAtom, (dismissals) =>
                   withOrchestratorStatusDismissed(dismissals, routeThreadKey, {
@@ -5151,7 +5129,6 @@ export default function ChatView(props: ChatViewProps) {
           environmentId={environmentId}
           runtimeMode={storedRuntimeMode}
           pendingRuntimeMode={pendingRuntimeMode}
-          onDraftComparison={draftOrchestratorComparisonStable}
           onOpenThread={onOpenRelatedThreadStable}
         />
       ) : null}

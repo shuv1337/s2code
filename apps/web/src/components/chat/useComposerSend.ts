@@ -24,10 +24,7 @@ import {
   withMessageContext,
   makeThreadErrorSetter,
 } from "../ChatView.logic";
-import {
-  parseOrchestratorSlashCommand,
-  type OrchestratorSlashCommand,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+import { isOrchestratorCommand } from "@t3tools/client-runtime/state/orchestrator-status";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { skillReloadRefresh } from "@t3tools/client-runtime/providerSkills";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -327,8 +324,8 @@ interface ComposerSendInput {
   readonly usageLimitsOffered: boolean;
   readonly openUsageLimits: UsageLimitsPanel["open"];
   readonly clearUsageLimitsFor: UsageLimitsPanel["clearFor"];
-  /** Opens a section of the status dialog; absent outside the Orchestrator thread. */
-  readonly onOrchestratorCommand: ((command: OrchestratorSlashCommand) => void) | undefined;
+  /** Opens the status dialog; absent outside the Orchestrator thread. */
+  readonly onOrchestratorCommand: (() => void) | undefined;
   readonly needsLoadBalancing: boolean;
   readonly loadBalancing: DraftEnvironmentRouting["loadBalancing"];
   readonly refreshBeforeSend: DraftEnvironmentRouting["refreshBeforeSend"];
@@ -537,15 +534,16 @@ export function useComposerSend(input: ComposerSendInput) {
     let sendCtx = detachedOverride
       ? detachedOverride.sendContext
       : composerRef.current?.getSendContext();
-    const orchestratorCommand =
-      onOrchestratorCommand && sendCtx?.holdsNextMessage && !directAnnotation
-        ? parseOrchestratorSlashCommand(promptAtSend)
-        : null;
-    if (orchestratorCommand !== null) {
+    if (
+      onOrchestratorCommand &&
+      sendCtx?.holdsNextMessage &&
+      !directAnnotation &&
+      isOrchestratorCommand(promptAtSend)
+    ) {
       setComposerDraftPrompt(composerDraftTarget, "");
       if (isCurrentRouteThread()) {
         writeToEditor("");
-        onOrchestratorCommand?.(orchestratorCommand);
+        onOrchestratorCommand();
       }
       return;
     }

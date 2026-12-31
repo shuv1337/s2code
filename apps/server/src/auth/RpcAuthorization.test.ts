@@ -82,15 +82,6 @@ describe("RPC authorization scopes", () => {
     const method = WS_METHODS.serverOpenProjectOrchestrator;
     expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     expect(clientRpcRequiredScopes(method, {})).toEqual([AuthOrchestrationOperateScope]);
-    expect(requiredScopeForRpcMethod(WS_METHODS.serverSubscribeOrchestratorWeights)).toBe(
-      AuthOrchestrationReadScope,
-    );
-    expect(requiredScopeForRpcMethod(WS_METHODS.serverClearOrchestratorTrials)).toBe(
-      AuthOrchestrationOperateScope,
-    );
-    expect(clientRpcRequiredScopes(WS_METHODS.serverClearOrchestratorTrials, {})).toEqual([
-      AuthOrchestrationOperateScope,
-    ]);
     expect(requiredScopeForRpcMethod(WS_METHODS.serverGetLeadSupervision)).toBe(
       AuthOrchestrationReadScope,
     );

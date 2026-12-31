@@ -14,9 +14,7 @@ Assignments inherit the Orchestrator's [permission mode](./permission-modes.md) 
 
 Open the assignment in the destination project to review the result or send a follow-up in the same thread. If running threads are grouped under **Working**, expand that section. Check each assignment's mode or follow its link to answer questions and review approvals in **Lineage** or **Agents** on mobile.
 
-The Orchestrator card shows the current access mode and whether anyone has measured model weights in this environment. You can dismiss it for the session. It returns when you start a fresh session with `/clear` on providers that support it.
-
-Type `/weights` for measured scores and the default scoring rubric, `/confidence` for how many trials back each score, or `/orchestrator` for all details. S2Code handles these commands locally. Choose **Draft a comparison** to add a prompt to your draft. Nothing runs until you send it, and the prompt asks the Orchestrator to confirm before paid runs. Recorded scores do not change model selection automatically.
+The Orchestrator card shows the current access mode and any change pending for your next message. Choose **Details** or type `/orchestrator` to check access and supervised workers. The command runs locally. You can dismiss the card for the session. It returns when you start a fresh session with `/clear` on providers that support it.
 
 Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation.
 

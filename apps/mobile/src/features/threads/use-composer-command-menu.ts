@@ -22,11 +22,10 @@ import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import type { ForkLatest } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
-  ORCHESTRATOR_SLASH_COMMANDS,
-  orchestratorSlashCommandDescription,
-  parseOrchestratorSlashCommand,
-  type OrchestratorSlashCommand,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+  ORCHESTRATOR_COMMAND,
+  orchestratorCommandDescription,
+  isOrchestratorCommand,
+} from "@t3tools/client-runtime/state/orchestrator-status";
 
 const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
 const EMPTY_ENVIRONMENTS: ReadonlyArray<ComposerEnvironmentCandidate> = [];
@@ -205,17 +204,15 @@ export function buildComposerSlashCommandItems(
 
   // Only the model picker and /secret work inside a message.
   if (!input.atMessageStart) return items;
-  if (input.offersOrchestratorStatus) {
-    for (const command of ORCHESTRATOR_SLASH_COMMANDS) {
-      if (!command.includes(query)) continue;
-      items.push({
-        id: `cmd:${command}`,
-        type: "slash-command",
-        command,
-        label: `/${command}`,
-        description: orchestratorSlashCommandDescription(command, resolve),
-      });
-    }
+
+  if (input.offersOrchestratorStatus && ORCHESTRATOR_COMMAND.includes(query)) {
+    items.push({
+      id: `cmd:${ORCHESTRATOR_COMMAND}`,
+      type: "slash-command",
+      command: ORCHESTRATOR_COMMAND,
+      label: `/${ORCHESTRATOR_COMMAND}`,
+      description: resolve(orchestratorCommandDescription),
+    });
   }
   if (input.offersSideChat) {
     for (const [command, description] of [
@@ -254,8 +251,7 @@ export function buildComposerSlashCommandItems(
     if (!foldSearchText(command.name).includes(query)) continue;
     if (command.name.toLowerCase() === "fork") continue;
     if (command.name === "clear" && input.offersFreshSession) continue;
-    if (input.offersOrchestratorStatus && parseOrchestratorSlashCommand(`/${command.name}`))
-      continue;
+    if (input.offersOrchestratorStatus && isOrchestratorCommand(`/${command.name}`)) continue;
     if (command.name === "compact" && !input.hasCompactableConversation) continue;
     if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
       continue;
@@ -398,7 +394,7 @@ export function useComposerCommandMenu({
   readonly onOpenModelPicker: () => void;
   /** `/wrapped` opens the Wrapped story instead of inserting text. */
   readonly onOpenWrapped?: () => void;
-  readonly onOpenOrchestratorStatus?: ((section: OrchestratorSlashCommand) => void) | undefined;
+  readonly onOpenOrchestratorStatus?: (() => void) | undefined;
   readonly modelOptions?: ReadonlyArray<ModelOption>;
   readonly modelProviders?: ReadonlyArray<ServerProvider>;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
@@ -963,22 +959,23 @@ export function useComposerCommandMenu({
       onOpenWrapped();
       return;
     }
-    if (item.type === "slash-command" && onOpenOrchestratorStatus) {
-      const section = parseOrchestratorSlashCommand(item.label);
-      if (section) {
-        const { text: completed } = replaceTextRange(
-          text,
-          active.rangeStart,
-          active.rangeEnd,
-          item.label,
-        );
-        if (parseOrchestratorSlashCommand(completed) === section) {
-          setSelection({ start: 0, end: 0 });
-          onChangeDraftMessage("");
-          onOpenOrchestratorStatus(section);
-        }
-        return;
+    if (
+      item.type === "slash-command" &&
+      onOpenOrchestratorStatus &&
+      item.command === ORCHESTRATOR_COMMAND
+    ) {
+      const { text: completed } = replaceTextRange(
+        text,
+        active.rangeStart,
+        active.rangeEnd,
+        item.label,
+      );
+      if (isOrchestratorCommand(completed)) {
+        setSelection({ start: 0, end: 0 });
+        onChangeDraftMessage("");
+        onOpenOrchestratorStatus();
       }
+      return;
     }
     if (item.type === "slash-command" && item.command === "secret" && onAddSecret) {
       const cleared = replaceTextRange(text, active.rangeStart, active.rangeEnd, "");

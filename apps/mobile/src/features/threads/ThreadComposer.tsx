@@ -1,8 +1,5 @@
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
-import {
-  parseOrchestratorSlashCommand,
-  type OrchestratorSlashCommand,
-} from "@t3tools/client-runtime/state/orchestrator-weights";
+import { isOrchestratorCommand } from "@t3tools/client-runtime/state/orchestrator-status";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -202,7 +199,7 @@ export interface ThreadComposerProps {
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
   readonly onForkLatest?: ForkLatest | undefined;
-  readonly onOpenOrchestratorStatus?: ((section: OrchestratorSlashCommand) => void) | undefined;
+  readonly onOpenOrchestratorStatus?: (() => void) | undefined;
   readonly offersSideChat?: boolean;
   readonly serverConfig: T3ServerConfig | null;
   readonly queueCount: number;
@@ -433,7 +430,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const handlesFork = queuedEdit === null && !props.redirectsApproval;
   const openOrchestratorStatus = props.onOpenOrchestratorStatus;
   const isOrchestratorCommandDraft =
-    openOrchestratorStatus !== undefined && parseOrchestratorSlashCommand(draftMessage) !== null;
+    openOrchestratorStatus !== undefined && isOrchestratorCommand(draftMessage);
   const draftRunsLocally =
     isOrchestratorCommandDraft ||
     composerRunsDraftLocally({
@@ -818,16 +815,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       return;
     }
     const draftAtSend = getComposerDraftSnapshot(composerDraftKey);
-    if (openOrchestratorStatus) {
-      const section = parseOrchestratorSlashCommand(draftAtSend.text);
-      if (section) {
-        inFlightThreadIdsRef.current.delete(threadKey);
-        if (stillOnSourcePage()) {
-          onChangeDraftMessage("");
-          openOrchestratorStatus(section);
-        }
-        return;
+    if (openOrchestratorStatus && isOrchestratorCommand(draftAtSend.text)) {
+      inFlightThreadIdsRef.current.delete(threadKey);
+      if (stillOnSourcePage()) {
+        onChangeDraftMessage("");
+        openOrchestratorStatus();
       }
+      return;
     }
     if (canOpenOrchestratorStatus && !canSendAfterDictation) {
       inFlightThreadIdsRef.current.delete(threadKey);
@@ -1067,7 +1061,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     const opensOrchestratorStatus =
                       openOrchestratorStatus &&
                       item.type === "slash-command" &&
-                      parseOrchestratorSlashCommand(item.label) !== null;
+                      isOrchestratorCommand(item.label);
                     if (
                       !opensOrchestratorStatus &&
                       !showDictationLevel &&

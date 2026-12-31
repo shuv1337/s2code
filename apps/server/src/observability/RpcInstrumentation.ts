@@ -119,8 +119,6 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverListTextGeneratorModels]: "server",
   [WS_METHODS.serverPrepareTriage]: "server",
   [WS_METHODS.serverOpenProjectOrchestrator]: "server",
-  [WS_METHODS.serverSubscribeOrchestratorWeights]: "server",
-  [WS_METHODS.serverClearOrchestratorTrials]: "server",
   [WS_METHODS.serverGetLeadSupervision]: "server",
   [WS_METHODS.serverSubscribeLeadSupervision]: "server",
   [WS_METHODS.serverDispatchLeadSupervision]: "server",

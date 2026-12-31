@@ -7,11 +7,6 @@ import {
 } from "./orchestrationV2.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
-  OrchestratorClearTrialsInput,
-  OrchestratorWeightsError,
-  OrchestratorWeightsSnapshot,
-} from "./orchestratorWeights.ts";
-import {
   LeadSupervisionError,
   LeadSupervisionSnapshot,
   SupervisionCommand,
@@ -724,8 +719,6 @@ export const WS_METHODS = {
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
   serverOpenProjectOrchestrator: "server.openProjectOrchestrator",
-  serverSubscribeOrchestratorWeights: "server.subscribeOrchestratorWeights",
-  serverClearOrchestratorTrials: "server.clearOrchestratorTrials",
   serverGetLeadSupervision: "server.getLeadSupervision",
   serverSubscribeLeadSupervision: "server.subscribeLeadSupervision",
   serverDispatchLeadSupervision: "server.dispatchLeadSupervision",
@@ -1400,22 +1393,6 @@ const WsServerOpenProjectOrchestratorRpc = Rpc.make(WS_METHODS.serverOpenProject
   payload: Schema.Struct({}),
   success: Schema.Struct({ threadId: ThreadId, projectId: ProjectId }),
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
-});
-
-const WsServerSubscribeOrchestratorWeightsRpc = Rpc.make(
-  WS_METHODS.serverSubscribeOrchestratorWeights,
-  {
-    payload: Schema.Struct({}),
-    success: OrchestratorWeightsSnapshot,
-    stream: true,
-    error: Schema.Union([OrchestratorWeightsError, EnvironmentAuthorizationError]),
-  },
-);
-
-const WsServerClearOrchestratorTrialsRpc = Rpc.make(WS_METHODS.serverClearOrchestratorTrials, {
-  payload: OrchestratorClearTrialsInput,
-  success: OrchestratorWeightsSnapshot,
-  error: Schema.Union([OrchestratorWeightsError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetLeadSupervisionRpc = Rpc.make(WS_METHODS.serverGetLeadSupervision, {
@@ -2974,8 +2951,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerOpenProjectOrchestratorRpc,
-  WsServerSubscribeOrchestratorWeightsRpc,
-  WsServerClearOrchestratorTrialsRpc,
   WsServerGetLeadSupervisionRpc,
   WsServerSubscribeLeadSupervisionRpc,
   WsServerDispatchLeadSupervisionRpc,

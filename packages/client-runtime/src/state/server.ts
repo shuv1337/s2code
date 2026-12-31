@@ -1603,12 +1603,6 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverOpenProjectOrchestrator,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
-    /** The environment's measured model weights; only subscribed while Orchestrator UI shows them. */
-    orchestratorWeights: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:orchestrator-weights",
-      tag: WS_METHODS.serverSubscribeOrchestratorWeights,
-      idleTtlMs: 0,
-    }),
     /** Capability-gated logical lead supervision graph; callers gate on `capabilities.leadSupervision`. */
     leadSupervision: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:lead-supervision",
@@ -1618,12 +1612,6 @@ export function createServerEnvironmentAtoms<R, E>(
     dispatchLeadSupervision: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:dispatch-lead-supervision",
       tag: WS_METHODS.serverDispatchLeadSupervision,
-      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
-    }),
-    clearOrchestratorTrials: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:clear-orchestrator-trials",
-      tag: WS_METHODS.serverClearOrchestratorTrials,
-      // Each removal names its own trials, so overlapping ones must all run.
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),
     databaseStorage,

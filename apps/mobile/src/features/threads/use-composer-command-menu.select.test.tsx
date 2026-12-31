@@ -236,18 +236,16 @@ it("follows the selected command across edits only while it remains eligible", a
   expect(onFreshSession).not.toHaveBeenCalled();
   expect(onChangeDraftMessage).toHaveBeenCalledTimes(3);
 
-  await act(async () => root.render(<Probe key="ordinary" text="/wei" />));
-  expect(menu.items.some((item) => item.id === "cmd:weights")).toBe(false);
-  await act(async () => root.render(<Probe key="orchestrator" text="/wei" isOrchestrator />));
-  const weights = menu.items.find((item) => item.id === "cmd:weights");
-  if (!weights) throw new Error("Expected /weights in the Orchestrator slash menu");
-  await act(async () =>
-    menu?.onSelect(weights, { text: "/wei model against baseline", start: 4, end: 4 }),
-  );
+  await act(async () => root.render(<Probe key="ordinary" text="/orc" />));
+  expect(menu.items.some((item) => item.id === "cmd:orchestrator")).toBe(false);
+  await act(async () => root.render(<Probe key="orchestrator" text="/orc" isOrchestrator />));
+  const orchestrator = menu.items.find((item) => item.id === "cmd:orchestrator");
+  if (!orchestrator) throw new Error("Expected /orchestrator in the Orchestrator slash menu");
+  await act(async () => menu?.onSelect(orchestrator, { text: "/orc with text", start: 4, end: 4 }));
   expect(onOpenOrchestratorStatus).not.toHaveBeenCalled();
   expect(onChangeDraftMessage).toHaveBeenCalledTimes(3);
-  await act(async () => menu?.onSelect(weights));
-  expect(onOpenOrchestratorStatus).toHaveBeenCalledWith("weights");
+  await act(async () => menu?.onSelect(orchestrator));
+  expect(onOpenOrchestratorStatus).toHaveBeenCalledOnce();
   expect(onChangeDraftMessage).toHaveBeenLastCalledWith("");
   act(() => root.unmount());
 });
