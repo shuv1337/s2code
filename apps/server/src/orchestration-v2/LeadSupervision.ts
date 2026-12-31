@@ -123,7 +123,10 @@ export interface ThreadSupervisorMatch {
   readonly parentActiveBinding: LeadBinding | null;
 }
 
+type ModeDetachHook = (eventKeys: ReadonlyArray<string>) => Effect.Effect<void>;
+
 export interface ActiveSupervisedLocalTarget {
+  readonly revision: number;
   readonly subject: SupervisedSubject;
   readonly parentLead: LeadRef;
   readonly threadId: ThreadId;
@@ -228,6 +231,9 @@ export class LeadSupervision extends Context.Service<
     readonly registerRotationHook: (
       hook: (event: LeadRotationEvent) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
+    readonly registerModeDetachHook: (
+      hook: ModeDetachHook,
+    ) => Effect.Effect<void, never, Scope.Scope>;
     readonly dispatch: (
       command: SupervisionCommand,
       options?: LeadSupervisionDispatchOptions,
@@ -277,6 +283,7 @@ const make = Effect.gen(function* () {
   const publishRetryTrigger = yield* Queue.sliding<void>(1);
   const updates = yield* PubSub.sliding<SequencedSnapshot>(1);
   const rotationHub = yield* PubSub.unbounded<LeadRotationEvent>();
+  const modeDetachHooks = yield* Ref.make<ReadonlyArray<ModeDetachHook>>([]);
   const rotationHooks = yield* Ref.make<
     ReadonlyArray<(event: LeadRotationEvent) => Effect.Effect<void>>
   >([]);
@@ -885,6 +892,14 @@ const make = Effect.gen(function* () {
                           boundAt: nowIso,
                         };
                         if (active !== null) {
+                          yield* sql`
+                            UPDATE shuv_supervisor_deliveries
+                            SET state = 'superseding', cancellation_kind = 'transfer', updated_at = ${nowIso}
+                            WHERE recipient_home_environment_id = ${command.lead.homeEnvironmentId}
+                              AND recipient_lead_id = ${command.lead.leadId}
+                              AND claimed_target_environment_id = ${hereId}
+                              AND state = 'dispatched'
+                          `.pipe(mapPersistenceError("Failed to fence old supervisor deliveries."));
                           rotation = {
                             lead: command.lead,
                             previousBinding: { ...active, state: "retired", retiredAt: nowIso },
@@ -1374,6 +1389,7 @@ const make = Effect.gen(function* () {
       Effect.uninterruptible(
         Effect.gen(function* () {
           const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+          const cancelling: string[] = [];
           const txResult = yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -1386,6 +1402,26 @@ const make = Effect.gen(function* () {
                   interactionMode: thread.interactionMode,
                 };
                 const detached: Array<SupervisionEdge> = [];
+                const detachForMode = Effect.fnUntraced(function* (
+                  row: SupervisionEdgeRow,
+                  parent: LeadRef,
+                  sourceThreadId: ThreadId,
+                ) {
+                  detached.push(yield* detachEdgeRow(row, parent, nowIso));
+                  const affected = yield* sql<{ event_key: string; state: string }>`
+                    UPDATE shuv_supervisor_deliveries
+                    SET state = CASE WHEN state IN ('dispatched','superseding') THEN 'cancelling' ELSE 'cancelled' END,
+                      cancellation_kind = 'final', next_retry_at = NULL, updated_at = ${nowIso}
+                    WHERE source_environment_id = ${hereId} AND source_thread_id = ${sourceThreadId}
+                      AND recipient_home_environment_id = ${parent.homeEnvironmentId}
+                      AND recipient_lead_id = ${parent.leadId}
+                      AND state IN ('pending', 'blocked', 'dispatched', 'superseding')
+                    RETURNING event_key, state
+                  `.pipe(mapPersistenceError("Failed to withdraw incompatible supervisor wakes."));
+                  for (const wake of affected) {
+                    if (wake.state === "cancelling") cancelling.push(wake.event_key);
+                  }
+                });
                 const ignoreUnavailable = <A>(ef: Effect.Effect<A, LeadSupervisionError>) =>
                   ef.pipe(
                     Effect.catchIf(
@@ -1425,7 +1461,7 @@ const make = Effect.gen(function* () {
                           allowInactiveLocal: true,
                         }).pipe(ignoreUnavailable);
                   if (parentModes !== null && isModeAboveParent(threadModes, parentModes)) {
-                    detached.push(yield* detachEdgeRow(workerRow, parentRef, nowIso));
+                    yield* detachForMode(workerRow, parentRef, threadId);
                   }
                 }
 
@@ -1453,7 +1489,7 @@ const make = Effect.gen(function* () {
                             allowInactiveLocal: true,
                           }).pipe(ignoreUnavailable);
                     if (parentModes !== null && isModeAboveParent(threadModes, parentModes)) {
-                      detached.push(yield* detachEdgeRow(ownRow, parentRef, nowIso));
+                      yield* detachForMode(ownRow, parentRef, threadId);
                     }
                   }
 
@@ -1469,7 +1505,7 @@ const make = Effect.gen(function* () {
                     }).pipe(ignoreUnavailable);
                     if (childModes === null) continue;
                     if (isModeAboveParent(childModes, threadModes)) {
-                      detached.push(yield* detachEdgeRow(childRow, activeBinding.lead, nowIso));
+                      yield* detachForMode(childRow, activeBinding.lead, childTarget.threadId);
                     }
                   }
                 }
@@ -1495,6 +1531,15 @@ const make = Effect.gen(function* () {
               ),
             );
           if (txResult.changed) {
+            if (cancelling.length > 0) {
+              for (const hook of yield* Ref.get(modeDetachHooks)) {
+                yield* hook(cancelling).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Mode detach hook failed", { cause }),
+                  ),
+                );
+              }
+            }
             yield* markCommittedAndPublish();
           }
           return txResult.detached;
@@ -1761,6 +1806,13 @@ const make = Effect.gen(function* () {
 
   const withLock: LeadSupervision["Service"]["withLock"] = (effect) => lock.withPermits(1)(effect);
 
+  const registerModeDetachHook: LeadSupervision["Service"]["registerModeDetachHook"] = (hook) =>
+    Effect.acquireRelease(
+      Ref.update(modeDetachHooks, (current) => [...current, hook]),
+      () =>
+        Ref.update(modeDetachHooks, (current) => current.filter((candidate) => candidate !== hook)),
+    ).pipe(Effect.asVoid);
+
   const registerRotationHook: LeadSupervision["Service"]["registerRotationHook"] = (hook) =>
     Effect.acquireRelease(
       Ref.update(rotationHooks, (current) => [...current, hook]),
@@ -1830,6 +1882,7 @@ const make = Effect.gen(function* () {
         if (edge.parent === null || edge.child.kind !== "worker") continue;
         results.push({
           subject: edge.child,
+          revision: edge.revision,
           parentLead: edge.parent,
           threadId: edge.child.threadId,
           changedAt: edge.changedAt,
@@ -1852,6 +1905,7 @@ const make = Effect.gen(function* () {
         if (active === null || active.target.environmentId !== hereId) continue;
         results.push({
           subject: edge.child,
+          revision: edge.revision,
           parentLead: edge.parent,
           threadId: active.target.threadId,
           changedAt: edge.changedAt,
@@ -1874,6 +1928,7 @@ const make = Effect.gen(function* () {
     rotations,
     withLock,
     registerRotationHook,
+    registerModeDetachHook,
     dispatch,
     getActiveBinding,
     getActiveBindingForThread,

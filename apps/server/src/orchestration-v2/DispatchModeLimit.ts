@@ -1,6 +1,7 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import {
+  isInteractionModeAbove,
   isRuntimeModeAbove,
   type ProviderInteractionMode,
   type RuntimeMode,
@@ -28,7 +29,20 @@ export const DispatchModeLimit = Context.Reference<DispatchModeLimitValue | unde
   { defaultValue: () => undefined },
 );
 
-const interactionModeRank: Record<ProviderInteractionMode, number> = { plan: 0, default: 1 };
+interface MinimumModes {
+  readonly minRuntimeMode: RuntimeMode | null;
+  readonly minInteractionMode: ProviderInteractionMode | null;
+}
+
+export const DispatchMinTargetModes = Context.Reference<
+  (MinimumModes & { readonly refused?: Ref.Ref<boolean> }) | undefined
+>("t3/orchestration-v2/DispatchMinTargetModes", { defaultValue: () => undefined });
+
+export const belowMinimumModes = (minimum: MinimumModes, modes: DispatchModes): boolean =>
+  (minimum.minRuntimeMode !== null &&
+    isRuntimeModeAbove(minimum.minRuntimeMode, modes.runtimeMode)) ||
+  (minimum.minInteractionMode !== null &&
+    isInteractionModeAbove(minimum.minInteractionMode, modes.interactionMode));
 
 export const exceededDispatchModeLimit = (
   limit: DispatchModes,
@@ -36,7 +50,7 @@ export const exceededDispatchModeLimit = (
 ): "runtime" | "interaction" | undefined =>
   isRuntimeModeAbove(modes.runtimeMode, limit.runtimeMode)
     ? "runtime"
-    : interactionModeRank[modes.interactionMode] > interactionModeRank[limit.interactionMode]
+    : isInteractionModeAbove(modes.interactionMode, limit.interactionMode)
       ? "interaction"
       : undefined;
 
