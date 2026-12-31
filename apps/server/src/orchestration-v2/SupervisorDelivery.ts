@@ -610,11 +610,15 @@ const make = Effect.gen(function* () {
     `.pipe(mapPersistenceError("Failed to persist superseding intent."));
   });
 
-  const markCancelling = Effect.fnUntraced(function* (rowKey: string) {
+  const markCancelling = Effect.fnUntraced(function* (
+    rowKey: string,
+    reason: LeadWakeCancelReason = "final",
+  ) {
     const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
     yield* sql`
       UPDATE shuv_supervisor_deliveries
       SET state = 'cancelling',
+        cancellation_kind = CASE WHEN cancellation_kind = 'final' OR ${reason} = 'final' THEN 'final' ELSE 'transfer' END,
         pending_retarget_json = NULL,
         cancel_requested_at = COALESCE(cancel_requested_at, ${nowIso}),
         next_retry_at = NULL,
@@ -1349,9 +1353,11 @@ const make = Effect.gen(function* () {
       LIMIT 1
     `.pipe(
       NodeSqliteClient.readOnly,
-      Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly secret_name: string }>),
+      Effect.catchCause(() => Effect.succeed(null)),
     );
-    return rows[0]?.secret_name ?? `link:${environmentId}:${DateTime.formatIso(link.linkedAt)}`;
+    return rows === null
+      ? null
+      : (rows[0]?.secret_name ?? `link:${environmentId}:${DateTime.formatIso(link.linkedAt)}`);
   });
 
   const peerLimitsForEnvironment = Effect.fnUntraced(function* (
@@ -1387,6 +1393,8 @@ const make = Effect.gen(function* () {
     }
     const link = linkOpt.value;
     const peerLinkId = yield* resolvePeerLinkIdentity(environmentId, link);
+    if (peerLinkId === null)
+      return { ok: false, reason: `Could not read peer link identity for ${environmentId}.` };
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
       return { ok: false, reason: `Peer link to ${environmentId} has expired.`, peerLinkId };
     }
@@ -1405,6 +1413,7 @@ const make = Effect.gen(function* () {
     readonly target: LeadTarget;
     readonly generation: PositiveIntValue;
     readonly limits: PeerMcpClient.PeerCallLimits;
+    readonly expectedLinkIdentity?: string | undefined;
   }) {
     if (Option.isNone(peerMcpClient)) {
       return yield* failDelivery(
@@ -1424,6 +1433,7 @@ const make = Effect.gen(function* () {
         generation: input.generation,
       },
       limits: input.limits,
+      expectedLinkIdentity: input.expectedLinkIdentity,
       success: LeadWakeDeliverResult,
     });
   });
@@ -1434,6 +1444,7 @@ const make = Effect.gen(function* () {
     readonly target: LeadTarget;
     readonly reason: LeadWakeCancelReason;
     readonly limits: PeerMcpClient.PeerCallLimits;
+    readonly expectedLinkIdentity?: string | undefined;
   }) {
     if (Option.isNone(peerMcpClient)) {
       return yield* failDelivery(
@@ -1451,6 +1462,7 @@ const make = Effect.gen(function* () {
         reason: input.reason,
       },
       limits: input.limits,
+      expectedLinkIdentity: input.expectedLinkIdentity,
       success: LeadWakeCancelResult,
     });
   });
@@ -1649,6 +1661,7 @@ const make = Effect.gen(function* () {
               generation: activeBinding.generation,
               attemptCount: nextAttempt,
               limits: linkCheck.limits,
+              expectedLinkIdentity: linkCheck.peerLinkId ?? undefined,
             };
           }),
         );
@@ -1891,7 +1904,7 @@ const make = Effect.gen(function* () {
 
     // Recheck authoritative local question/blocked-request status before probing a dispatched remote claim.
     if (
-      current.state === "dispatched" &&
+      (current.state === "dispatched" || current.state === "superseding") &&
       (current.event_kind === "question" || current.event_kind === "blocked") &&
       payload.source.environmentId === hereId &&
       payload.requestId !== undefined
@@ -1917,12 +1930,33 @@ const make = Effect.gen(function* () {
         return;
       }
       if (reqCheck.value === undefined || reqCheck.value.status !== "pending") {
-        yield* markCancelling(eventKey);
+        yield* markCancelling(eventKey, "final");
         const reloaded = yield* queryRowByKey(eventKey);
         if (reloaded === null) return;
         current = reloaded;
       }
     }
+
+    const expectedLinkIdentity = current.claimed_peer_link_id ?? undefined;
+    const passRevalidationGate = Effect.fnUntraced(function* (attempt: number) {
+      if (payload.source.environmentId !== hereId) return true;
+      const read = leadSupervision
+        .getSupervisorForThread(payload.source)
+        .pipe(Effect.orElseSucceed(() => null));
+      const sup = yield* read;
+      if (!sup?.edge.revalidationPending || !sameLeadRef(sup.parentLead, recipient)) return true;
+      yield* leadSupervision.revalidateThreadModes(payload.source.threadId).pipe(Effect.ignore);
+      const after = yield* read;
+      if (!after || !sameLeadRef(after.parentLead, recipient)) {
+        yield* markCancelling(eventKey, "final").pipe(
+          Effect.andThen(Queue.offer(drainSignal, undefined)),
+        );
+        return false;
+      }
+      if (!after.edge.revalidationPending) return true;
+      yield* recordRemoteClaimBackoff(eventKey, attempt, "Mode revalidation pending.");
+      return false;
+    });
 
     /**
      * Sends `t3_lead_wake_cancel` using the highest possibly-admitted generation
@@ -1944,6 +1978,7 @@ const make = Effect.gen(function* () {
             target: claimedTarget,
             reason,
             limits: linkCheck.limits,
+            expectedLinkIdentity,
           }),
         );
         if (cancelExit._tag === "Failure") {
@@ -2090,6 +2125,7 @@ const make = Effect.gen(function* () {
 
       // Same-peer rotation: persist uncertain_replacement_generation BEFORE calling t3_lead_wake_deliver
       // so a lost replacement reply followed by cross-env rotation still cancels up to retarget.generation!
+      if (!(yield* passRevalidationGate(nextAttempt))) return;
       yield* recordUncertainReplacementGeneration(eventKey, retarget.generation);
       const deliverExit = yield* Effect.exit(
         sendRemoteDeliverCall({
@@ -2097,6 +2133,7 @@ const make = Effect.gen(function* () {
           target: retarget.target,
           generation: retarget.generation,
           limits: linkCheck.limits,
+          expectedLinkIdentity,
         }),
       );
       if (deliverExit._tag === "Success") {
@@ -2302,12 +2339,14 @@ const make = Effect.gen(function* () {
     const probeAttempt = isUncertain
       ? yield* incrementAttemptPersisted(eventKey)
       : current.attempt_count;
+    if (!(yield* passRevalidationGate(probeAttempt))) return;
     const probeExit = yield* Effect.exit(
       sendRemoteDeliverCall({
         payload,
         target: claimedTarget,
         generation: claimedGen,
         limits: linkCheck.limits,
+        expectedLinkIdentity,
       }),
     );
     if (probeExit._tag === "Success") {
@@ -2337,9 +2376,9 @@ const make = Effect.gen(function* () {
         return;
       }
       if (res.status === "blocked") {
-        yield* handleRemoteTerminalRefusal(
+        yield* recordRemoteClaimBackoff(
           eventKey,
-          claimedGen,
+          isUncertain ? probeAttempt : yield* incrementAttemptPersisted(eventKey),
           res.detail ?? "Remote supervisor target blocked delivery.",
         );
         return;
@@ -2356,12 +2395,8 @@ const make = Effect.gen(function* () {
     const err = extractFailureError<OrchestratorMcpFailure | SupervisorDeliveryError>(
       probeExit.cause,
     );
-    if (
-      err !== undefined &&
-      err._tag !== "SupervisorDeliveryError" &&
-      isTerminalRemoteRefusal(err)
-    ) {
-      yield* handleRemoteTerminalRefusal(eventKey, claimedGen, err.message);
+    if (err?.message.includes("Peer link identity changed")) {
+      yield* markUnresolved(eventKey, err.message);
       return;
     }
     const nextAttempt = isUncertain ? probeAttempt : yield* incrementAttemptPersisted(eventKey);
@@ -2916,7 +2951,7 @@ const make = Effect.gen(function* () {
           const cancelOutcome = yield* reconcileLocalDispatchedRowLocked(existing, null, {
             forceCancelIfQueued: true,
             allowResetToPending: false,
-            skipMarkCancelled: false,
+            skipMarkCancelled: true,
             reportUncommitted: true,
           });
           if (cancelOutcome === "acknowledged") {
@@ -2927,7 +2962,26 @@ const make = Effect.gen(function* () {
             } satisfies LeadWakeDeliverResult;
           }
           if (cancelOutcome === "cancelled" || cancelOutcome === "uncommitted") {
-            yield* markCancelled(rowKey);
+            const reason: LeadWakeCancelReason = existing.cancellation_kind ?? "final";
+            yield* upsertInboundFence({
+              rowKey,
+              peerSessionId: input.peerSessionId,
+              eventKey: input.wake.eventKey,
+              generation: existingGen ?? input.generation,
+              reason,
+            });
+            yield* markCancelled(rowKey, reason);
+            if (reason === "transfer" && existingGen !== null && input.generation > existingGen) {
+              yield* validateInboundTargetThread(input.target);
+              return yield* dispatchInboundAttempt({
+                ...input,
+                rowKey,
+                fingerprint,
+                payloadJson,
+                existingAttemptCount: existing.attempt_count,
+                insertNew: false,
+              });
+            }
             return {
               status: "cancelled",
               deliveryReceiptId: existingReceipt,
@@ -3238,7 +3292,7 @@ const make = Effect.gen(function* () {
         }
 
         // Persist explicit cancellation intent BEFORE cancelling the queued run.
-        yield* markCancelling(rowKey);
+        yield* markCancelling(rowKey, cancelReason);
         const current = (yield* queryRowByKey(rowKey)) ?? existing;
         const outcome = yield* reconcileLocalDispatchedRowLocked(current, null, {
           forceCancelIfQueued: true,

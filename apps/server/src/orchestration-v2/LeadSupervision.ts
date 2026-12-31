@@ -994,6 +994,14 @@ const make = Effect.gen(function* () {
     return { ...parsed, replayed: true } satisfies SupervisionCommandResult;
   });
 
+  const remoteBindingGenKey = sql<{
+    readonly k: string;
+  }>`SELECT home_environment_id || ':' || lead_id || ':' || generation AS k FROM shuv_lead_bindings WHERE state = 'active' AND target_environment_id != ${hereId} ORDER BY k`.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map((r) => r.k).join(",")),
+    mapPersistenceError("Failed to snapshot remote binding generations."),
+  );
+
   const dispatch: LeadSupervision["Service"]["dispatch"] = Effect.fn("LeadSupervision.dispatch")(
     function* (rawCommand, options) {
       const command = yield* decodeCommand(rawCommand).pipe(
@@ -1626,7 +1634,9 @@ const make = Effect.gen(function* () {
       // then reacquire the lock and re-verify target freshness before committing.
       const remoteCache = new Map<string, RemoteInspectionEntry>();
       for (let pass = 0; pass < 3; pass += 1) {
-        const neededTargets = yield* lock.withPermits(1)(collectRemoteTargetsForCommand(command));
+        const [neededTargets, genBefore] = yield* lock.withPermits(1)(
+          Effect.all([collectRemoteTargetsForCommand(command), remoteBindingGenKey]),
+        );
         const missingTargets = neededTargets.filter(
           (target) => !remoteCache.has(remoteTargetKey(target)),
         );
@@ -1643,7 +1653,8 @@ const make = Effect.gen(function* () {
               const newlyMissing = currentTargets.filter(
                 (target) => !remoteCache.has(remoteTargetKey(target)),
               );
-              if (newlyMissing.length > 0) {
+              if (newlyMissing.length > 0 || (yield* remoteBindingGenKey) !== genBefore) {
+                remoteCache.clear();
                 return { _tag: "retry" as const };
               }
               return {
@@ -1812,8 +1823,17 @@ const make = Effect.gen(function* () {
     // Perform remote peer inspection OUTSIDE the global lock with bounded timeout before committing.
     const remoteCache = new Map<string, RemoteInspectionEntry>();
     for (let pass = 0; pass < 3; pass += 1) {
-      const neededTargets = yield* lock.withPermits(1)(
-        collectRemoteTargetsForModeRevalidation(threadId),
+      const [neededTargets, genBefore] = yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          const targets = yield* collectRemoteTargetsForModeRevalidation(threadId);
+          if (pass === 0 && targets.length > 0) {
+            const fenceIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+            yield* sql`UPDATE shuv_supervision_edges SET revalidation_pending_at = COALESCE(revalidation_pending_at, ${fenceIso}) WHERE parent_lead_id IS NOT NULL AND ((child_kind = 'worker' AND child_environment_id = ${hereId} AND child_thread_id = ${threadId}) OR child_key IN (SELECT '["lead",' || json_quote(home_environment_id) || ',' || json_quote(lead_id) || ']' FROM shuv_lead_bindings WHERE state = 'active' AND target_environment_id = ${hereId} AND target_thread_id = ${threadId}))`.pipe(
+              mapPersistenceError("Failed to fence pending remote mode revalidation."),
+            );
+          }
+          return [targets, yield* remoteBindingGenKey] as const;
+        }),
       );
       const missingTargets = neededTargets.filter(
         (target) => !remoteCache.has(remoteTargetKey(target)),
@@ -1832,7 +1852,8 @@ const make = Effect.gen(function* () {
             const newlyMissing = currentTargets.filter(
               (target) => !remoteCache.has(remoteTargetKey(target)),
             );
-            if (newlyMissing.length > 0) {
+            if (newlyMissing.length > 0 || (yield* remoteBindingGenKey) !== genBefore) {
+              remoteCache.clear();
               return { _tag: "retry" as const };
             }
 

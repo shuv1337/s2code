@@ -45,6 +45,7 @@ export class PeerMcpClient extends Context.Service<
       readonly tool: string;
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
+      readonly expectedLinkIdentity?: string | undefined;
       readonly questionCursor?: string | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
@@ -286,6 +287,14 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      const id =
+        resolved.linkIdentity ??
+        `link:${resolved.link.environmentId}:${DateTime.formatIso(resolved.link.linkedAt)}`;
+      if (input.expectedLinkIdentity && id !== input.expectedLinkIdentity)
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Peer link identity changed before request dispatch.",
+        });
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };

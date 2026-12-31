@@ -3173,6 +3173,8 @@ describe("SupervisorDelivery", () => {
           });
           expect(transferCancel.status).toBe("cancelled");
           expect(transferCancel.fenced).toBe(true);
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'cancelling', cancellation_kind = 'transfer', cancel_requested_at = '2026-12-30T00:00:00.000Z' WHERE event_key = ${inboundSupervisorWakeRowKey(peerSession, returnKey)}`;
 
           // Returning at gen 3 > 1 onto idle tA1 succeeds cleanly!
           const g3Returned = yield* delivery.receiveInboundWake({
@@ -3395,6 +3397,16 @@ describe("SupervisorDelivery", () => {
           const after15 = yield* delivery.getDelivery(key1);
           expect(after15?.state).toBe("dispatched");
           expect(after15?.attemptCount).toBeGreaterThanOrEqual(15);
+          deliverBehavior = () =>
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "runtime_mode_escalation_denied",
+                message: "Mode rose",
+              }),
+            );
+          yield* TestClock.adjust(Duration.minutes(6));
+          yield* delivery.drain();
+          expect((yield* delivery.getDelivery(key1))?.state).toBe("dispatched");
 
           // Fix #6: re-pairing the peer link while a remote claim is outstanding fails closed to unresolved.
           deliverCalls.length = 0;
@@ -3697,6 +3709,8 @@ describe("SupervisorDelivery", () => {
           });
           yield* delivery.drain();
           expect((yield* delivery.getDelivery(key12))?.state).toBe("dispatched");
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'superseding', pending_retarget_json = ${JSON.stringify({ generation: 2, target: { environmentId: REMOTE_A, projectId: PROJECT_A, threadId: "thread:r12-t2" } })} WHERE event_key = ${key12}`;
 
           // Resolve request directly in projection (simulating resolution missed during downtime).
           yield* eventSink.write({
@@ -3804,10 +3818,14 @@ describe("SupervisorDelivery", () => {
           yield* delivery.drain();
           expect(deliverCalls).toHaveLength(0);
           expect((yield* delivery.getDelivery(key8))?.state).toBe("pending");
+          yield* sql`UPDATE shuv_supervisor_deliveries SET state = 'dispatched', claimed_generation = 1, claimed_target_environment_id = ${REMOTE_A}, claimed_target_project_id = ${PROJECT_A}, claimed_target_thread_id = ${r8t1}, next_retry_at = NULL WHERE event_key = ${key8}`;
+          yield* delivery.drain();
+          expect(deliverCalls).toHaveLength(0);
 
           // Once REMOTE_A recovers in 'auto' mode (< worker8's 'full-access'), revalidation detaches edge and cancels wake!
           remoteInspectReachable = true;
           yield* TestClock.adjust(Duration.minutes(6));
+          yield* delivery.drain();
           yield* delivery.drain();
           expect(deliverCalls).toHaveLength(0);
           expect((yield* delivery.getDelivery(key8))?.state).toBe("cancelled");
