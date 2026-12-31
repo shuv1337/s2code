@@ -306,6 +306,21 @@ const make = Effect.gen(function* () {
       }
       return requested.providerInstanceId;
     }
+    if (!providers.some((provider) => provider.driverKind === requested.driverKind)) {
+      const matchingInstance = providers.find(
+        (provider) => String(provider.providerInstanceId) === String(requested.driverKind),
+      );
+      if (matchingInstance !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: matchingInstance.canRunChildTask ? "invalid_request" : "provider_unavailable",
+          message: `"${requested.driverKind}" is ${
+            matchingInstance.canRunChildTask
+              ? "an available provider instance"
+              : "a registered provider instance"
+          } (driver ${matchingInstance.driverKind}), not a driver kind. Pass target.providerInstanceId: "${requested.driverKind}" instead of target.driverKind.`,
+        });
+      }
+    }
     const candidates = providers.filter(
       (provider) => provider.driverKind === requested.driverKind && provider.canRunChildTask,
     );
