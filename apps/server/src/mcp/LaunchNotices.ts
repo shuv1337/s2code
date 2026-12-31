@@ -66,6 +66,7 @@ const noticeKey = (notice: LaunchNotice) =>
   `${notice.environmentId ?? "here"}:${notice.threadId}:${notice.runId}`;
 
 export const registerLocalLaunch = Effect.fn("LaunchNotices.registerLocalLaunch")(function* (
+  notices: LaunchNotices["Service"],
   input: Omit<LaunchNotice, "environmentId" | "runId"> & {
     readonly environmentId: EnvironmentId;
     readonly notifyRunId: RunId | undefined;
@@ -73,19 +74,17 @@ export const registerLocalLaunch = Effect.fn("LaunchNotices.registerLocalLaunch"
   },
 ) {
   const { environmentId, notifyRunId, replay, ...notice } = input;
-  const notices = yield* LaunchNotices;
-  const fallback =
-    notifyRunId === undefined
-      ? Effect.void
-      : Effect.suspend(() => notices.watch({ ...notice, environmentId: null, runId: notifyRunId }));
   const supervision = yield* Effect.serviceOption(LeadSupervision.LeadSupervision);
-  if (Option.isNone(supervision)) return yield* fallback;
-  yield* supervision.value.ensureSpawnedWorkerSupervised({
-    callerId: notice.callerId,
-    worker: { environmentId, threadId: notice.threadId, projectId: notice.projectId },
-    replay,
-    onUnsupervised: fallback,
-  });
+  const supervised =
+    Option.isSome(supervision) &&
+    (yield* supervision.value.ensureSpawnedWorkerSupervised({
+      callerId: notice.callerId,
+      worker: { environmentId, threadId: notice.threadId, projectId: notice.projectId },
+      replay,
+    }));
+  if (!supervised && notifyRunId !== undefined) {
+    yield* notices.watch({ ...notice, environmentId: null, runId: notifyRunId });
+  }
 });
 
 const make = Effect.gen(function* () {

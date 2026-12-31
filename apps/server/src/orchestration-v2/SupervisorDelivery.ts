@@ -59,6 +59,7 @@ import {
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
+import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -2341,14 +2342,14 @@ const make = Effect.gen(function* () {
     if (run.status === "completed") {
       const { subagents } = yield* projections
         .getThreadRecords(thread.id, ["subagents"], {
-          subagentStatuses: ["pending", "running", "waiting"],
+          omitSettledSubagents: true,
         })
         .pipe(mapPersistenceError("Failed to check live subagents."));
       const shell = yield* projections
         .getThreadShell(thread.id)
         .pipe(mapPersistenceError("Failed to check pending background work."));
       if (
-        subagents.some((task) => task.origin === "app_owned") ||
+        subagents.some((task) => task.origin === "app_owned" && subagentHoldsCompletion(task)) ||
         backgroundWorkHoldsCompletion(shell?.pendingBackgroundTasks ?? [])
       ) {
         heldCompletions.set(thread.id, { run, supervisor });

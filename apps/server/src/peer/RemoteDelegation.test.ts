@@ -4684,7 +4684,8 @@ it.effect("the Orchestrator binds once and a retirement survives both open and d
     Effect.gen(function* () {
       const a = yield* management;
       const lead = { homeEnvironmentId: laptop.environmentId, leadId: SYSTEM_ORCHESTRATOR_LEAD_ID };
-      yield* a.management.open();
+      const target = { environmentId: laptop.environmentId, ...(yield* a.management.open()) };
+      expect(yield* a.supervision.ensureSystemOrchestratorBound(target)).toBe(true);
       expect((yield* a.supervision.snapshot()).bindings).toMatchObject([
         {
           lead,
@@ -4700,6 +4701,7 @@ it.effect("the Orchestrator binds once and a retirement survives both open and d
         expectedGeneration: 1,
       });
       yield* a.management.open();
+      expect(yield* a.supervision.ensureSystemOrchestratorBound(target)).toBe(false);
       const result = yield* a.service.dispatchProjects(managementScope, dispatchInput);
       expect(result.assignments.every((entry) => entry.status === "delegated")).toBe(true);
       expect(yield* a.supervision.snapshot()).toMatchObject({
@@ -4723,6 +4725,7 @@ it.effect(
           projectId: ProjectId,
           role: "pm" | "lead",
           runtimeMode: RuntimeMode = "full-access",
+          linkOrigin?: { sessionId: string; label: string; access: "auto" },
         ) {
           const threadId = ThreadId.make(key);
           const lead = { homeEnvironmentId: environmentId, leadId: LeadId.make(key) };
@@ -4736,6 +4739,7 @@ it.effect(
             createdBy: "user",
             creationSource: "web",
             runtimeMode,
+            ...(linkOrigin === undefined ? {} : { linkOrigin }),
             interactionMode: "default",
             branch: null,
             worktreePath: null,
@@ -4754,6 +4758,29 @@ it.effect(
         const pm = yield* bind("other-pm", dispatchApiProject, "pm");
         const api = yield* bind("api-lead", dispatchApiProject, "lead");
         yield* bind("narrow-lead", dispatchApiProject, "lead", "approval-required");
+        const fenced = yield* bind("fenced-lead", dispatchApiProject, "lead", "full-access", {
+          sessionId: "peer",
+          label: "Peer",
+          access: "auto",
+        });
+        const detached = yield* bind("detached-lead", dispatchApiProject, "lead");
+        const child = { kind: "lead", lead: detached } as const;
+        yield* a.supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("attach:detached"),
+          child,
+          expectedParent: null,
+          expectedRevision: 0,
+          parent: system,
+        });
+        yield* a.supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("detach:detached"),
+          child,
+          expectedParent: system,
+          expectedRevision: 1,
+          parent: null,
+        });
         const web = yield* bind("web-lead", dispatchWebProject, "lead");
         yield* a.supervision.dispatch({
           type: "supervision.reparent",
@@ -4766,7 +4793,12 @@ it.effect(
         const { assignments } = yield* a.service.dispatchProjects(managementScope, dispatchInput);
         yield* a.service.dispatchProjects(managementScope, dispatchInput);
         const snapshot = yield* a.supervision.snapshot();
-        expect(snapshot.edges).toHaveLength(4);
+        expect(snapshot.edges).toHaveLength(5);
+        expect(yield* a.supervision.getEdgeForSubject(child)).toMatchObject({
+          parent: null,
+          revision: 2,
+        });
+        expect(yield* a.supervision.getEdgeForSubject({ kind: "lead", lead: fenced })).toBeNull();
         for (const entry of assignments) {
           if (entry.status !== "delegated" || !entry.task.childThreadId)
             throw new Error("Missing assignment");
@@ -4815,7 +4847,7 @@ it.effect(
           expectedThread: null,
         });
         const { threads } = yield* a.service.createThreads(parentScope, {
-          threads: [{ title: "Standalone" }],
+          threads: [{ title: "Standalone", prompt: "Check the project" }],
           clientRequestId: "standalone",
         });
         expect((yield* a.supervision.snapshot()).edges).toContainEqual(

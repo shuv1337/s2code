@@ -121,6 +121,13 @@ export interface ThreadLaunchInitialMessage {
 
 export interface ThreadLaunchInput {
   readonly commandId: CommandId;
+  /** Install the completion route after the durable claim, before preparation can finish the run. */
+  readonly beforePreparation?: (launch: {
+    readonly threadId: ThreadId;
+    readonly title: string;
+    readonly runId: RunId | null;
+    readonly creationReplayed: boolean;
+  }) => Effect.Effect<void>;
   readonly threadId?: ThreadId;
   readonly reuseExistingThread?: boolean;
   readonly projectCheckStartedAt?: string;
@@ -1907,6 +1914,17 @@ const make = Effect.gen(function* () {
         }
       }
 
+      // An idle thread's first prompt can be new even when the creation is a replay.
+      const creationReplayed = Option.isSome(launchReceipt) || claimed.replayed === true;
+      if (input.beforePreparation) {
+        yield* input.beforePreparation({
+          threadId,
+          title: committedThread.title,
+          runId,
+          creationReplayed,
+        });
+      }
+
       // Fork preparation before the full projection read; it is only part of the reply.
       // An empty launch has no run to resume: its retry prepares the worktree again
       // while the thread has none, as an interrupted or cancelled setup leaves it.
@@ -2012,12 +2030,7 @@ const make = Effect.gen(function* () {
       return {
         threadId,
         projection,
-        // An attempt that failed after claiming the thread recorded nothing, so
-        // only a repeat of the final write counts as resumed.
-        resumed:
-          input.initialMessage === undefined
-            ? Option.isSome(launchReceipt) || claimed.replayed === true
-            : messageWasAlreadyAccepted,
+        resumed: input.initialMessage === undefined ? creationReplayed : messageWasAlreadyAccepted,
         ...(messageSequence === undefined ? {} : { sequence: messageSequence }),
       };
     },

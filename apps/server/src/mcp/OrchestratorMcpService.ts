@@ -4191,23 +4191,6 @@ const make = Effect.gen(function* () {
               ) {
                 if (task.status === "held") return task;
                 const childId = task.childThreadId ?? task.remoteChild?.threadId;
-                if (
-                  supervision &&
-                  claim === "accepted" &&
-                  childId !== undefined &&
-                  (task.remoteChild === undefined ||
-                    task.remoteChild.environmentId === scope.environmentId)
-                ) {
-                  yield* supervision.ensureSpawnedWorkerSupervised({
-                    callerId: parent.thread.id,
-                    worker: {
-                      environmentId: scope.environmentId,
-                      projectId: assignment.projectId,
-                      threadId: childId,
-                    },
-                    projectDispatch: true,
-                  });
-                }
                 const child =
                   childId === undefined
                     ? null
@@ -4472,6 +4455,18 @@ const make = Effect.gen(function* () {
         mode === current.thread.runtimeMode
           ? current
           : { ...current, thread: { ...current.thread, runtimeMode: mode } };
+      const registerAssignment =
+        bound && supervision
+          ? (projectId: ProjectId, threadId: ThreadId, replay: boolean) =>
+              supervision
+                .ensureSpawnedWorkerSupervised({
+                  callerId: parent.thread.id,
+                  worker: { environmentId: scope.environmentId, projectId, threadId },
+                  projectDispatch: true,
+                  replay,
+                })
+                .pipe(Effect.asVoid)
+          : undefined;
       const route = yield* validateDelegationAliasTarget(input.target);
       if (
         input.target?.projectId !== undefined &&
@@ -4566,6 +4561,10 @@ const make = Effect.gen(function* () {
             commandId,
             threadId: childThreadId,
             projectId,
+            ...(registerAssignment && {
+              beforePreparation: ({ threadId, creationReplayed }) =>
+                registerAssignment(projectId, threadId, creationReplayed),
+            }),
             title: title ?? parent.thread.title,
             modelSelection: target.modelSelection,
             ...(target.modelRouting === undefined ? {} : { modelRouting: target.modelRouting }),
@@ -4685,7 +4684,9 @@ const make = Effect.gen(function* () {
       ) {
         yield* checkSharedResearch(scope, parent.thread, target.modelSelection.instanceId);
       }
-      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+      // A management assignment must wait for its supervision edge before the provider starts.
+      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined =
+        registerAssignment ? { type: "root" } : undefined;
       const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(function* () {
         const repositories = yield* threadLaunch
           .childWorktreeRepositories({
@@ -4834,6 +4835,13 @@ const make = Effect.gen(function* () {
           }
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
+          if (registerAssignment && childThreadId !== null) {
+            yield* registerAssignment(
+              parent.thread.projectId,
+              childThreadId,
+              result.replayed === true,
+            );
+          }
           const childRunEvent = result.storedEvents.find(
             (stored) =>
               stored.event.type === "run.created" && stored.event.threadId === childThreadId,
@@ -5121,6 +5129,14 @@ const make = Effect.gen(function* () {
         const providers = yield* loadProviders;
         const cwd = yield* parentWorkspaceCwd(parent);
         const key = yield* requestKey(input.clientRequestId);
+        const launcher = supervision
+          ? yield* supervision
+              .getActiveBindingForThread({
+                environmentId: scope.environmentId,
+                threadId: parent.thread.id,
+              })
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
         const created = yield* Effect.forEach(
           input.threads,
           (request, index) =>
@@ -5219,13 +5235,44 @@ const make = Effect.gen(function* () {
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),
                   launchedFrom: { threadId: scope.thread.threadId },
-                  ...(initialMessage === undefined ? {} : { initialMessage }),
+                  ...(initialMessage === undefined
+                    ? {}
+                    : {
+                        initialMessage: launcher
+                          ? { ...initialMessage, workspaceStrategy: { type: "root" } }
+                          : initialMessage,
+                      }),
                 }),
                 (result) =>
                   result.storedEvents
                     .map(({ event }) => event)
                     .find((event) => event.type === "thread.created")?.payload.group,
               ).pipe(
+                Effect.tap((result) =>
+                  Effect.gen(function* () {
+                    if (supervision && launcher && !isRetryOfAcceptedCreation && !result.replayed) {
+                      yield* supervision.ensureSpawnedWorkerSupervised({
+                        callerId: parent.thread.id,
+                        worker: {
+                          environmentId: scope.environmentId,
+                          projectId: parent.thread.projectId,
+                          threadId,
+                        },
+                      });
+                    }
+                    const run = result.storedEvents.find(
+                      ({ event }) => event.type === "run.created",
+                    )?.event;
+                    if (run?.type === "run.created" && run.payload.workspacePreparation) {
+                      yield* threadLaunch.prepareRun({
+                        commandId,
+                        threadId,
+                        runId: run.payload.id,
+                      });
+                    }
+                  }),
+                ),
+                launcher ? Effect.uninterruptible : (effect) => effect,
                 Effect.mapError((error) =>
                   failure(
                     "orchestration_error",
@@ -5233,16 +5280,6 @@ const make = Effect.gen(function* () {
                   ),
                 ),
               );
-              if (supervision && !isRetryOfAcceptedCreation) {
-                yield* supervision.ensureSpawnedWorkerSupervised({
-                  callerId: parent.thread.id,
-                  worker: {
-                    environmentId: scope.environmentId,
-                    projectId: parent.thread.projectId,
-                    threadId,
-                  },
-                });
-              }
               // A replayed creation that carried no prompt has no run yet.
               if (
                 initialMessage !== undefined &&

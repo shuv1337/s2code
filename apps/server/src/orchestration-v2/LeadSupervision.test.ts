@@ -197,7 +197,7 @@ const reparentCmd = (
 
 describe("LeadSupervision", () => {
   it.effect(
-    "spawn registration never blocks a launch and respects caller modes, link and detach",
+    "spawn registration reports supervision synchronously and respects caller modes, link and detach",
     () =>
       Effect.gen(function* () {
         const supervision = yield* LeadSupervision.LeadSupervision;
@@ -225,12 +225,12 @@ describe("LeadSupervision", () => {
           ["other-link", { ...modes, linkOrigin: { ...linkOrigin, sessionId: "another" } }],
         ] as const) {
           yield* createThread(ThreadId.make(id), options);
-          yield* register(ThreadId.make(id));
+          expect(yield* register(ThreadId.make(id))).toBe(false);
         }
         const allowed = ThreadId.make("allowed");
         yield* createThread(allowed, modes);
-        yield* supervision.withLock(register(allowed));
-        yield* register(allowed);
+        expect(yield* register(allowed)).toBe(true);
+        expect(yield* register(allowed)).toBe(true);
         expect((yield* supervision.snapshot()).edges).toMatchObject([
           {
             child: workerSubject(allowed),
@@ -240,8 +240,10 @@ describe("LeadSupervision", () => {
           },
         ]);
         yield* supervision.dispatch(reparentCmd("detach", workerSubject(allowed), lead, 1, null));
-        yield* register(allowed);
-        expect((yield* supervision.snapshot()).edges).toEqual([]);
+        expect(yield* register(allowed)).toBe(false);
+        expect((yield* supervision.snapshot()).edges).toMatchObject([
+          { child: workerSubject(allowed), parent: null, ownership: "spawned", revision: 2 },
+        ]);
       }).pipe(Effect.provide(makeTestLayer())),
   );
   it.effect(
@@ -1193,7 +1195,12 @@ describe("LeadSupervision", () => {
           );
 
           // Promoting worker runtimeMode above lead's "auto" automatically detaches the invalid edge.
-          const detachedAfterPromote = yield* waitForSnapshot((snap) => snap.edges.length === 0);
+          const detachedAfterPromote = yield* waitForSnapshot((snap) =>
+            snap.edges.some(
+              (e) =>
+                e.child.kind === "worker" && e.child.threadId === workerThread && e.parent === null,
+            ),
+          );
           yield* engine.dispatch({
             type: "thread.runtime-mode.set",
             commandId: CommandId.make("cmd:reval-promote-worker"),
@@ -1202,7 +1209,8 @@ describe("LeadSupervision", () => {
           });
           yield* Fiber.join(detachedAfterPromote);
           expect((yield* supervision.getEdgeForSubject(worker))?.parent).toBeNull();
-          expect((yield* supervision.snapshot({ includeDetached: true })).edges[0]).toMatchObject({
+          const detached = (yield* supervision.snapshot()).edges[0]!;
+          expect(detached).toMatchObject({
             parent: null,
             revision: 2,
           });
@@ -1220,17 +1228,21 @@ describe("LeadSupervision", () => {
             threadId: workerThread,
             interactionMode: "default",
           });
-          const rev = (yield* supervision.getEdgeForSubject(worker))!.revision;
           yield* supervision.dispatch(
             reparentCmd(
               "cmd:reval-readopt",
               workerSubject(workerThread, PROJECT_B),
               null,
-              rev,
+              detached.revision,
               lead,
             ),
           );
-          const detachedAfterNarrow = yield* waitForSnapshot((snap) => snap.edges.length === 0);
+          const detachedAfterNarrow = yield* waitForSnapshot((snap) =>
+            snap.edges.some(
+              (e) =>
+                e.child.kind === "worker" && e.child.threadId === workerThread && e.parent === null,
+            ),
+          );
           yield* engine.dispatch({
             type: "thread.interaction-mode.set",
             commandId: CommandId.make("cmd:reval-narrow-lead-im"),

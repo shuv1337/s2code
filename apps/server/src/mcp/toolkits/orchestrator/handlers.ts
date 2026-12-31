@@ -514,7 +514,7 @@ const handlers = {
       }
       if (input.command === undefined) {
         const snapshot = yield* supervisionOption.value
-          .snapshot({ includeDetached: true })
+          .snapshot()
           .pipe(Effect.mapError(mapLeadSupervisionError));
         return { snapshot };
       }

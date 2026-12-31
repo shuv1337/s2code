@@ -396,15 +396,18 @@ describe("SupervisorDelivery", () => {
   );
 
   it.effect(
-    "holds worker success through live children and awaited work, then releases it once",
+    "holds worker success through live children, pending result delivery and awaited work, then releases it once",
     () =>
       Effect.gen(function* () {
         const { delivery, worker, sink, now } = yield* busySupervisor;
         const runId = RunId.make("work");
         const nodeId = NodeId.make("subagent");
-        const task = (status: "waiting" | "completed") =>
+        const task = (
+          status: "waiting" | "completed",
+          state?: "pending" | "claimed" | "delivered",
+        ) =>
           ({
-            id: EventId.make(`task:${status}`),
+            id: EventId.make(`task:${state ?? status}`),
             type: "subagent.updated",
             threadId: worker,
             nodeId,
@@ -424,6 +427,7 @@ describe("SupervisorDelivery", () => {
               childThreadId: ThreadId.make("child"),
               nativeTaskRef: null,
               prompt: "work",
+              ...(state ? { completionDelivery: { state, observedByRunId: null } } : {}),
               title: null,
               model: null,
               status,
@@ -458,8 +462,14 @@ describe("SupervisorDelivery", () => {
         yield* sink.write({ events: [task("waiting"), terminal] });
         yield* delivery.handleEvent(terminal);
         expect(yield* delivery.listDeliveries()).toHaveLength(0);
-        yield* sink.write({ events: [provider(true), task("completed")] });
-        yield* delivery.handleEvent(task("completed"));
+        for (const state of ["pending", "claimed"] as const) {
+          const update = task("completed", state);
+          yield* sink.write({ events: [update] });
+          yield* delivery.handleEvent(update);
+          expect(yield* delivery.listDeliveries()).toHaveLength(0);
+        }
+        yield* sink.write({ events: [provider(true), task("completed", "delivered")] });
+        yield* delivery.handleEvent(task("completed", "delivered"));
         expect(yield* delivery.listDeliveries()).toHaveLength(0);
         yield* sink.write({ events: [provider(false)] });
         yield* delivery.handleEvent(provider(false));

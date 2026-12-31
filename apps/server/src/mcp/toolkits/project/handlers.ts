@@ -675,10 +675,30 @@ const launchesThread = McpToolAccess.startsThreads(
       }
       const named = input.modelSelection !== undefined && input.poolStart !== true;
       const launchedFrom = McpInvocationContext.callerThread(scope);
+      const notices = yield* LaunchNotices.LaunchNotices;
       const launch = ThreadMessageIntake.launchThread({
         commandId,
         threadId,
         projectId,
+        ...(caller === undefined
+          ? {}
+          : {
+              beforePreparation: (committed) =>
+                LaunchNotices.registerLocalLaunch(notices, {
+                  callerId: caller.id,
+                  environmentId: scope.environmentId,
+                  threadId: committed.threadId,
+                  projectId,
+                  notifyRunId:
+                    input.notifyOnCompletion === true ? (committed.runId ?? undefined) : undefined,
+                  link: McpInvocationContext.threadLinkFor(
+                    scope,
+                    committed.threadId,
+                    committed.title,
+                  ),
+                  replay: committed.creationReplayed,
+                }),
+            }),
         ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }),
         title: firstLineTitle(input.title) ?? input.title,
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
@@ -760,17 +780,6 @@ const launchesThread = McpToolAccess.startsThreads(
       const thread = result.projection.thread;
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
-      if (caller !== undefined) {
-        yield* LaunchNotices.registerLocalLaunch({
-          callerId: caller.id,
-          environmentId: scope.environmentId,
-          threadId: thread.id,
-          projectId: thread.projectId,
-          notifyRunId: input.notifyOnCompletion === true ? run?.id : undefined,
-          link: link ?? null,
-          replay: result.resumed,
-        });
-      }
       return {
         threadId: thread.id,
         link,
