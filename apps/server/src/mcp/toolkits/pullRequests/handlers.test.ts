@@ -1412,6 +1412,46 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect(
+      "points a remote-less project's pull_request_read at the full PR URL in repository",
+      () =>
+        Effect.gen(function* () {
+          const asked: Array<PullRequestRef> = [];
+          const harness = yield* makeHarness({
+            project: makeProject(null),
+            pullRequests: {
+              detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+              activity: () => Effect.succeed(activity),
+            },
+          });
+          const missing = yield* harness
+            .call("pull_request_read", { repository: "owner/repo", number: 123 })
+            .pipe(Effect.flip);
+          expect(missing).toMatchObject({ _tag: "PullRequestHostRequiredError" });
+          expect(missing.message).not.toContain("Pass host or url");
+          expect(missing.message).toBe(
+            "This thread's project has no recognised remote. Pass the full PR URL in repository (for example, https://github.com/owner/repo/pull/123).",
+          );
+          const linked = yield* harness
+            .call("link_pull_request", { repository: "owner/repo", number: 123 })
+            .pipe(Effect.flip);
+          expect(linked.message).toBe(
+            "This thread's project has no recognised remote. Pass host or url.",
+          );
+          const result = yield* harness.call("pull_request_read", {
+            repository: "https://github.com/owner/repo/pull/123",
+          });
+          expect(result).toMatchObject({
+            host: "github.com",
+            repository: "owner/repo",
+            number: 123,
+          });
+          expect(asked).toMatchObject([
+            { host: "github.com", repository: "owner/repo", number: 123 },
+          ]);
+        }),
+    );
+
     it.effect("pages a long conversation and the PR list through the cursors they return", () =>
       Effect.gen(function* () {
         const comment = (body: string): PullRequestThreadComment => ({
