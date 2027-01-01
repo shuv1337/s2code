@@ -179,7 +179,7 @@ it("defaults off with the failback description and toggles refusalFailback", asy
   await expect
     .element(
       page.getByText(
-        /unmodified message, its attachments, and prior conversation context.*stays on the failback model afterwards\./,
+        /unmodified message, its attachments, and prior conversation context once to another provider or model\. The thread stays on the failback model afterwards\./,
       ),
     )
     .toBeVisible();

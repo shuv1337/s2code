@@ -119,7 +119,7 @@ export function RefusalFailbackSettings() {
       mixed={mixedEnabled}
       id="refusal-failback"
       title={gt`Refusal failback`}
-      description={gt`After a provider safety refusal on a turn with no file or command changes, resend the unmodified message, its attachments, and prior conversation context once to another provider. The thread stays on the failback model afterwards.`}
+      description={gt`After a provider safety refusal on a turn with no file or command changes, resend the unmodified message, its attachments, and prior conversation context once to another provider or model. The thread stays on the failback model afterwards.`}
       control={
         <Switch
           mixed={mixedEnabled}

@@ -224,8 +224,11 @@ const makeProvider = (
 });
 
 const baseProviders: ReadonlyArray<ServerProvider> = [
-  makeProvider(claudeInstance, claudeDriver, ["claude-opus-5-5", "claude-sonnet-5-5"]),
-  makeProvider(claudeBackupInstance, claudeDriver, ["claude-sonnet-5-5"]),
+  makeProvider(claudeInstance, claudeDriver, [
+    { slug: "claude-opus-5-5", aliases: ["opus"] },
+    "claude-sonnet-5-5",
+  ]),
+  makeProvider(claudeBackupInstance, claudeDriver, ["claude-opus-5-5", "claude-sonnet-5-5"]),
   makeProvider(codexInstance, codexDriver, [
     { slug: "gpt-6-astra", aliases: ["codex-latest"] },
     "gpt-5-codex",
@@ -440,7 +443,7 @@ describe("refusalFailbackDecision", () => {
   });
 
   it("allows failback to a different provider instance with the same model", () => {
-    const target = { instanceId: codexPeerInstance, model: "gpt-6-astra" };
+    const target = { instanceId: claudeBackupInstance, model: "claude-opus-5-5" };
     const decision = decide({
       settings: {
         ...baseSettings,
@@ -450,6 +453,45 @@ describe("refusalFailbackDecision", () => {
     expect(decision.kind).toBe("dispatch");
     if (decision.kind === "dispatch") {
       expect(decision.command.modelSelection).toEqual(target);
+    }
+  });
+
+  it("skips failback when an alias resolves to the same model on the same provider instance", () => {
+    const decision = decide({
+      projection: {
+        run: { modelSelection: { instanceId: claudeInstance, model: "opus" } },
+      },
+      settings: {
+        ...baseSettings,
+        refusalFailback: {
+          enabled: true,
+          target: { instanceId: claudeInstance, model: "claude-opus-5-5" },
+          enabledAt: enabledAtIso,
+        },
+      },
+    });
+    expect(decision.kind).toBe("skip");
+    if (decision.kind === "skip") {
+      expect(decision.reason).toContain("same provider instance and model");
+      expect(decision.recordReceipt).toBe(true);
+    }
+  });
+
+  it("skips failback when the target alias resolves to the same model on the same provider instance", () => {
+    const decision = decide({
+      settings: {
+        ...baseSettings,
+        refusalFailback: {
+          enabled: true,
+          target: { instanceId: claudeInstance, model: "opus" },
+          enabledAt: enabledAtIso,
+        },
+      },
+    });
+    expect(decision.kind).toBe("skip");
+    if (decision.kind === "skip") {
+      expect(decision.reason).toContain("same provider instance and model");
+      expect(decision.recordReceipt).toBe(true);
     }
   });
 

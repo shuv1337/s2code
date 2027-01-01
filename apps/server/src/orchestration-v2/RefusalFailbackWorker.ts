@@ -97,6 +97,17 @@ function driverForInstance(
   );
 }
 
+function resolveCatalogModelSlug(
+  provider: Pick<ServerProvider, "models"> | undefined,
+  model: string,
+): string {
+  return (
+    provider?.models.find((entry) => entry.slug === model)?.slug ??
+    provider?.models.find((entry) => entry.aliases?.includes(model))?.slug ??
+    model
+  );
+}
+
 function isPassiveTurnItem(
   item: OrchestrationV2TurnItem,
   sourceDriver: ProviderDriverKind | null,
@@ -294,7 +305,11 @@ export function refusalFailbackDecision(input: {
     };
   }
 
-  if (target.instanceId === run.providerInstanceId && target.model === run.modelSelection.model) {
+  if (
+    target.instanceId === run.providerInstanceId &&
+    resolveCatalogModelSlug(sourceProvider, target.model) ===
+      resolveCatalogModelSlug(sourceProvider, run.modelSelection.model)
+  ) {
     return {
       kind: "skip",
       reason:
