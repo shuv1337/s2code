@@ -442,6 +442,55 @@ describe("refusalFailbackDecision", () => {
     }
   });
 
+  it("starts a fresh provider session for same-instance failback", () => {
+    const target = { instanceId: claudeInstance, model: "claude-sonnet-5-5" };
+    const decision = decide({
+      settings: {
+        ...baseSettings,
+        refusalFailback: { enabled: true, target, enabledAt: enabledAtIso },
+      },
+    });
+    expect(decision.kind).toBe("dispatch");
+    if (decision.kind === "dispatch") {
+      expect(decision.command.modelSelection).toEqual(target);
+      expect(decision.command.freshContext).toBe(true);
+    }
+  });
+
+  it("skips failback when the thread model changed before dispatch", () => {
+    const decision = decide({
+      projection: {
+        thread: { modelSelection: { instanceId: claudeInstance, model: "claude-sonnet-5-5" } },
+      },
+    });
+    expect(decision.kind).toBe("skip");
+    if (decision.kind === "skip") {
+      expect(decision.reason).toContain("thread model changed");
+      expect(decision.recordReceipt).toBe(true);
+    }
+  });
+
+  it("matches mixed-case catalog aliases on the same provider instance", () => {
+    const decision = decide({
+      projection: {
+        run: { modelSelection: { instanceId: claudeInstance, model: "Opus" } },
+      },
+      settings: {
+        ...baseSettings,
+        refusalFailback: {
+          enabled: true,
+          target: { instanceId: claudeInstance, model: "claude-opus-5-5" },
+          enabledAt: enabledAtIso,
+        },
+      },
+    });
+    expect(decision.kind).toBe("skip");
+    if (decision.kind === "skip") {
+      expect(decision.reason).toContain("same provider instance and model");
+      expect(decision.recordReceipt).toBe(true);
+    }
+  });
+
   it("allows failback to a different provider instance with the same model", () => {
     const target = { instanceId: claudeBackupInstance, model: "claude-opus-5-5" };
     const decision = decide({
@@ -541,7 +590,10 @@ describe("refusalFailbackDecision", () => {
   it("allows failback from a non-allowlisted OpenCode provider model", () => {
     const decision = decide({
       projection: {
-        thread: { providerInstanceId: openCodeInstance },
+        thread: {
+          providerInstanceId: openCodeInstance,
+          modelSelection: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
+        },
         run: {
           providerInstanceId: openCodeInstance,
           modelSelection: { instanceId: openCodeInstance, model: "uni/medium-gpt" },

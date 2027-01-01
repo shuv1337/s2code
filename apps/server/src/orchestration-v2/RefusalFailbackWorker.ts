@@ -101,9 +101,12 @@ function resolveCatalogModelSlug(
   provider: Pick<ServerProvider, "models"> | undefined,
   model: string,
 ): string {
+  const normalized = model.toLowerCase();
   return (
-    provider?.models.find((entry) => entry.slug === model)?.slug ??
-    provider?.models.find((entry) => entry.aliases?.includes(model))?.slug ??
+    provider?.models.find((entry) => entry.slug.toLowerCase() === normalized)?.slug ??
+    provider?.models.find((entry) =>
+      entry.aliases?.some((alias) => alias.toLowerCase() === normalized),
+    )?.slug ??
     model
   );
 }
@@ -306,7 +309,20 @@ export function refusalFailbackDecision(input: {
   }
 
   if (
-    target.instanceId === run.providerInstanceId &&
+    resolveCatalogModelSlug(sourceProvider, thread.modelSelection.model) !==
+    resolveCatalogModelSlug(sourceProvider, run.modelSelection.model)
+  ) {
+    return {
+      kind: "skip",
+      reason:
+        "Refusal failback skipped: thread model changed from the refusing model before dispatch.",
+      recordReceipt: true,
+    };
+  }
+
+  const sameInstance = target.instanceId === run.providerInstanceId;
+  if (
+    sameInstance &&
     resolveCatalogModelSlug(sourceProvider, target.model) ===
       resolveCatalogModelSlug(sourceProvider, run.modelSelection.model)
   ) {
@@ -391,6 +407,7 @@ export function refusalFailbackDecision(input: {
       text: input.userMessage.text,
       ...(input.userMessage.context === undefined ? {} : { context: input.userMessage.context }),
       attachments: input.userMessage.attachments,
+      ...(sameInstance ? { freshContext: true } : {}),
       dispatchMode: { type: "start_immediately" },
       createdBy: "user",
       creationSource: "server",
