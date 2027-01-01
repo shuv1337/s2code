@@ -32,6 +32,7 @@ export type LeadMirrorLinks = ReadonlyMap<EnvironmentId, ReadonlySet<Environment
 
 const NO_LEAD_MIRROR_LINKS: LeadMirrorLinks = new Map();
 const NO_LEAD_MIRRORS: ReadonlyArray<LeadBinding> = [];
+const MIRROR_LINK_RECHECK_MS = 30_000;
 
 type LeadSupervisionConfig = Pick<ServerConfig, "environment" | "managedPolicy">;
 
@@ -344,11 +345,24 @@ export function createLeadSupervisionAtoms(input: {
   // Kept only while a connected environment re-reads its links. A failed read or a lost
   // connection withdraws them: nothing then confirms the link a mirror's workers rely on.
   const lastLinkedByEnvironment = new Map<EnvironmentId, ReadonlySet<EnvironmentId>>();
+  // Nobody pushes a link revoked or expired elsewhere, so the link names `mirrorLinksAtom` last
+  // asked for are read again while it has a reader. The timer is an atom of its own: the links
+  // rebuild with every snapshot, and a timer they owned would keep being put off.
+  let askedLinkNames: ReadonlySet<Atom.Atom<unknown>> = new Set();
+  const linkRecheckAtom = Atom.make((get) => {
+    const { registry } = get;
+    // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
+    const timer = setInterval(() => {
+      for (const atom of askedLinkNames) registry.refresh(atom);
+    }, MIRROR_LINK_RECHECK_MS);
+    get.addFinalizer(() => clearInterval(timer));
+  }).pipe(Atom.withLabel("lead-supervision:mirror-link-recheck"));
   const mirrorLinksAtom = Atom.make((get): LeadMirrorLinks => {
     const { linkNamesAtom } = input;
     if (linkNamesAtom === undefined) return NO_LEAD_MIRROR_LINKS;
     const enabled = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
     const links = new Map<EnvironmentId, ReadonlySet<EnvironmentId>>();
+    const asked = new Set<Atom.Atom<unknown>>();
     for (const binding of get(mergedSnapshotAtom).bindings) {
       const target = binding.target.environmentId;
       if (
@@ -360,12 +374,14 @@ export function createLeadSupervisionAtoms(input: {
         continue;
       }
       const config = get(input.configValueAtom(target));
-      const names =
+      const namesAtom =
         config !== null &&
         offersLinkedEnvironments(config) &&
         get(input.connectionPhaseAtom(target)) === "connected"
-          ? get(linkNamesAtom({ environmentId: target, input: {} }))
+          ? linkNamesAtom({ environmentId: target, input: {} })
           : null;
+      const names = namesAtom === null ? null : get(namesAtom);
+      if (namesAtom !== null) asked.add(namesAtom);
       if (names === null || AsyncResult.isFailure(names)) {
         lastLinkedByEnvironment.delete(target);
         continue;
@@ -379,6 +395,8 @@ export function createLeadSupervisionAtoms(input: {
       const linked = lastLinkedByEnvironment.get(target);
       if (linked !== undefined) links.set(target, linked);
     }
+    askedLinkNames = asked;
+    if (asked.size > 0) get(linkRecheckAtom);
     return links.size === 0 ? NO_LEAD_MIRROR_LINKS : links;
   }).pipe(Atom.withLabel("lead-supervision:mirror-links"));
 

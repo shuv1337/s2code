@@ -26,7 +26,7 @@ import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { type EnvironmentCatalogState } from "./connections.ts";
@@ -2348,6 +2348,8 @@ describe("cross-host mirror leads", () => {
   });
 
   it("takes mirror links from the targeted environment's own link names, and none once it cannot read them", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     type ConfigArg = Parameters<typeof createLeadSupervisionAtoms>[0]["configValueAtom"] extends (
       id: EnvironmentId,
     ) => Atom.Atom<infer T>
@@ -2412,6 +2414,29 @@ describe("cross-host mirror leads", () => {
     registry.set(phase, "reconnecting");
     expect(registry.get(links).size).toBe(0);
     registry.set(phase, "connected");
+
+    // A link revoked elsewhere is not pushed. An open lead reads its target's links again, so the
+    // mirror stops counting without a remount; here the second read answers with the link gone.
+    const reread = vi
+      .spyOn(registry, "refresh")
+      .mockImplementation(() => registry.set(devNames, AsyncResult.success({ links: [] })));
+    const close = registry.mount(links);
+    expect(registry.get(links).get(ENV_A)?.has(ENV_B)).toBe(true);
+    vi.advanceTimersByTime(30_000);
+    expect(reread).toHaveBeenCalledExactlyOnceWith(devNames);
+    expect(registry.get(links).get(ENV_A)?.has(ENV_B)).toBe(false);
+    // Nothing is read while no mirror target is connected, or once the last reader is gone.
+    registry.set(phase, "offline");
+    vi.advanceTimersByTime(60_000);
+    expect(reread).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    registry.set(phase, "connected");
+    vi.advanceTimersByTime(30_000);
+    expect(reread).toHaveBeenCalledTimes(2);
+    close();
+    vi.advanceTimersByTime(60_000);
+    expect(reread).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
 
     // A target that does not offer links vouches for nothing, whatever its names would say.
     expect(AtomRegistry.make().get(linksWith({ leadSupervision: true })).size).toBe(0);
