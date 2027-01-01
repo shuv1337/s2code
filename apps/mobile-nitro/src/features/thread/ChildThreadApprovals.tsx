@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  pendingCardHostEnvironmentId,
   scopedPendingCardKey,
   type ScopedLeadPendingCard,
 } from "@t3tools/client-runtime/state/lead-presentation";
@@ -10,6 +11,7 @@ import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { ScrollView, ScrollViewContent } from "nitro-ui-renderer";
 
 import type { DetailRoutes } from "../../routes.ts";
+import { environmentCatalog } from "../../state/environments.ts";
 import { childThreadApprovalsAtom, leadPendingCardsAtom } from "../../state/threads.ts";
 import { LeadPendingRequests } from "./LeadPendingRequests.tsx";
 import { openThreadLink } from "./MessageMarkdown.tsx";
@@ -22,6 +24,7 @@ export function ChildThreadApprovals(props: { readonly threadRef: ScopedThreadRe
   const leadCards = useAtomValue(leadPendingCardsAtom(props.threadRef));
   const approvals = useAtomValue(childThreadApprovalsAtom(props.threadRef));
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   if (leadCards.length === 0 && approvals.length === 0) return null;
 
   const cards: ScopedLeadPendingCard[] = [...leadCards];
@@ -67,6 +70,10 @@ export function ChildThreadApprovals(props: { readonly threadRef: ScopedThreadRe
       <ScrollViewContent layout={{ gap: 10 }}>
         <LeadPendingRequests
           cards={cards}
+          hostLabel={(card) => {
+            const host = pendingCardHostEnvironmentId(card, props.threadRef.environmentId);
+            return host === null ? null : (catalog.entries.get(host)?.target.label ?? host);
+          }}
           onOpenThread={(card) =>
             openThreadLink(navigation, props.threadRef, {
               environmentId: card.target.environmentId,

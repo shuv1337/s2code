@@ -6,10 +6,7 @@ import {
   offersLinkedEnvironments,
 } from "@t3tools/client-runtime/link-request";
 import { linkBackOffer, type LinkBackOffer } from "@t3tools/client-runtime/link-batch";
-import {
-  createPeerLinkEnvironmentAtoms,
-  linkThroughRoutes,
-} from "@t3tools/client-runtime/state/peerLinks";
+import { linkThroughRoutes } from "@t3tools/client-runtime/state/peerLinks";
 import { AuthAccessReadScope, AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
@@ -17,16 +14,16 @@ import * as Atom from "effect/reactivity/Atom";
 import { useContext, useEffect, useEffectEvent } from "react";
 
 import { useNowMinute } from "../hooks/useNowMinute";
-import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
 import { useEnvironmentIdentities, useEnvironmentLabel, useEnvironments } from "./environments";
 import { environmentPresentations } from "./presentation";
 import { relayEnvironmentDiscovery } from "./relay";
 import { useEnvironmentQuery } from "./query";
+import { peerLinkEnvironment } from "./server";
 import { useEnvironmentsWithScope } from "./session";
 import { useAtomCommand } from "./use-atom-command";
 
-export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
+export { peerLinkEnvironment };
 
 /** Each environment's link list as the settings list loads it, in the order of the ids. */
 export const peerLinkListsAtom = environmentAtomList("peer-links:lists", (environmentId) =>

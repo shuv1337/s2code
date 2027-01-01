@@ -55,7 +55,7 @@ import { randomUUID } from "../platform/native.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { serverEnvironment } from "./server.ts";
+import { peerLinkEnvironment, serverEnvironment } from "./server.ts";
 
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 
@@ -295,6 +295,7 @@ export const leadSupervision = createLeadSupervisionAtoms({
   configValueAtom: serverEnvironment.configValueAtom,
   connectionPhaseAtom: shownConnectionPhaseAtom,
   subscriptionAtom: serverEnvironment.leadSupervision,
+  linkNamesAtom: (target) => peerLinkEnvironment.names(target),
 });
 
 const leadPresentation = createLeadPendingRequestAtoms({
@@ -304,6 +305,7 @@ const leadPresentation = createLeadPendingRequestAtoms({
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
   quietVisibleTurnItemsAtom: environmentThreadDetails.quietVisibleTurnItemsAtom,
   freshnessByEnvironmentAtom: leadSupervision.freshnessByEnvironmentAtom,
+  mirrorLinksAtom: leadSupervision.mirrorLinksAtom,
   quietThreadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   mcpSignedInAtom: threadEnvironment.mcpSignedInAtom,

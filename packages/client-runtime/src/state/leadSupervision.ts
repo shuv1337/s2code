@@ -13,6 +13,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { offersLinkedEnvironments } from "../linkRequest.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 
@@ -23,15 +24,24 @@ export const EMPTY_LEAD_SUPERVISION_SNAPSHOT: LeadSupervisionSnapshot = Object.f
   edges: [],
 });
 
+/**
+ * For each environment, the environments it says it links to. A mirror counts only when the
+ * environment it targets lists the mirror's home here; an environment with no entry vouches for none.
+ */
+export type LeadMirrorLinks = ReadonlyMap<EnvironmentId, ReadonlySet<EnvironmentId>>;
+
+const NO_LEAD_MIRROR_LINKS: LeadMirrorLinks = new Map();
+const NO_LEAD_MIRRORS: ReadonlyArray<LeadBinding> = [];
+
+type LeadSupervisionConfig = Pick<ServerConfig, "environment" | "managedPolicy">;
+
 export interface EnvironmentLeadSupervisionState {
   readonly snapshot: LeadSupervisionSnapshot;
   readonly freshness: LeadSupervisionFreshness;
   readonly supported: boolean;
 }
 
-function hasLeadSupervisionCapability(
-  config: Pick<ServerConfig, "environment"> | null | undefined,
-): boolean {
+function hasLeadSupervisionCapability(config: LeadSupervisionConfig | null | undefined): boolean {
   return config?.environment.capabilities.leadSupervision === true;
 }
 
@@ -169,28 +179,41 @@ export function findActiveLeadBindingForThread(
 }
 
 /**
- * Active bindings homed on other environments that point at `ref`: each is that environment's
- * stand-in for this thread, and parents what it supervises there. Callers use them only for a
- * thread `findActiveLeadBindingForThread` already calls a lead.
+ * Looks up the mirrors of a thread's own lead: active bindings homed on other environments that
+ * stand for the same thread in the same project. A mirror is only its home's word, so it counts
+ * when the thread's environment links to that home. Without that check any connected server
+ * could put its workers and their requests under another machine's lead.
  */
-export function findMirrorLeadBindingsForThread(
+export function verifiedLeadMirrors(
   snapshot: LeadSupervisionSnapshot,
-  ref: ScopedThreadRef,
-): ReadonlyArray<LeadBinding> {
-  const mirrors: Array<{ readonly key: string; readonly binding: LeadBinding }> = [];
-  for (const [key, binding] of latestBindingsByLeadKey(snapshot)) {
+  links: LeadMirrorLinks | undefined,
+): (lead: LeadBinding) => ReadonlyArray<LeadBinding> {
+  if (links === undefined || links.size === 0) return () => NO_LEAD_MIRRORS;
+  const mirrorsByThreadKey = new Map<string, LeadBinding[]>();
+  const latest = [...latestBindingsByLeadKey(snapshot)].sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+  for (const [, binding] of latest) {
+    const { target } = binding;
+    const home = binding.lead.homeEnvironmentId;
     if (
-      binding.state === "active" &&
-      binding.lead.homeEnvironmentId !== ref.environmentId &&
-      binding.target.environmentId === ref.environmentId &&
-      binding.target.threadId === ref.threadId
+      binding.state !== "active" ||
+      home === target.environmentId ||
+      links.get(target.environmentId)?.has(home) !== true
     ) {
-      mirrors.push({ key, binding });
+      continue;
     }
+    const key = threadKey(target);
+    const mirrors = mirrorsByThreadKey.get(key);
+    if (mirrors) mirrors.push(binding);
+    else mirrorsByThreadKey.set(key, [binding]);
   }
-  return mirrors
-    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
-    .map((entry) => entry.binding);
+  return (lead) =>
+    lead.lead.homeEnvironmentId !== lead.target.environmentId
+      ? NO_LEAD_MIRRORS
+      : (mirrorsByThreadKey.get(threadKey(lead.target)) ?? NO_LEAD_MIRRORS).filter(
+          (mirror) => mirror.target.projectId === lead.target.projectId,
+        );
 }
 
 export function findActiveBindingByLeadRef(
@@ -201,7 +224,11 @@ export function findActiveBindingByLeadRef(
   return latest !== undefined && latest.state === "active" ? latest : null;
 }
 
-/** The edge that puts `ref` under a parent lead, as a worker or as the lead bound to it. */
+/**
+ * The edge that puts `ref` under a parent lead. As on the server, the lead bound to the thread
+ * answers first and its worker edge only when that lead has no parent: a worker detached to
+ * become a lead keeps its old edge, at a higher revision than the lead's new one.
+ */
 export function findSupervisorEdgeForThread(
   snapshot: LeadSupervisionSnapshot,
   ref: ScopedThreadRef,
@@ -213,27 +240,27 @@ export function findSupervisorEdgeForThread(
     threadId: ref.threadId,
   });
   const activeBinding = findActiveLeadBindingForThread(snapshot, ref);
-  const leadKey =
-    activeBinding === null
-      ? null
-      : supervisedSubjectKey({ kind: "lead", lead: activeBinding.lead });
+  const leadKey = activeBinding === null ? null : leadRefKey(activeBinding.lead);
 
-  let matched: SupervisionEdge | null = null;
+  let leadEdge: SupervisionEdge | null = null;
+  let workerEdge: SupervisionEdge | null = null;
   for (const edge of snapshot.edges) {
     const key = supervisedSubjectKey(edge.child);
-    if (key !== workerKey && (leadKey === null || key !== leadKey)) continue;
-    if (matched === null || edge.revision > matched.revision) {
-      matched = edge;
+    if (key === leadKey) {
+      if (leadEdge === null || edge.revision > leadEdge.revision) leadEdge = edge;
+    } else if (key === workerKey) {
+      if (workerEdge === null || edge.revision > workerEdge.revision) workerEdge = edge;
     }
   }
-  return matched !== null && matched.parent !== null ? matched : null;
+  if (leadEdge !== null && leadEdge.parent !== null) return leadEdge;
+  return workerEdge !== null && workerEdge.parent !== null ? workerEdge : null;
 }
 
 export function createLeadSupervisionAtoms(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly configValueAtom: (
     environmentId: EnvironmentId,
-  ) => Atom.Atom<Pick<ServerConfig, "environment"> | null>;
+  ) => Atom.Atom<LeadSupervisionConfig | null>;
   readonly connectionPhaseAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentConnectionPhase | undefined>;
@@ -241,6 +268,18 @@ export function createLeadSupervisionAtoms(input: {
     readonly environmentId: EnvironmentId;
     readonly input: Record<string, never>;
   }) => Atom.Atom<AsyncResult.AsyncResult<LeadSupervisionSnapshot, unknown>>;
+  /** An environment's unexpired links, read only for one a mirror targets. Without it no mirror counts. */
+  readonly linkNamesAtom?:
+    | ((target: {
+        readonly environmentId: EnvironmentId;
+        readonly input: Record<string, never>;
+      }) => Atom.Atom<
+        AsyncResult.AsyncResult<
+          { readonly links: ReadonlyArray<{ readonly environmentId: EnvironmentId }> },
+          unknown
+        >
+      >)
+    | undefined;
 }) {
   const environmentStateAtomFamily = Atom.family((environmentId: EnvironmentId) => {
     let lastSnapshot: LeadSupervisionSnapshot | null = null;
@@ -302,6 +341,43 @@ export function createLeadSupervisionAtoms(input: {
     return mergeLeadSupervisionSnapshots(snapshots);
   }).pipe(Atom.withLabel("lead-supervision:merged-snapshot"));
 
+  // Kept across a disconnect like the snapshot, so a lead's linked workers stay listed as stale.
+  const lastLinkedByEnvironment = new Map<EnvironmentId, ReadonlySet<EnvironmentId>>();
+  const mirrorLinksAtom = Atom.make((get): LeadMirrorLinks => {
+    const { linkNamesAtom } = input;
+    if (linkNamesAtom === undefined) return NO_LEAD_MIRROR_LINKS;
+    const enabled = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
+    const links = new Map<EnvironmentId, ReadonlySet<EnvironmentId>>();
+    for (const binding of get(mergedSnapshotAtom).bindings) {
+      const target = binding.target.environmentId;
+      if (
+        binding.state !== "active" ||
+        target === binding.lead.homeEnvironmentId ||
+        links.has(target) ||
+        !enabled.has(target)
+      ) {
+        continue;
+      }
+      const config = get(input.configValueAtom(target));
+      if (config !== null) {
+        if (!offersLinkedEnvironments(config)) {
+          lastLinkedByEnvironment.delete(target);
+          continue;
+        }
+        const names = get(linkNamesAtom({ environmentId: target, input: {} }));
+        if (AsyncResult.isSuccess(names)) {
+          lastLinkedByEnvironment.set(
+            target,
+            new Set(names.value.links.map((link) => link.environmentId)),
+          );
+        }
+      }
+      const linked = lastLinkedByEnvironment.get(target);
+      if (linked !== undefined) links.set(target, linked);
+    }
+    return links.size === 0 ? NO_LEAD_MIRROR_LINKS : links;
+  }).pipe(Atom.withLabel("lead-supervision:mirror-links"));
+
   const freshnessByEnvironmentAtom = Atom.make(
     (get): ReadonlyMap<EnvironmentId, LeadSupervisionFreshness> => {
       const map = new Map<EnvironmentId, LeadSupervisionFreshness>();
@@ -345,6 +421,7 @@ export function createLeadSupervisionAtoms(input: {
   return {
     environmentStateAtom: environmentStateAtomFamily,
     mergedSnapshotAtom,
+    mirrorLinksAtom,
     freshnessByEnvironmentAtom,
     activeLeadBindingAtom: (ref: ScopedThreadRef | null) =>
       ref === null ? emptyBindingAtom : activeLeadBindingAtomFamily(threadKey(ref)),

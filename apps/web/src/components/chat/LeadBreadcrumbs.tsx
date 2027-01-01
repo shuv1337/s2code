@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  leadBreadcrumbFreshnessLabel,
   leadBreadcrumbsLabel,
   leadBreadcrumbTitle,
-  leadWorkerFreshnessLabel,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -34,7 +34,7 @@ export function LeadBreadcrumbs(props: {
       <span className="shrink-0">{m(leadBreadcrumbsLabel)}</span>
       {crumbs.map((crumb, index) => {
         const title = leadBreadcrumbTitle(crumb, m);
-        const freshness = leadWorkerFreshnessLabel(crumb.freshness, m);
+        const freshness = leadBreadcrumbFreshnessLabel(crumb, m);
         const label = (
           <span dir={textDirection(title)} className="max-w-56 truncate">
             {title}

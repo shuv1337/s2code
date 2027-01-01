@@ -1,4 +1,5 @@
 import {
+  pendingCardHostEnvironmentId,
   reconcileStickyPendingCards,
   type ScopedLeadPendingCard,
 } from "@t3tools/client-runtime/state/lead-presentation";
@@ -23,9 +24,11 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
+import { useEnvironmentLabel } from "../../state/environments";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { ApprovalText } from "./ApprovalText";
@@ -34,12 +37,44 @@ import { McpSignInCard } from "./McpSignInCard";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 import { SecretRequestCard } from "./SecretRequestCard";
 
+type OpenRequestingThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+
+/**
+ * Opens the thread that asked. A request from another machine also names that machine, by this
+ * client's own name for it: the answer is sent there, and the thread title is the sender's word.
+ */
+function RequestingThread(props: {
+  readonly card: ScopedLeadPendingCard;
+  readonly hostEnvironmentId: EnvironmentId | null;
+  readonly onOpenThread: OpenRequestingThread;
+}) {
+  const { card, hostEnvironmentId } = props;
+  const hostLabel = useEnvironmentLabel(hostEnvironmentId);
+  return (
+    <>
+      <InlineButton
+        onClick={() => props.onOpenThread(card.target.threadId, card.target.environmentId)}
+      >
+        {card.title}
+      </InlineButton>
+      {hostEnvironmentId !== null ? (
+        <span className="ms-1.5 inline-flex align-middle">
+          <Badge variant="outline" size="sm">
+            {hostLabel ?? hostEnvironmentId}
+          </Badge>
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 function ScopedApprovalCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "approval" }>;
+  readonly hostEnvironmentId: EnvironmentId | null;
   readonly onInteract: () => void;
-  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
-  const { card, onInteract, onOpenThread } = props;
+  const { card, onInteract } = props;
   const { target, approval } = card;
   const canRespond = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
@@ -49,9 +84,11 @@ function ScopedApprovalCard(props: {
   const [error, setError] = useState<string | null>(null);
 
   const workerLink = (
-    <InlineButton onClick={() => onOpenThread(target.threadId, target.environmentId)}>
-      {card.title}
-    </InlineButton>
+    <RequestingThread
+      card={card}
+      hostEnvironmentId={props.hostEnvironmentId}
+      onOpenThread={props.onOpenThread}
+    />
   );
 
   return (
@@ -127,10 +164,11 @@ function ScopedApprovalCard(props: {
 
 function ScopedQuestionCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "question" }>;
+  readonly hostEnvironmentId: EnvironmentId | null;
   readonly onInteract: () => void;
-  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
-  const { card, onInteract, onOpenThread } = props;
+  const { card, onInteract } = props;
   const { target, question } = card;
   const canRespond = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToUserInput, { reportFailure: false });
@@ -147,9 +185,11 @@ function ScopedQuestionCard(props: {
   const answers = buildPendingUserInputAnswers(question.questions, drafts);
 
   const workerLink = (
-    <InlineButton onClick={() => onOpenThread(target.threadId, target.environmentId)}>
-      {card.title}
-    </InlineButton>
+    <RequestingThread
+      card={card}
+      hostEnvironmentId={props.hostEnvironmentId}
+      onOpenThread={props.onOpenThread}
+    />
   );
 
   const handleSubmit = async () => {
@@ -290,15 +330,18 @@ function ScopedQuestionCard(props: {
 
 function ScopedSecretCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "secret" }>;
+  readonly hostEnvironmentId: EnvironmentId | null;
   readonly onInteract: () => void;
-  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
-  const { card, onInteract, onOpenThread } = props;
+  const { card, onInteract } = props;
   const gt = useGT();
   const workerLink = (
-    <InlineButton onClick={() => onOpenThread(card.target.threadId, card.target.environmentId)}>
-      {card.title}
-    </InlineButton>
+    <RequestingThread
+      card={card}
+      hostEnvironmentId={props.hostEnvironmentId}
+      onOpenThread={props.onOpenThread}
+    />
   );
   return (
     <section
@@ -323,15 +366,18 @@ function ScopedSecretCard(props: {
 
 function ScopedSignInCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "sign-in" }>;
+  readonly hostEnvironmentId: EnvironmentId | null;
   readonly onInteract: () => void;
-  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
-  const { card, onInteract, onOpenThread } = props;
+  const { card, onInteract } = props;
   const gt = useGT();
   const workerLink = (
-    <InlineButton onClick={() => onOpenThread(card.target.threadId, card.target.environmentId)}>
-      {card.title}
-    </InlineButton>
+    <RequestingThread
+      card={card}
+      hostEnvironmentId={props.hostEnvironmentId}
+      onOpenThread={props.onOpenThread}
+    />
   );
   return (
     <section
@@ -358,7 +404,9 @@ function ScopedSignInCard(props: {
 
 export function LeadPendingRequestsCard(props: {
   readonly cards: ReadonlyArray<ScopedLeadPendingCard>;
-  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  /** The environment of the thread showing the cards. */
+  readonly environmentId: EnvironmentId | null;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
   const [stickyOrder, setStickyOrder] = useState<{
     readonly interactedKey: string | null;
@@ -389,12 +437,14 @@ export function LeadPendingRequestsCard(props: {
               : { interactedKey: card.key, keys: currentKeys },
           );
         };
+        const hostEnvironmentId = pendingCardHostEnvironmentId(card, props.environmentId);
         switch (card.kind) {
           case "approval":
             return (
               <ScopedApprovalCard
                 key={card.key}
                 card={card}
+                hostEnvironmentId={hostEnvironmentId}
                 onInteract={interact}
                 onOpenThread={props.onOpenThread}
               />
@@ -404,6 +454,7 @@ export function LeadPendingRequestsCard(props: {
               <ScopedQuestionCard
                 key={card.key}
                 card={card}
+                hostEnvironmentId={hostEnvironmentId}
                 onInteract={interact}
                 onOpenThread={props.onOpenThread}
               />
@@ -413,6 +464,7 @@ export function LeadPendingRequestsCard(props: {
               <ScopedSecretCard
                 key={card.key}
                 card={card}
+                hostEnvironmentId={hostEnvironmentId}
                 onInteract={interact}
                 onOpenThread={props.onOpenThread}
               />
@@ -422,6 +474,7 @@ export function LeadPendingRequestsCard(props: {
               <ScopedSignInCard
                 key={card.key}
                 card={card}
+                hostEnvironmentId={hostEnvironmentId}
                 onInteract={interact}
                 onOpenThread={props.onOpenThread}
               />

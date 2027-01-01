@@ -453,6 +453,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const allProjects = useProjects();
   const environmentLabels = useSavedEnvironmentLabels();
   const leadSnapshot = useAtomValue(leadSupervision.mergedSnapshotAtom);
+  const mirrorLinks = useAtomValue(leadSupervision.mirrorLinksAtom);
   const freshnessByEnvironment = useAtomValue(leadSupervision.freshnessByEnvironmentAtom);
   const allShells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
@@ -504,6 +505,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     freshnessByEnvironment,
     pendingCountByThreadKey,
     hiddenThreadKeys,
+    mirrorLinks,
     resolve: messages,
   });
   const reachSubagents = [

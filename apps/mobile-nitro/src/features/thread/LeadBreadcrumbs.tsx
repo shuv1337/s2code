@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  leadBreadcrumbFreshnessLabel,
   leadBreadcrumbsLabel,
   leadBreadcrumbTitle,
-  leadWorkerFreshnessLabel,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { msg } from "gt-i18n";
@@ -43,7 +43,7 @@ export function LeadBreadcrumbs(props: { readonly threadRef: ScopedThreadRef }) 
       </Text>
       {crumbs.map((crumb, index) => {
         const title = leadBreadcrumbTitle(crumb, m);
-        const freshness = leadWorkerFreshnessLabel(crumb.freshness, m);
+        const freshness = leadBreadcrumbFreshnessLabel(crumb, m);
         const label = freshness === null ? title : `${title} · ${freshness}`;
         const { ref } = crumb;
         return (

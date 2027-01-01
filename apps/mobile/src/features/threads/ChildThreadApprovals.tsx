@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  pendingCardHostEnvironmentId,
   scopedPendingCardKey,
   type ScopedLeadPendingCard,
 } from "@t3tools/client-runtime/state/lead-presentation";
@@ -10,6 +11,7 @@ import { ScrollView, type ColorValue } from "react-native";
 import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-reanimated";
 
 import { childThreadApprovalsAtom, leadPendingCardsAtom } from "../../state/threads";
+import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { LeadPendingRequests } from "./LeadPendingRequests";
 import { useOpenThreadLink } from "./useOpenThreadLink";
 
@@ -26,6 +28,7 @@ export function ChildThreadApprovals({
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
   const openThread = useOpenThreadLink(threadRef?.environmentId ?? null);
+  const environmentLabels = useSavedEnvironmentLabels();
 
   if (leadCards.length === 0 && approvals.length === 0) return null;
 
@@ -68,6 +71,10 @@ export function ChildThreadApprovals({
         <LeadPendingRequests
           cards={cards}
           iconColor={iconColor}
+          hostLabel={(card) => {
+            const host = pendingCardHostEnvironmentId(card, threadRef?.environmentId ?? null);
+            return host === null ? null : (environmentLabels.get(host) ?? host);
+          }}
           onOpenThread={(card) =>
             openThread(
               { environmentId: card.target.environmentId, threadId: card.target.threadId },

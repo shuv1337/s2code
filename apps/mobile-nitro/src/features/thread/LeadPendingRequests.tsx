@@ -22,40 +22,46 @@ import { Card, PendingApprovalCard, PendingUserInputCard } from "./RequestCards.
 
 type OpenRequestingThread = (card: ScopedLeadPendingCard) => void;
 
-/** Names the thread that asked, and opens it. */
+/**
+ * Names the thread that asked, and opens it. A request from another machine also names that
+ * machine, by this app's own name for it: the answer is sent there.
+ */
 function CardTitle(props: {
   readonly title: string;
+  readonly host: string | null;
   readonly fontSize?: number;
   readonly inset?: boolean;
   readonly onOpen: () => void;
 }) {
   const theme = useTheme();
   return (
-    <Pressable
-      onPress={props.onOpen}
-      layout={{
-        flexDirection: "row",
-        alignItems: "center",
-        alignSelf: "flex-start",
-        gap: 4,
-        paddingLeft: props.inset === false ? 0 : 4,
-      }}
-    >
-      <Text
-        fontSize={props.fontSize ?? 13}
-        fontWeight="bold"
-        color={theme.foreground}
-        layout={{ flexShrink: 1 }}
+    <View layout={{ alignSelf: "flex-start", gap: 2, paddingLeft: props.inset === false ? 0 : 4 }}>
+      <Pressable
+        onPress={props.onOpen}
+        layout={{ flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 4 }}
       >
-        {props.title}
-      </Text>
-      <Icon name="chevron.right" size={10} color={theme.iconSubtle} />
-    </Pressable>
+        <Text
+          fontSize={props.fontSize ?? 13}
+          fontWeight="bold"
+          color={theme.foreground}
+          layout={{ flexShrink: 1 }}
+        >
+          {props.title}
+        </Text>
+        <Icon name="chevron.right" size={10} color={theme.iconSubtle} />
+      </Pressable>
+      {props.host !== null ? (
+        <Text fontSize={12} color={theme.muted}>
+          {props.host}
+        </Text>
+      ) : null}
+    </View>
   );
 }
 
 function ScopedApprovalCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "approval" }>;
+  readonly host: string | null;
   readonly onInteract: () => void;
   readonly onOpenThread: OpenRequestingThread;
 }) {
@@ -67,6 +73,7 @@ function ScopedApprovalCard(props: {
     <View layout={{ gap: 6 }}>
       <CardTitle
         title={m(msg`Approval from ${{ title: card.title }}`)}
+        host={props.host}
         onOpen={() => props.onOpenThread(card)}
       />
       <PendingApprovalCard
@@ -81,6 +88,7 @@ function ScopedApprovalCard(props: {
 
 function ScopedQuestionCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "question" }>;
+  readonly host: string | null;
   readonly onInteract: () => void;
   readonly onOpenThread: OpenRequestingThread;
 }) {
@@ -92,6 +100,7 @@ function ScopedQuestionCard(props: {
     <View layout={{ gap: 6 }}>
       <CardTitle
         title={m(msg`Question from ${{ title: card.title }}`)}
+        host={props.host}
         onOpen={() => props.onOpenThread(card)}
       />
       <PendingUserInputCard
@@ -108,6 +117,7 @@ function ScopedQuestionCard(props: {
 
 function ScopedSecretCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "secret" }>;
+  readonly host: string | null;
   readonly onInteract: () => void;
   readonly onOpenThread: OpenRequestingThread;
 }) {
@@ -124,6 +134,7 @@ function ScopedSecretCard(props: {
     <View layout={{ gap: 6 }}>
       <CardTitle
         title={m(msg`Secret requested by ${{ title: card.title }}`)}
+        host={props.host}
         onOpen={() => props.onOpenThread(card)}
       />
       <AgentRequestCard
@@ -137,6 +148,7 @@ function ScopedSecretCard(props: {
 
 function ScopedSignInCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "sign-in" }>;
+  readonly host: string | null;
   readonly onInteract: () => void;
   readonly onOpenThread: OpenRequestingThread;
 }) {
@@ -150,6 +162,7 @@ function ScopedSignInCard(props: {
     <Card>
       <CardTitle
         title={m(msg`Sign-in needed by ${{ title: card.title }}`)}
+        host={props.host}
         fontSize={14}
         inset={false}
         onOpen={() => props.onOpenThread(card)}
@@ -181,6 +194,8 @@ function ScopedSignInCard(props: {
 
 export function LeadPendingRequests(props: {
   readonly cards: ReadonlyArray<ScopedLeadPendingCard>;
+  /** The machine a card's request belongs to, when it is not the viewed thread's own. */
+  readonly hostLabel: (card: ScopedLeadPendingCard) => string | null;
   readonly onOpenThread: OpenRequestingThread;
 }) {
   const [stickyOrder, setStickyOrder] = useState<{
@@ -209,12 +224,14 @@ export function LeadPendingRequests(props: {
               : { interactedKey: card.key, keys: currentKeys },
           );
         };
+        const host = props.hostLabel(card);
         switch (card.kind) {
           case "approval":
             return (
               <ScopedApprovalCard
                 key={card.key}
                 card={card}
+                host={host}
                 onInteract={interact}
                 onOpenThread={props.onOpenThread}
               />
@@ -224,6 +241,7 @@ export function LeadPendingRequests(props: {
               <ScopedQuestionCard
                 key={card.key}
                 card={card}
+                host={host}
                 onInteract={interact}
                 onOpenThread={props.onOpenThread}
               />
@@ -233,6 +251,7 @@ export function LeadPendingRequests(props: {
               <ScopedSecretCard
                 key={card.key}
                 card={card}
+                host={host}
                 onInteract={interact}
                 onOpenThread={props.onOpenThread}
               />
@@ -242,6 +261,7 @@ export function LeadPendingRequests(props: {
               <ScopedSignInCard
                 key={card.key}
                 card={card}
+                host={host}
                 onInteract={interact}
                 onOpenThread={props.onOpenThread}
               />

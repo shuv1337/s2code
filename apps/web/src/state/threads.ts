@@ -34,7 +34,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { serverEnvironment } from "./server";
+import { peerLinkEnvironment, serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 import { environmentPresentations } from "./presentation";
 
@@ -107,6 +107,7 @@ export const leadSupervision = createLeadSupervisionAtoms({
   configValueAtom: serverEnvironment.configValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   subscriptionAtom: serverEnvironment.leadSupervision,
+  linkNamesAtom: (target) => peerLinkEnvironment.names(target),
 });
 
 const leadPresentation = createLeadPendingRequestAtoms({
@@ -116,6 +117,7 @@ const leadPresentation = createLeadPendingRequestAtoms({
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
   quietVisibleTurnItemsAtom: environmentThreadDetails.quietVisibleTurnItemsAtom,
   freshnessByEnvironmentAtom: leadSupervision.freshnessByEnvironmentAtom,
+  mirrorLinksAtom: leadSupervision.mirrorLinksAtom,
   quietThreadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   mcpSignedInAtom: threadEnvironment.mcpSignedInAtom,

@@ -31,7 +31,7 @@ import {
   pendingThreadCreationOutcomesAtom,
   selectThreadCreationDetail,
 } from "./pending-thread-creation";
-import { serverEnvironment } from "./server";
+import { peerLinkEnvironment, serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 import { environmentPresentations } from "./presentation";
 import { threadOutboxManager } from "./thread-outbox";
@@ -163,6 +163,7 @@ export const leadSupervision = createLeadSupervisionAtoms({
   configValueAtom: serverEnvironment.configValueAtom,
   connectionPhaseAtom: shownConnectionPhaseAtom,
   subscriptionAtom: serverEnvironment.leadSupervision,
+  linkNamesAtom: (target) => peerLinkEnvironment.names(target),
 });
 
 const leadPresentation = createLeadPendingRequestAtoms({
@@ -172,6 +173,7 @@ const leadPresentation = createLeadPendingRequestAtoms({
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
   quietVisibleTurnItemsAtom: environmentThreadDetails.quietVisibleTurnItemsAtom,
   freshnessByEnvironmentAtom: leadSupervision.freshnessByEnvironmentAtom,
+  mirrorLinksAtom: leadSupervision.mirrorLinksAtom,
   quietThreadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   mcpSignedInAtom: threadEnvironment.mcpSignedInAtom,
