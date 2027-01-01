@@ -2706,9 +2706,12 @@ describe("cross-host mirror leads", () => {
     // What rows and labels show. It stays connected while the app returns from the background.
     const shownPhase = Atom.make<EnvironmentConnectionPhase>("connected");
     type Stream = AsyncResult.AsyncResult<LeadSupervisionSnapshot, string>;
-    const devSnapshot = Atom.make<Stream>(AsyncResult.success({ bindings: [devPm], edges: [] }));
+    // An open stream is always `waiting`, whether its snapshot is fresh or from a lost connection.
+    const open = { waiting: true };
+    const ownPm: LeadSupervisionSnapshot = { bindings: [devPm], edges: [] };
+    const devSnapshot = Atom.make<Stream>(AsyncResult.success(ownPm, open));
     const mirrored: LeadSupervisionSnapshot = { bindings: [botPmMirror, botShark], edges: [] };
-    const botSnapshot = Atom.make<Stream>(AsyncResult.success(mirrored));
+    const botSnapshot = Atom.make<Stream>(AsyncResult.success(mirrored, open));
     const asked = new Set<EnvironmentId>();
     const atoms = createLeadSupervisionAtoms({
       catalogValueAtom: catalog,
@@ -2734,7 +2737,9 @@ describe("cross-host mirror leads", () => {
       catalogOf,
       devSnapshot,
       botSnapshot,
+      ownPm,
       mirrored,
+      open,
       shownPhase,
       phaseOf,
       namesOf,
@@ -2881,18 +2886,33 @@ describe("cross-host mirror leads", () => {
     expect(h.registry.get(h.atoms.freshnessByEnvironmentAtom).get(ENV_B)).toBe("current");
     expect(h.mirrors()).toEqual([]);
 
-    // Connected again, what either end said before the drop no longer counts.
+    // Connected again, the snapshot on hand is still the one the lost connection sent, open
+    // stream or not. Fresh link answers restore nothing until this connection sends its own.
     vi.advanceTimersByTime(1_000);
     h.registry.set(h.phaseOf(ENV_B), "connected");
+    h.answer(ENV_B, [ENV_A]);
+    h.answer(ENV_A, [ENV_B]);
+    expect(h.mirrors()).toEqual([]);
+    // It arrives, and what either end said before it no longer counts.
+    vi.advanceTimersByTime(1_000);
+    h.registry.set(h.botSnapshot, AsyncResult.success(h.mirrored, h.open));
     expect(h.mirrors()).toEqual([]);
     h.answer(ENV_B, [ENV_A]);
     expect(h.mirrors()).toEqual([]);
     h.answer(ENV_A, [ENV_B]);
     expect(h.mirrors()).toEqual([botPmMirror]);
 
-    // The lead's own machine going away withdraws it the same way.
+    // The lead's own machine going away withdraws it the same way. Its next connection's snapshot
+    // can land before the phase says connected: nothing counts until it does, and then that does.
     h.registry.set(h.phaseOf(ENV_A), "offline");
     expect(h.mirrors()).toEqual([]);
+    vi.advanceTimersByTime(1_000);
+    h.registry.set(h.devSnapshot, AsyncResult.success(h.ownPm, h.open));
+    h.answer(ENV_A, [ENV_B]);
+    h.answer(ENV_B, [ENV_A]);
+    expect(h.mirrors()).toEqual([]);
+    h.registry.set(h.phaseOf(ENV_A), "connected");
+    expect(h.mirrors()).toEqual([botPmMirror]);
     close();
   });
 
@@ -2934,6 +2954,7 @@ describe("cross-host mirror leads", () => {
     expect([h.rereads(ENV_A), h.rereads(ENV_B)]).toEqual([1, 1]);
     expect(vi.getTimerCount()).toBe(0);
     h.registry.set(h.phaseOf(ENV_A), "connected");
+    h.registry.set(h.devSnapshot, AsyncResult.success(h.ownPm, h.open));
     h.answer(ENV_A, [ENV_B]);
     h.answer(ENV_B, [ENV_A]);
     vi.advanceTimersByTime(30_000);
@@ -2943,6 +2964,29 @@ describe("cross-host mirror leads", () => {
     vi.advanceTimersByTime(60_000);
     expect([h.rereads(ENV_A), h.rereads(ENV_B)]).toEqual(rereadsWhileOpen);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reads no links for a thread that is not a lead, whatever mirrors the snapshot holds", () => {
+    const h = linkHarness();
+    const workers = createLeadPendingRequestAtoms({
+      mergedSnapshotAtom: h.atoms.mergedSnapshotAtom,
+      childThreadInputsAtom: () => Atom.make([]),
+      quietThreadShellAtom: (ref) => Atom.make(shellForRef(ref)),
+      pendingRequestsAtom: () => Atom.make<PendingThreadRequests | null>(null),
+      quietVisibleTurnItemsAtom: () => Atom.make([]),
+      freshnessByEnvironmentAtom: h.atoms.freshnessByEnvironmentAtom,
+      quietThreadShellsAtom: Atom.make(shells),
+      mirrorLinksAtom: h.atoms.mirrorLinksAtom,
+    }).workersAtom;
+    // shuvbot's worker is nobody's lead: showing it asks no machine for its links, ever.
+    const close = h.registry.mount(workers({ environmentId: ENV_B, threadId: BOT_WORKER }));
+    vi.advanceTimersByTime(60_000);
+    expect(h.asked.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    close();
+    // The PM is a lead with a mirror, so showing it does.
+    h.registry.mount(workers(pmRef));
+    expect(h.asked).toEqual(new Set([ENV_A, ENV_B]));
   });
 
   it("leaves a slow read to finish, and drops the answer it was checking once none has replaced it for over a minute", () => {

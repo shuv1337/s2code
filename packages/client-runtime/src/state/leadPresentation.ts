@@ -1675,7 +1675,12 @@ export function createLeadPendingRequestAtoms(input: {
         freshnessByEnvironment,
         pendingCountByThreadKey,
         hiddenThreadKeys,
-        mirrorLinks: input.mirrorLinksAtom === undefined ? undefined : get(input.mirrorLinksAtom),
+        // Only a lead reads the links: reading them starts the link-name reads behind them.
+        mirrorLinks:
+          input.mirrorLinksAtom === undefined ||
+          findActiveLeadBindingForThread(snapshot, ref) === null
+            ? undefined
+            : get(input.mirrorLinksAtom),
       });
     }).pipe(Atom.withLabel(`lead-presentation:workers:${key}`));
   });

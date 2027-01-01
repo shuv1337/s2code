@@ -35,6 +35,7 @@ export type LeadMirrorLinks = ReadonlyMap<EnvironmentId, ReadonlySet<Environment
 
 const NO_LEAD_MIRROR_LINKS: LeadMirrorLinks = new Map();
 const NO_LEAD_MIRRORS: ReadonlyArray<LeadBinding> = [];
+const NO_PHASE = Atom.make<EnvironmentConnectionPhase | undefined>(undefined);
 const LINK_NAMES_RECHECK_MS = 30_000;
 /** How long a verified answer stands with no fresh one to replace it, as when a re-read hangs. */
 const MIRROR_LINK_MAX_AGE_MS = 60_000;
@@ -60,6 +61,8 @@ export interface EnvironmentLeadSupervisionState {
   readonly snapshot: LeadSupervisionSnapshot;
   readonly freshness: LeadSupervisionFreshness;
   readonly supported: boolean;
+  /** The snapshot was sent over the connection that is up right now, so a mirror may rest on it. */
+  readonly live: boolean;
 }
 
 function hasLeadSupervisionCapability(config: LeadSupervisionConfig | null | undefined): boolean {
@@ -349,9 +352,17 @@ export function createLeadSupervisionAtoms(input: {
 }) {
   const environmentStateAtomFamily = Atom.family((environmentId: EnvironmentId) => {
     let lastSnapshot: LeadSupervisionSnapshot | null = null;
+    // When the real connection was last seen to drop. The stream keeps its last snapshot, still
+    // `waiting` as any open stream is, until the next connection sends one: only a later one is live.
+    let droppedAt = 0;
+    let wasUp = true;
     return Atom.make((get): EnvironmentLeadSupervisionState => {
       const config = get(input.configValueAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
+      const up = get(input.links?.connectionPhaseAtom(environmentId) ?? NO_PHASE) === "connected";
+      // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
+      if (wasUp && !up) droppedAt = Date.now();
+      wasUp = up;
       // Authoritative capability removal (config loaded without leadSupervision) clears stale data;
       // transient disconnect (config === null) retains lastSnapshot as stale.
       if (config !== null && !hasLeadSupervisionCapability(config)) {
@@ -360,6 +371,7 @@ export function createLeadSupervisionAtoms(input: {
           snapshot: EMPTY_LEAD_SUPERVISION_SNAPSHOT,
           freshness: "unavailable",
           supported: false,
+          live: false,
         };
       }
       if (config === null) {
@@ -372,6 +384,7 @@ export function createLeadSupervisionAtoms(input: {
             subscriptionFailed: false,
           }),
           supported: lastSnapshot !== null,
+          live: false,
         };
       }
       const result = get(input.subscriptionAtom({ environmentId, input: {} }));
@@ -389,6 +402,7 @@ export function createLeadSupervisionAtoms(input: {
         snapshot: lastSnapshot ?? EMPTY_LEAD_SUPERVISION_SNAPSHOT,
         freshness,
         supported: true,
+        live: up && AsyncResult.isSuccess(result) && result.timestamp > droppedAt,
       };
     }).pipe(Atom.withLabel(`lead-supervision:environment:${environmentId}`));
   });
@@ -440,19 +454,16 @@ export function createLeadSupervisionAtoms(input: {
     const sessions = get(linkSessionsAtom);
     const enabled = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
     // An environment can answer only while it is enabled, offers links, is connected right now
-    // and its supervision stream last sent a snapshot: once that stream fails, the records kept
-    // from it are for showing as stale, never for acting on through a mirror.
+    // and has sent a snapshot over that connection: records kept from a failed stream or from
+    // an earlier connection are for showing as stale, never for acting on through a mirror.
     const answering = new Map<EnvironmentId, boolean>();
     const answers = (environmentId: EnvironmentId): boolean => {
       let answer = answering.get(environmentId);
       if (answer === undefined) {
-        const config = get(input.configValueAtom(environmentId));
         answer =
           enabled.has(environmentId) &&
-          offersLinkedEnvironments(config) &&
-          hasLeadSupervisionCapability(config) &&
-          get(links.connectionPhaseAtom(environmentId)) === "connected" &&
-          AsyncResult.isSuccess(get(input.subscriptionAtom({ environmentId, input: {} })));
+          offersLinkedEnvironments(get(input.configValueAtom(environmentId))) &&
+          get(environmentStateAtomFamily(environmentId)).live;
         answering.set(environmentId, answer);
       }
       return answer;
