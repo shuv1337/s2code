@@ -471,6 +471,20 @@ describe("SupervisorDelivery", () => {
         yield* sink.write({ events: [provider(true), task("completed", "delivered")] });
         yield* delivery.handleEvent(task("completed", "delivered"));
         expect(yield* delivery.listDeliveries()).toHaveLength(0);
+        const unrelated = RunId.make("unrelated");
+        for (const status of ["queued", "cancelled"] as const) {
+          const update = {
+            id: EventId.make(`unrelated:${status}`),
+            type: status === "queued" ? ("run.created" as const) : ("run.updated" as const),
+            threadId: worker,
+            runId: unrelated,
+            occurredAt: now,
+            payload: makeRun(worker, unrelated, now, { ordinal: 2, status }),
+          };
+          yield* sink.write({ events: [update] });
+          yield* delivery.handleEvent(update);
+        }
+        expect(yield* delivery.listDeliveries()).toHaveLength(0);
         yield* sink.write({ events: [provider(false)] });
         yield* delivery.handleEvent(provider(false));
         expect(yield* delivery.listDeliveries()).toMatchObject([{ payload: { runId } }]);

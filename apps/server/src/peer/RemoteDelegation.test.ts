@@ -44,6 +44,7 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { SECRET_REQUEST_OPEN_IN_TASK_NOTE } from "@t3tools/contracts/secretRequest";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
@@ -1383,6 +1384,7 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
+  workspace?: { branch: string; worktreePath: string },
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1398,8 +1400,8 @@ const seedParent = (
       modelSelection: parentModelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
-      branch: null,
-      worktreePath: null,
+      branch: workspace?.branch ?? null,
+      worktreePath: workspace?.worktreePath ?? null,
     });
     yield* laptopEnv.sink.write({
       commandId: CommandId.make("command:seed:laptop-parent"),
@@ -4831,7 +4833,8 @@ it.effect(
             revision: 1,
           }),
         );
-        yield* seedParent(a);
+        const workspace = { branch: "feature/lead", worktreePath: "/home/me/worktrees/lead" };
+        yield* seedParent(a, modelSelection, workspace);
         const launcher = { homeEnvironmentId: environmentId, leadId: LeadId.make("launcher") };
         yield* a.supervision.dispatch({
           type: "lead.bind",
@@ -4846,10 +4849,30 @@ it.effect(
           expectedGeneration: null,
           expectedThread: null,
         });
+        const prepare = a.launch.prepareRun;
+        using preparation = vi.spyOn(a.launch, "prepareRun").mockImplementation((input) =>
+          Effect.gen(function* () {
+            const { threadId, runId } = input;
+            expect(yield* a.projections.getRun(threadId, runId)).toMatchObject({
+              status: "preparing",
+              workspacePreparation: { type: "existing_worktree", ...workspace },
+            });
+            expect(
+              yield* a.supervision.getSupervisorForThread({ environmentId, threadId }),
+            ).toMatchObject({ parentLead: launcher });
+            yield* prepare(input);
+          }).pipe(Effect.orDie),
+        );
         const { threads } = yield* a.service.createThreads(parentScope, {
           threads: [{ title: "Standalone", prompt: "Check the project" }],
           clientRequestId: "standalone",
         });
+        expect(preparation).toHaveBeenCalledOnce();
+        const childId = threads[0]!.threadId;
+        expect(Option.getOrThrow(yield* awaitPrepared(a, childId)).event.payload).toMatchObject({
+          status: "starting",
+        });
+        expect(yield* a.threads.getThreadShell(childId)).toMatchObject(workspace);
         expect((yield* a.supervision.snapshot()).edges).toContainEqual(
           expect.objectContaining({
             child: expect.objectContaining({ threadId: threads[0]!.threadId }),

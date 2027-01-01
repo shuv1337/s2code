@@ -2314,13 +2314,12 @@ const make = Effect.gen(function* () {
 
   // A terminal run can precede its last background event. Startup rechecks the latest
   // projection; live retries keep the original edge revision for admission.
-  const heldCompletions = new Map<
-    ThreadId,
-    {
-      run: OrchestrationV2Run;
-      supervisor: SupervisorSnapshot;
-    }
-  >();
+  type HeldCompletion = { run: OrchestrationV2Run; supervisor: SupervisorSnapshot };
+  const heldCompletions = new Map<ThreadId, Map<RunId, HeldCompletion>>();
+  const clearHeldCompletion = (threadId: ThreadId, runId: RunId) => {
+    const held = heldCompletions.get(threadId);
+    if (held?.delete(runId) && held.size === 0) heldCompletions.delete(threadId);
+  };
   const enqueueWorkerRunCompletion = Effect.fnUntraced(function* (
     thread: OrchestrationV2AppThread,
     run: OrchestrationV2Run,
@@ -2352,11 +2351,13 @@ const make = Effect.gen(function* () {
         subagents.some((task) => task.origin === "app_owned" && subagentHoldsCompletion(task)) ||
         backgroundWorkHoldsCompletion(shell?.pendingBackgroundTasks ?? [])
       ) {
-        heldCompletions.set(thread.id, { run, supervisor });
+        const held = heldCompletions.get(thread.id) ?? new Map<RunId, HeldCompletion>();
+        held.set(run.id, { run, supervisor });
+        heldCompletions.set(thread.id, held);
         return;
       }
     }
-    heldCompletions.delete(thread.id);
+    clearHeldCompletion(thread.id, run.id);
 
     // Include terminal status + run id on continuation runs so a successful continuation after an
     // earlier failure/interruption emits its own wake instead of conflicting with the failure wake.
@@ -2471,12 +2472,9 @@ const make = Effect.gen(function* () {
 
   const handleEvent: SupervisorDelivery["Service"]["handleEvent"] = Effect.fnUntraced(
     function* (event) {
-      if (
-        event.type === "run.created" ||
-        (event.type === "run.updated" && event.payload.status === "rolled_back") ||
-        event.type === "thread.deleted" ||
-        event.type === "thread.archived"
-      )
+      if (event.type === "run.updated" && event.payload.status === "rolled_back")
+        clearHeldCompletion(event.threadId, event.payload.id);
+      if (event.type === "thread.deleted" || event.type === "thread.archived")
         heldCompletions.delete(event.threadId);
       const held = heldCompletions.get(event.threadId);
       if (
@@ -2490,7 +2488,11 @@ const make = Effect.gen(function* () {
         const thread = yield* projections
           .findThread(event.threadId)
           .pipe(mapPersistenceError("Failed to read thread for held completion."));
-        if (thread) yield* enqueueWorkerRunCompletion(thread, held.run, held.supervisor);
+        if (thread) {
+          for (const { run, supervisor } of held.values()) {
+            yield* enqueueWorkerRunCompletion(thread, run, supervisor);
+          }
+        }
       }
       if (event.type === "run.created" || event.type === "run.updated") {
         // 1. Acknowledge any locally dispatched supervisor wake whose run has been observed.

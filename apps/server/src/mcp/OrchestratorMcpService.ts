@@ -5137,6 +5137,13 @@ const make = Effect.gen(function* () {
               })
               .pipe(Effect.orElseSucceed(() => null))
           : null;
+        const { branch, worktreePath } = parent.thread;
+        const inheritedWorkspace: OrchestrationV2ThreadLaunchWorkspaceStrategy = {
+          ...(worktreePath === null
+            ? { type: "root" }
+            : { type: "existing_worktree", worktreePath }),
+          ...(branch === null ? {} : { branch }),
+        };
         const created = yield* Effect.forEach(
           input.threads,
           (request, index) =>
@@ -5239,7 +5246,7 @@ const make = Effect.gen(function* () {
                     ? {}
                     : {
                         initialMessage: launcher
-                          ? { ...initialMessage, workspaceStrategy: { type: "root" } }
+                          ? { ...initialMessage, workspaceStrategy: inheritedWorkspace }
                           : initialMessage,
                       }),
                 }),
@@ -5268,6 +5275,7 @@ const make = Effect.gen(function* () {
                         commandId,
                         threadId,
                         runId: run.payload.id,
+                        workspaceAlreadyBound: true,
                       });
                     }
                   }),
