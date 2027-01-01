@@ -407,7 +407,6 @@ export function refusalFailbackDecision(input: {
       text: input.userMessage.text,
       ...(input.userMessage.context === undefined ? {} : { context: input.userMessage.context }),
       attachments: input.userMessage.attachments,
-      ...(sameInstance ? { freshContext: true } : {}),
       dispatchMode: { type: "start_immediately" },
       createdBy: "user",
       creationSource: "server",

@@ -11750,6 +11750,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
         ? yield* readHandoffItems(command.threadId, [null])
         : [];
+    const refusalFailback = command.refusalFailbackOfRunId !== undefined;
     const isProviderSwitch =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
@@ -11774,6 +11775,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : null;
     const canResumeAcrossInstances =
       !freshContext &&
+      !refusalFailback &&
       isProviderSwitch &&
       activeProviderThread.providerInstanceId !== movedOffSpentInstanceId &&
       activeProviderThread.nativeThreadRef !== null &&
@@ -11810,7 +11812,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       pendingForkTransfer === undefined &&
       pendingMergeBackTransfer === undefined &&
-      (!isProviderSwitch || freshContext)
+      (!isProviderSwitch || freshContext) &&
+      !refusalFailback
     ) {
       const reusableProviderThread = freshContext ? undefined : activeProviderThread;
       const adapter = yield* providerAdapters.get(modelSelection.instanceId).pipe(
@@ -12270,8 +12273,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     );
-    const targetProviderThread =
-      isProviderSwitch && !canResumeAcrossInstances
+    const targetProviderThread = refusalFailback
+      ? undefined
+      : isProviderSwitch && !canResumeAcrossInstances
         ? rootProviderThreadsForProvider(
             projection,
             modelSelection.instanceId,
@@ -12520,11 +12524,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? undefined
         : lastDeliveredRunForProviderThread(projection, targetProviderThread.id);
     const providerSwitchCoveredRuns =
-      !isProviderSwitch || canResumeAcrossInstances || latestHandoffRun === undefined
+      (!isProviderSwitch && !refusalFailback) ||
+      canResumeAcrossInstances ||
+      latestHandoffRun === undefined
         ? []
         : projection.runs.filter(
             (run) =>
               isHandoffSourceRun(run) &&
+              run.id !== command.refusalFailbackOfRunId &&
               run.ordinal >= contextBoundary &&
               run.ordinal >
                 (requiresFullProviderSwitchContext ? 0 : (targetLastCompletedRun?.ordinal ?? 0)) &&
@@ -12535,7 +12542,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread.nativeThreadRef === null ||
       requiresFullProviderSwitchContext;
     const providerSwitchInheritedItems =
-      isProviderSwitch &&
+      (isProviderSwitch || refusalFailback) &&
       !canResumeAcrossInstances &&
       providerSwitchNeedsFullContext &&
       contextBoundary === 0 &&
@@ -12631,7 +12638,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ),
             );
     const legacyImportRecoveryHandoff =
-      isProviderSwitch &&
+      (isProviderSwitch || refusalFailback) &&
       !canResumeAcrossInstances &&
       ensuredProviderThread.nativeThreadRef === null &&
       latestCompletedRun === undefined &&

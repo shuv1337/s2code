@@ -442,7 +442,7 @@ describe("refusalFailbackDecision", () => {
     }
   });
 
-  it("starts a fresh provider session for same-instance failback", () => {
+  it("does not mark same-instance failback as fresh context", () => {
     const target = { instanceId: claudeInstance, model: "claude-sonnet-5-5" };
     const decision = decide({
       settings: {
@@ -453,7 +453,7 @@ describe("refusalFailbackDecision", () => {
     expect(decision.kind).toBe("dispatch");
     if (decision.kind === "dispatch") {
       expect(decision.command.modelSelection).toEqual(target);
-      expect(decision.command.freshContext).toBe(true);
+      expect(decision.command.freshContext).toBeUndefined();
     }
   });
 
@@ -465,7 +465,7 @@ describe("refusalFailbackDecision", () => {
     });
     expect(decision.kind).toBe("skip");
     if (decision.kind === "skip") {
-      expect(decision.reason).toContain("thread model changed");
+      expect(decision.reason).toContain("Thread model changed");
       expect(decision.recordReceipt).toBe(true);
     }
   });
@@ -473,6 +473,7 @@ describe("refusalFailbackDecision", () => {
   it("matches mixed-case catalog aliases on the same provider instance", () => {
     const decision = decide({
       projection: {
+        thread: { modelSelection: { instanceId: claudeInstance, model: "Opus" } },
         run: { modelSelection: { instanceId: claudeInstance, model: "Opus" } },
       },
       settings: {
@@ -508,6 +509,7 @@ describe("refusalFailbackDecision", () => {
   it("skips failback when an alias resolves to the same model on the same provider instance", () => {
     const decision = decide({
       projection: {
+        thread: { modelSelection: { instanceId: claudeInstance, model: "opus" } },
         run: { modelSelection: { instanceId: claudeInstance, model: "opus" } },
       },
       settings: {
@@ -808,7 +810,10 @@ describe("refusalFailbackDecision", () => {
       name: "OpenCode run had file_search item (substring classification may include mutating tools)",
       overrides: {
         projection: {
-          thread: { providerInstanceId: openCodeInstance },
+          thread: {
+            providerInstanceId: openCodeInstance,
+            modelSelection: { instanceId: openCodeInstance, model: "anthropic/claude-sonnet-5-5" },
+          },
           run: {
             providerInstanceId: openCodeInstance,
             modelSelection: { instanceId: openCodeInstance, model: "anthropic/claude-sonnet-5-5" },
@@ -1168,6 +1173,18 @@ describe("refusalFailbackDispatchIssue", () => {
     expect(refusalFailbackDispatchIssue(makeProjection(), runId, at, validConfig)).toBeNull();
   });
 
+  it("rejects when the thread model changed before lock acquisition", () => {
+    const issue = refusalFailbackDispatchIssue(
+      makeProjection({
+        thread: { modelSelection: { instanceId: claudeInstance, model: "claude-sonnet-5-5" } },
+      }),
+      runId,
+      at,
+      validConfig,
+    );
+    expect(issue).toContain("Thread model changed");
+  });
+
   it("rejects when a newer run was dispatched concurrently", () => {
     const issue = refusalFailbackDispatchIssue(
       makeProjection({
@@ -1214,7 +1231,7 @@ interface RuntimeMember {
   readonly enabled?: boolean;
   readonly disableOnUsageLimit?: boolean;
   readonly usageLimitDisabled?: { readonly at: string; readonly message: string };
-  readonly failure?: OrchestrationV2ProviderFailure;
+  failure?: OrchestrationV2ProviderFailure;
 }
 
 const layerPlatform = Layer.merge(
@@ -1842,6 +1859,75 @@ describe("RefusalFailbackWorker runtime integration", () => {
             "completed before refusal failback was enabled",
           );
         }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  effectIt.live(
+    "same-instance failback starts a new provider session with prior context via handoff",
+    () =>
+      Effect.gen(function* () {
+        const bootEnabledAt = DateTime.formatIso(
+          DateTime.subtract(yield* DateTime.now, { minutes: 1 }),
+        );
+        const claudeMember: RuntimeMember = {
+          driver: claudeDriver,
+          models: ["claude-opus-5-5", "claude-sonnet-5-5"],
+        };
+        const result = yield* runFailbackRuntime(
+          { [claudeInstance]: claudeMember },
+          {
+            refusalFailback: {
+              enabled: true,
+              target: { instanceId: claudeInstance, model: "claude-sonnet-5-5" },
+              enabledAt: bootEnabledAt,
+            },
+          },
+          () =>
+            Effect.gen(function* () {
+              const tid = yield* startUserThread("same-instance-handoff", sourceSelection);
+              yield* awaitThread(tid, isSettledRuns(1));
+              claudeMember.failure = claudeSafetyFailure;
+              yield* ThreadManagement.ThreadManagementService.use((threads) =>
+                threads.dispatch({
+                  type: "message.dispatch",
+                  commandId: CommandId.make("same-instance-handoff:send:2"),
+                  messageId: MessageId.make("same-instance-handoff:send:2"),
+                  threadId: tid,
+                  text: "Refused follow-up without file changes.",
+                  attachments: [],
+                  dispatchMode: { type: "start_immediately" },
+                  createdBy: "user",
+                  creationSource: "web",
+                }),
+              );
+              const projection = yield* awaitThread(tid, isSettledRuns(3));
+              const failedRun = projection.runs[1]!;
+              const failbackRun = projection.runs[2]!;
+              const failedThread = projection.providerThreads.find(
+                (thread) => thread.id === failedRun.providerThreadId,
+              );
+              const failbackThread = projection.providerThreads.find(
+                (thread) => thread.id === failbackRun.providerThreadId,
+              );
+              const handoff = projection.contextHandoffs.find(
+                (candidate) => candidate.targetRunId === failbackRun.id,
+              );
+              return { failedRun, failbackRun, failedThread, failbackThread, handoff };
+            }),
+        );
+        expect(result.failbackRun.freshContext).toBeUndefined();
+        expect(result.failbackRun.providerThreadId).not.toBe(result.failedRun.providerThreadId);
+        expect(result.failbackThread?.providerSessionId).not.toBe(
+          result.failedThread?.providerSessionId,
+        );
+        expect(result.handoff).toBeDefined();
+        expect(result.failbackRun.contextHandoffId).toBe(result.handoff?.id);
+        expect(result.handoff?.summaryText).toContain(
+          "Explain how memory protection works in this kernel module.",
+        );
+        expect(result.handoff?.summaryText).not.toContain(
+          "Refused follow-up without file changes.",
+        );
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

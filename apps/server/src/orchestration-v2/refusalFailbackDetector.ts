@@ -187,6 +187,9 @@ export function refusalFailbackDispatchIssue(
   if (thread.providerInstanceId !== source.providerInstanceId) {
     return "Thread has already moved to another provider instance.";
   }
+  if (thread.modelSelection.model !== source.modelSelection.model) {
+    return "Thread model changed from the refusing model.";
+  }
   if (thread.archivedAt !== null || thread.deletedAt !== null) {
     return "Thread is archived or deleted.";
   }
