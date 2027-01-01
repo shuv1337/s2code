@@ -340,7 +340,7 @@ describe("deriveLeadWorkersProjection", () => {
       targetThreadId: PM_THREAD,
     });
     const subLeadBinding = makeBinding({
-      homeEnvironmentId: ENV_A,
+      homeEnvironmentId: ENV_B,
       leadId: "lead-sub",
       role: "lead",
       targetEnvironmentId: ENV_B,
@@ -2127,6 +2127,81 @@ describe("cross-host mirror leads", () => {
     ).toEqual([[ENV_B, BOT_WORKER]]);
   });
 
+  it("never takes a linked environment's binding to a third machine's thread as a supervised lead", () => {
+    const ENV_C = EnvironmentId.make("env-third");
+    const FAR_THREAD = ThreadId.make("thread-far");
+    const FAR_WORKER = ThreadId.make("thread-far-worker");
+    // shuvbot hangs a lead under its PM mirror whose thread is on a machine shuvdev never linked.
+    const botFarLead = makeBinding({
+      homeEnvironmentId: ENV_B,
+      leadId: "lead-far",
+      role: "lead",
+      targetEnvironmentId: ENV_C,
+      targetProjectId: PROJ_B,
+      targetThreadId: FAR_THREAD,
+    });
+    const withFarLead: LeadSupervisionSnapshot = {
+      bindings: [...snapshot.bindings, botFarLead],
+      edges: [
+        ...snapshot.edges.slice(0, 2),
+        edge({ kind: "lead", lead: botFarLead.lead }, botPmMirror.lead),
+        edge(
+          { kind: "worker", environmentId: ENV_C, projectId: PROJ_B, threadId: FAR_WORKER },
+          botFarLead.lead,
+        ),
+      ],
+    };
+    expect(
+      deriveLeadWorkersProjection({
+        currentRef: pmRef,
+        snapshot: withFarLead,
+        shellsByKey,
+        mirrorLinks: devLinksBot,
+      }).rows.map((row) => row.ref?.threadId),
+    ).toEqual([SHARK_THREAD, BOT_WORKER]);
+    expect(
+      pendingCardsFor({
+        ref: pmRef,
+        snapshot: withFarLead,
+        shells: [
+          ...shells,
+          waitingOnApproval(ENV_C, FAR_THREAD),
+          waitingOnApproval(ENV_C, FAR_WORKER),
+        ],
+        mirrorLinks: devLinksBot,
+      }),
+    ).toEqual([[ENV_B, BOT_WORKER]]);
+  });
+
+  it("keeps the viewed lead's own request out of its workers' requests when mirrors point at each other", () => {
+    // shuvdev mirrors shuvbot's SHark lead back, and files its own PM under that mirror.
+    const devSharkMirror = makeBinding({
+      homeEnvironmentId: ENV_A,
+      leadId: "lead-shark",
+      role: "lead",
+      targetEnvironmentId: ENV_B,
+      targetProjectId: PROJ_B,
+      targetThreadId: SHARK_THREAD,
+    });
+    expect(
+      pendingCardsFor({
+        ref: pmRef,
+        snapshot: {
+          bindings: [...snapshot.bindings, devSharkMirror],
+          edges: [
+            ...snapshot.edges.slice(0, 1),
+            edge({ kind: "lead", lead: devPm.lead }, devSharkMirror.lead),
+          ],
+        },
+        shells: [waitingOnApproval(ENV_A, PM_THREAD), waitingOnApproval(ENV_B, SHARK_THREAD)],
+        mirrorLinks: new Map([
+          [ENV_A, new Set([ENV_B])],
+          [ENV_B, new Set([ENV_A])],
+        ]),
+      }),
+    ).toEqual([[ENV_B, SHARK_THREAD]]);
+  });
+
   it("follows mirrors of nested leads down to their linked workers and back up to the PM", () => {
     const DEV_LEAD_THREAD = ThreadId.make("thread-dev-lead");
     const NESTED_WORKER = ThreadId.make("thread-nested-worker");
@@ -2272,7 +2347,7 @@ describe("cross-host mirror leads", () => {
     ).toEqual([pmRef, "unavailable", "Offline"]);
   });
 
-  it("takes mirror links from the targeted environment's own link names, and none when it cannot read them", () => {
+  it("takes mirror links from the targeted environment's own link names, and none once it cannot read them", () => {
     type ConfigArg = Parameters<typeof createLeadSupervisionAtoms>[0]["configValueAtom"] extends (
       id: EnvironmentId,
     ) => Atom.Atom<infer T>
@@ -2290,13 +2365,16 @@ describe("cross-host mirror leads", () => {
       ),
     } as unknown as EnvironmentCatalogState);
     const devNames = Atom.make<
-      AsyncResult.AsyncResult<{ readonly links: ReadonlyArray<{ environmentId: EnvironmentId }> }>
+      AsyncResult.AsyncResult<
+        { readonly links: ReadonlyArray<{ environmentId: EnvironmentId }> },
+        string
+      >
     >(AsyncResult.initial());
+    const phase = Atom.make<EnvironmentConnectionPhase>("connected");
     const asked: EnvironmentId[] = [];
     const linksWith = (devCapabilities: Record<string, boolean>) => {
       const devConfig = config(devCapabilities);
       const botConfig = config({ leadSupervision: true, peerLinks: true });
-      const phase = Atom.make<EnvironmentConnectionPhase>("connected");
       const devSnapshot = Atom.make(AsyncResult.success({ bindings: [devPm], edges: [] }));
       const botSnapshot = Atom.make(
         AsyncResult.success({ bindings: [botPmMirror, botShark], edges: [] }),
@@ -2323,6 +2401,17 @@ describe("cross-host mirror leads", () => {
     ]);
     // Only the mirror's target is asked, never the mirror's home.
     expect(new Set(asked)).toEqual(new Set([ENV_A]));
+
+    // A failed re-read withdraws what the last good read allowed at once, and so does a lost
+    // connection to the target: neither leaves anything to confirm the link.
+    const linked = AsyncResult.success({ links: [{ environmentId: ENV_B }] });
+    registry.set(devNames, AsyncResult.fail("link names unavailable"));
+    expect(registry.get(links).size).toBe(0);
+    registry.set(devNames, linked);
+    expect(registry.get(links).size).toBe(1);
+    registry.set(phase, "reconnecting");
+    expect(registry.get(links).size).toBe(0);
+    registry.set(phase, "connected");
 
     // A target that does not offer links vouches for nothing, whatever its names would say.
     expect(AtomRegistry.make().get(linksWith({ leadSupervision: true })).size).toBe(0);

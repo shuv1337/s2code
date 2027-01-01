@@ -341,7 +341,8 @@ export function createLeadSupervisionAtoms(input: {
     return mergeLeadSupervisionSnapshots(snapshots);
   }).pipe(Atom.withLabel("lead-supervision:merged-snapshot"));
 
-  // Kept across a disconnect like the snapshot, so a lead's linked workers stay listed as stale.
+  // Kept only while a connected environment re-reads its links. A failed read or a lost
+  // connection withdraws them: nothing then confirms the link a mirror's workers rely on.
   const lastLinkedByEnvironment = new Map<EnvironmentId, ReadonlySet<EnvironmentId>>();
   const mirrorLinksAtom = Atom.make((get): LeadMirrorLinks => {
     const { linkNamesAtom } = input;
@@ -359,18 +360,21 @@ export function createLeadSupervisionAtoms(input: {
         continue;
       }
       const config = get(input.configValueAtom(target));
-      if (config !== null) {
-        if (!offersLinkedEnvironments(config)) {
-          lastLinkedByEnvironment.delete(target);
-          continue;
-        }
-        const names = get(linkNamesAtom({ environmentId: target, input: {} }));
-        if (AsyncResult.isSuccess(names)) {
-          lastLinkedByEnvironment.set(
-            target,
-            new Set(names.value.links.map((link) => link.environmentId)),
-          );
-        }
+      const names =
+        config !== null &&
+        offersLinkedEnvironments(config) &&
+        get(input.connectionPhaseAtom(target)) === "connected"
+          ? get(linkNamesAtom({ environmentId: target, input: {} }))
+          : null;
+      if (names === null || AsyncResult.isFailure(names)) {
+        lastLinkedByEnvironment.delete(target);
+        continue;
+      }
+      if (AsyncResult.isSuccess(names)) {
+        lastLinkedByEnvironment.set(
+          target,
+          new Set(names.value.links.map((link) => link.environmentId)),
+        );
       }
       const linked = lastLinkedByEnvironment.get(target);
       if (linked !== undefined) links.set(target, linked);

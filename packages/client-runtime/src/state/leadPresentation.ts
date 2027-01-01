@@ -437,6 +437,7 @@ export function deriveLeadWorkersProjection(
         const childLeadKey = leadRefKey(childLead);
         if (visitedLeadKeys.has(childLeadKey)) continue;
         const childBinding = activeBindingByLeadKey.get(childLeadKey) ?? null;
+        if (isMirrorBinding(childBinding)) continue;
         const ref: ScopedThreadRef | null =
           childBinding === null
             ? null
@@ -697,6 +698,14 @@ export function deriveLeadWorkersProjection(
 }
 
 /**
+ * A binding to a thread on another environment is a mirror. It parents what its home supervises
+ * and is never a supervised lead itself: its home's word would put any thread under the lead.
+ */
+function isMirrorBinding(binding: LeadBinding | null): boolean {
+  return binding !== null && binding.lead.homeEnvironmentId !== binding.target.environmentId;
+}
+
+/**
  * Collects every descendant scoped thread ref reachable under `root` in the supervision graph,
  * walking nested `PM -> Lead -> Lead -> Worker` chains without cycles. Each lead brings what its
  * verified mirrors supervise. Under a mirror, an edge awaiting revalidation is left out: the
@@ -717,7 +726,8 @@ function collectSupervisedDescendantThreadRefs(
     else edgesByParent.set(key, [edge]);
   }
   const visitedLeads = new Set<string>();
-  const seenThreads = new Set<string>();
+  // The root's own thread is seeded: mirrors that point at each other lead back to it.
+  const seenThreads = new Set<string>([threadKey(root.target)]);
   const refs: ScopedThreadRef[] = [];
   const addRef = (ref: ScopedThreadRef): void => {
     const tk = threadKey(ref);
@@ -734,6 +744,7 @@ function collectSupervisedDescendantThreadRefs(
       if (underMirror && edge.revalidationPending === true) continue;
       if (edge.child.kind === "lead") {
         const childBinding = findActiveBindingByLeadRef(snapshot, edge.child.lead);
+        if (isMirrorBinding(childBinding)) continue;
         if (childBinding !== null) {
           addRef({
             environmentId: childBinding.target.environmentId,
