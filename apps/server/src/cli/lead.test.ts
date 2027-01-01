@@ -101,18 +101,6 @@ const commandResult = (command: Record<string, unknown>) => {
     const expected = command.expectedGeneration;
     const target = command.target as LeadBinding["target"];
     const role = command.role as LeadBinding["role"];
-    const previous =
-      typeof expected === "number"
-        ? {
-            lead: command.lead,
-            role,
-            target,
-            generation: expected,
-            state: "retired",
-            boundAt: iso,
-            retiredAt: iso,
-          }
-        : null;
     return {
       commandId,
       replayed: false,
@@ -124,7 +112,7 @@ const commandResult = (command: Record<string, unknown>) => {
         state: "active",
         boundAt: iso,
       },
-      previousBinding: previous,
+      previousBinding: null,
     };
   }
   if (type === "supervision.reparent") {
@@ -296,6 +284,23 @@ it.effect("bind fills initial and retired CAS generations and refuses an active 
     });
     assert.strictEqual(JSON.parse(initial.stdout).binding.generation, 1);
 
+    const initialHuman = yield* runCli(
+      [
+        "bind",
+        "--lead",
+        "lead:pm",
+        "--role",
+        "pm",
+        "--thread",
+        "thread-new",
+        "--project",
+        "project-a",
+      ],
+      responding(status(), { seen }),
+    );
+    assert.isUndefined(initialHuman.error, initialHuman.error?.message);
+    assert.include(initialHuman.stdout, "Bound lead:pm");
+
     const retired = binding({
       generation: 2 as never,
       state: "retired",
@@ -316,8 +321,9 @@ it.effect("bind fills initial and retired CAS generations and refuses an active 
       responding(status({ bindings: [retired] }), { seen }),
     );
     assert.isUndefined(rebound.error, rebound.error?.message);
-    assert.strictEqual(seen[1]?.expectedGeneration, 2);
+    assert.strictEqual(seen[2]?.expectedGeneration, 2);
     assert.include(rebound.stdout, "Rebound lead:pm");
+    assert.notInclude(rebound.stdout, "Bound lead:pm");
 
     const active = yield* runCli(
       [
@@ -335,7 +341,7 @@ it.effect("bind fills initial and retired CAS generations and refuses an active 
     );
     assert.strictEqual(active.error?._tag, "ThreadUsageError");
     assert.include(active.error?.message ?? "", "lead rotate");
-    assert.lengthOf(seen, 2);
+    assert.lengthOf(seen, 3);
   }),
 );
 
@@ -475,5 +481,50 @@ it.effect("adopt and detach fill expected parent/revision and honor explicit rev
     );
     assert.strictEqual(badWorker.error?._tag, "ThreadUsageError");
     assert.include(badWorker.error?.message ?? "", "--project");
+  }),
+);
+
+it.effect("detach refuses already-detached tombstones and mismatched worker projects", () =>
+  Effect.gen(function* () {
+    const seen: Array<Readonly<Record<string, unknown>>> = [];
+    const detachedEdge = edge({
+      parent: null,
+      previousParent: lead("lead:pm"),
+      revision: 4 as never,
+    });
+    const alreadyDetached = yield* runCli(
+      ["detach", "--thread", "worker-1", "--project", "project-a"],
+      responding(status({ bindings: [binding()], edges: [detachedEdge] }), { seen }),
+    );
+    assert.strictEqual(alreadyDetached.error?._tag, "ThreadUsageError");
+    assert.include(alreadyDetached.error?.message ?? "", "already detached");
+    assert.lengthOf(seen, 0);
+
+    const mismatchedProject = yield* runCli(
+      ["detach", "--thread", "worker-1", "--project", "project-b"],
+      responding(status({ bindings: [binding()], edges: [edge()] }), { seen }),
+    );
+    assert.strictEqual(mismatchedProject.error?._tag, "ThreadUsageError");
+    assert.include(mismatchedProject.error?.message ?? "", "project-a");
+    assert.include(mismatchedProject.error?.message ?? "", "project-b");
+    assert.lengthOf(seen, 0);
+  }),
+);
+
+it.effect("child-lead subjects reject --environment", () =>
+  Effect.gen(function* () {
+    const invalid = [
+      ["adopt", "--parent", "lead:pm", "--child-lead", "lead:child", "--environment", "env-other"],
+      ["detach", "--child-lead", "lead:child", "--environment", "env-other"],
+    ] as const;
+    for (const args of invalid) {
+      const result = yield* runCli(args, () => {
+        assert.fail("the server should not be called");
+      });
+      assert.strictEqual(result.error?._tag, "ThreadUsageError");
+      assert.include(result.error?.message ?? "", "--environment");
+      assert.include(result.error?.message ?? "", "--child-lead");
+      assert.lengthOf(result.calls, 0);
+    }
   }),
 );

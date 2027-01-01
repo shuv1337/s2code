@@ -104,9 +104,9 @@ const printResult = Effect.fn("cli.lead.printResult")(function* (
     const label =
       result.binding.state === "retired"
         ? "Retired"
-        : result.previousBinding != null && result.previousBinding.state === "active"
+        : result.previousBinding?.state === "active"
           ? "Rotated"
-          : result.previousBinding != null
+          : result.previousBinding != null || result.binding.generation > 1
             ? "Rebound"
             : "Bound";
     const detached =
@@ -418,6 +418,11 @@ const resolveChild = Effect.fn("cli.lead.resolveChild")(function* (
         detail: "Pass either --child-lead or --thread/--project for a worker, not both.",
       });
     }
+    if (Option.isSome(flags.environment)) {
+      return yield* new ThreadUsageError({
+        detail: "--environment applies to worker threads, not --child-lead.",
+      });
+    }
     return {
       kind: "lead" as const,
       lead: {
@@ -446,9 +451,14 @@ const resolveChild = Effect.fn("cli.lead.resolveChild")(function* (
 
 const validateChildFlags = (flags: ChildFlags): ThreadUsageError | undefined => {
   if (Option.isSome(flags.childLead)) {
-    return Option.isSome(flags.thread) || Option.isSome(flags.project)
+    if (Option.isSome(flags.thread) || Option.isSome(flags.project)) {
+      return new ThreadUsageError({
+        detail: "Pass either --child-lead or --thread/--project for a worker, not both.",
+      });
+    }
+    return Option.isSome(flags.environment)
       ? new ThreadUsageError({
-          detail: "Pass either --child-lead or --thread/--project for a worker, not both.",
+          detail: "--environment applies to worker threads, not --child-lead.",
         })
       : undefined;
   }
@@ -554,6 +564,19 @@ const detachCommand = Command.make("detach", {
           if (existing === undefined) {
             return yield* new ThreadUsageError({
               detail: `No supervision edge exists for ${formatSubject(child)}.`,
+            });
+          }
+          if (existing.parent === null) {
+            return yield* new ThreadUsageError({
+              detail: `${formatSubject(child)} is already detached.`,
+            });
+          }
+          if (
+            child.kind === "worker" &&
+            (existing.child.kind !== "worker" || existing.child.projectId !== child.projectId)
+          ) {
+            return yield* new ThreadUsageError({
+              detail: `Worker thread ${child.threadId} is in project ${existing.child.kind === "worker" ? existing.child.projectId : "(unknown)"}, not ${child.projectId}.`,
             });
           }
           const result = yield* dispatch(tools, {

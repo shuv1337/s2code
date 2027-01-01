@@ -2586,16 +2586,30 @@ const make = Effect.gen(function* () {
 
   const status: LeadSupervision["Service"]["status"] = Effect.fn("LeadSupervision.status")(
     function* () {
-      const current = yield* readSequencedSnapshot;
-      // Only state and count leave the delivery table; payload text never crosses this boundary.
-      const rows = yield* sql<{ readonly state: SupervisorDeliveryState; readonly count: number }>`
-      SELECT state, COUNT(*) AS count
-      FROM shuv_supervisor_deliveries
-      GROUP BY state
-    `.pipe(
-        NodeSqliteClient.readOnly,
-        mapPersistenceError("Failed to read supervisor delivery counts."),
-      );
+      const { snapshot, rows } = yield* lock
+        .withPermits(1)(
+          Effect.gen(function* () {
+            yield* flushPendingPublicationUnlocked();
+            return yield* NodeSqliteClient.readOnly(
+              sql.withTransaction(
+                Effect.gen(function* () {
+                  const snapshot = yield* readSnapshotUnsafe();
+                  // Only state and count leave the delivery table; payload text never crosses this boundary.
+                  const rows = yield* sql<{
+                    readonly state: SupervisorDeliveryState;
+                    readonly count: number;
+                  }>`
+                  SELECT state, COUNT(*) AS count
+                  FROM shuv_supervisor_deliveries
+                  GROUP BY state
+                `.pipe(mapPersistenceError("Failed to read supervisor delivery counts."));
+                  return { snapshot, rows };
+                }),
+              ),
+            );
+          }),
+        )
+        .pipe(mapPersistenceError("Failed to read lead supervision status."));
       const order = new Map(
         SupervisorDeliveryState.literals.map((state, index) => [state, index] as const),
       );
@@ -2604,7 +2618,7 @@ const make = Effect.gen(function* () {
         .toSorted((left, right) => (order.get(left.state) ?? 0) - (order.get(right.state) ?? 0));
       return {
         environmentId: hereId,
-        ...current.snapshot,
+        ...snapshot,
         deliveryCounts: {
           total: NonNegativeInt.make(byState.reduce((total, row) => total + row.count, 0)),
           byState,
