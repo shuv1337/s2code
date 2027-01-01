@@ -488,7 +488,10 @@ export interface LeadSupervisionPorts {
   readonly uuid: () => string;
   /** Makes a thread with `source`'s project and settings; null when it could not. */
   readonly createThread: (source: ScopedThreadRef) => Promise<ThreadId | null>;
-  /** Removes a thread this engine made, only while nothing has used it. */
+  /**
+   * Removes a thread this engine made and the server refused to bind. Never one a lead was
+   * bound to: side chats and subagents opened there do not count as use, and would go with it.
+   */
   readonly discardThread: (ref: ScopedThreadRef) => void;
   /** Runs `run` once after `ms` unless the returned stop is called first. Defaults to a timer. */
   readonly after?: (ms: number, run: () => void) => () => void;
@@ -523,7 +526,6 @@ interface ArmedUndo {
   readonly offer: LeadSupervisionUndoOffer;
   readonly plan: LeadSupervisionUndoPlan;
   readonly session: unknown;
-  readonly discard: ScopedThreadRef | null;
   readonly stopWatching: () => void;
   readonly onExpire: (() => void) | undefined;
 }
@@ -650,7 +652,6 @@ export function createLeadSupervisionCommands(ports: LeadSupervisionPorts) {
         offer,
         plan,
         session: ports.session(environmentId),
-        discard: createdThread,
         stopWatching: () => {
           stopWatch();
           stopTimer();
@@ -688,7 +689,6 @@ export function createLeadSupervisionCommands(ports: LeadSupervisionPorts) {
         const result = await send(environmentId, step);
         if (!result.ok) return failed(result, index > 0);
       }
-      if (held.discard !== null) ports.discardThread(held.discard);
       return { status: "done", undo: null, createdThread: null };
     },
 
@@ -908,15 +908,23 @@ export function deriveLeadSupervisionMenu(input: {
   if (from.parent !== null) return [...parents, ...detach];
   if (!self.eligible) return [];
 
+  // A thread can have been several leads in turn. The one retired last is the one it was.
   const retired = (role: LeadRole) =>
-    [...latestBindingsByLeadKey(snapshot).values()].find(
-      (latest) =>
-        latest.state === "retired" &&
-        latest.role === role &&
-        latest.lead.homeEnvironmentId === environmentId &&
-        latest.target.environmentId === environmentId &&
-        latest.target.threadId === thread.threadId,
-    ) ?? null;
+    [...latestBindingsByLeadKey(snapshot).values()]
+      .filter(
+        (latest) =>
+          latest.state === "retired" &&
+          latest.role === role &&
+          latest.lead.homeEnvironmentId === environmentId &&
+          latest.target.environmentId === environmentId &&
+          latest.target.threadId === thread.threadId,
+      )
+      .sort(
+        (left, right) =>
+          (right.retiredAt ?? "").localeCompare(left.retiredAt ?? "") ||
+          right.generation - left.generation ||
+          left.lead.leadId.localeCompare(right.lead.leadId),
+      )[0] ?? null;
   const bind = (role: LeadRole, label: string) =>
     menuItem(context, `lead:bind:${role}`, label, {
       action: "bind",
@@ -1357,13 +1365,18 @@ export function createLeadSupervisionControls(input: LeadSupervisionControlsInpu
   const open = async (thread: ScopedThreadRef, surface: LeadSupervisionSurface) => {
     const children = menu(thread, surface.resolve);
     const label = surface.resolve(msg("Lead supervision"));
-    if (children.every((entry) => entry.disabled)) {
-      const description =
-        children[0]?.detail ?? leadSupervisionBlockLabel("unsupported", surface.resolve);
-      surface.notify({ tone: "error", message: label, description });
-      return null;
+    if (children.length > 0 && !children.every((entry) => entry.disabled)) {
+      return perform({ id: "lead", label, disabled: false, children }, surface);
     }
-    return perform({ id: "lead", label, disabled: false, children }, surface);
+    // No entries at all is the thread's doing, an archived one say, wherever the environment
+    // has the capability.
+    const description =
+      children[0]?.detail ??
+      (registry.get(accessAtom(thread.environmentId)).supported
+        ? surface.resolve(msg("That thread is not available for lead supervision."))
+        : leadSupervisionBlockLabel("unsupported", surface.resolve));
+    surface.notify({ tone: "error", message: label, description });
+    return null;
   };
 
   return { ...commands, accessAtom, availabilityAtom, threads, menu, perform, open };

@@ -451,11 +451,15 @@ describe("running a request", () => {
       target: target("fresh-thread"),
     });
     expect(done).toMatchObject({ status: "done", createdThread: ref("fresh-thread") });
-    // Undo rotates back, then removes the unused thread.
+    // Undo rotates back and leaves the thread: a side chat opened on it would go with it.
     h.reply({ binding: binding("lead:s2", "s2-thread", 4) });
     h.state.discarded.length = 0;
     expect(await h.commands.undo(offerOf(done))).toMatchObject({ status: "done" });
-    expect(h.state.discarded).toEqual([ref("fresh-thread")]);
+    expect(h.state.sent.at(-1)).toMatchObject({
+      expectedThread: ref("fresh-thread"),
+      target: S2.target,
+    });
+    expect(h.state.discarded).toEqual([]);
   });
 
   it("keeps the thread made for a rotation when the server's answer is lost", async () => {
@@ -731,6 +735,18 @@ describe("the supervision menu", () => {
       parent: PM.lead,
     });
     expect(findLeadSupervisionMenuItem(h.menu("w1"), move[0]!.id)).toEqual(move[0]);
+  });
+
+  it("binds a thread again as the lead it was last", () => {
+    const was = (leadId: string, retiredAt: string) =>
+      binding(leadId, "plain", 1, { state: "retired", retiredAt: IsoDateTime.make(retiredAt) });
+    const first = was("lead:first", "2026-12-01T00:00:00.000Z");
+    const last = was("lead:last", "2026-12-02T00:00:00.000Z");
+    const h = harness({ bindings: [first, last] });
+    expect(h.menu("plain")[0]).toMatchObject({
+      id: "lead:bind:lead",
+      request: { restore: { lead: last.lead } },
+    });
   });
 
   it("neither moves nor retires the system orchestrator", () => {
@@ -1018,6 +1034,26 @@ describe("controls wired to atoms", () => {
     expect(w.controls.isArmed(offer)).toBe(true);
     lose(w);
     expect(w.controls.isArmed(offer)).toBe(false);
+  });
+
+  it("says a thread with no entries is unavailable, not that the environment lacks support", async () => {
+    const w = wired();
+    const notify = vi.fn(() => () => {});
+    const surface = { resolve: String, choose: vi.fn(), notify } as never;
+    // No shell, as for a thread that is gone: its menu is empty.
+    expect(await w.controls.open(ref("gone"), surface)).toBeNull();
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        description: "That thread is not available for lead supervision.",
+      }),
+    );
+    w.registry.set(w.config, { leadSupervision: false });
+    await w.controls.open(ref("gone"), surface);
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        description: "This environment does not support lead supervision.",
+      }),
+    );
   });
 
   it("gives the thread made for a rotation the tools its lead's thread had", async () => {
