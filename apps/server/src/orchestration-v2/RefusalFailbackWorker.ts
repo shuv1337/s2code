@@ -31,11 +31,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import type { ProjectionRecords } from "./ProjectionStore.ts";
-import {
-  isSafetyRefusalFailure,
-  refusalFailbackDispatchIssue,
-  resolveUpstreamVendor,
-} from "./refusalFailbackDetector.ts";
+import { isSafetyRefusalFailure, refusalFailbackDispatchIssue } from "./refusalFailbackDetector.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 export const REFUSAL_FAILBACK_ID_PREFIX = "refusal-failback:";
@@ -98,6 +94,20 @@ function driverForInstance(
     providers.find((entry) => entry.instanceId === instanceId)?.driver ??
     settings.providerInstances[instanceId]?.driver ??
     null
+  );
+}
+
+function resolveCatalogModelSlug(
+  provider: Pick<ServerProvider, "models"> | undefined,
+  model: string,
+): string {
+  const normalized = model.toLowerCase();
+  return (
+    provider?.models.find((entry) => entry.slug === model)?.slug ??
+    provider?.models.find((entry) =>
+      entry.aliases?.some((alias) => alias.toLowerCase() === normalized),
+    )?.slug ??
+    model
   );
 }
 
@@ -214,7 +224,7 @@ export type RefusalFailbackDecision =
 
 /**
  * Decides whether a failed run qualifies for an opt-in, single-attempt refusal failback to a
- * pre-configured target on a different provider instance and verified upstream vendor.
+ * pre-configured target on a different provider instance or model.
  */
 export function refusalFailbackDecision(input: {
   readonly projection: ProjectionRecords<"runs" | "nodes" | "turnItems" | "runtimeRequests">;
@@ -298,10 +308,16 @@ export function refusalFailbackDecision(input: {
     };
   }
 
-  if (target.instanceId === run.providerInstanceId) {
+  const sameInstance = target.instanceId === run.providerInstanceId;
+  if (
+    sameInstance &&
+    resolveCatalogModelSlug(sourceProvider, target.model) ===
+      resolveCatalogModelSlug(sourceProvider, run.modelSelection.model)
+  ) {
     return {
       kind: "skip",
-      reason: "Refusal failback skipped: target uses the same provider instance that refused.",
+      reason:
+        "Refusal failback skipped: target uses the same provider instance and model that refused.",
       recordReceipt: true,
     };
   }
@@ -309,47 +325,12 @@ export function refusalFailbackDecision(input: {
   const sourceConfig = input.settings.providerInstances[run.providerInstanceId];
   const targetProvider = input.providers.find((entry) => entry.instanceId === target.instanceId);
   const targetConfig = input.settings.providerInstances[target.instanceId];
-  // Startup snapshots cannot verify auth or non-custom catalogs until probes finish.
+  // Startup snapshots cannot verify auth or provider readiness until probes finish.
   if (
     isPendingStartupProbe(sourceConfig, sourceProvider) ||
     isPendingStartupProbe(targetConfig, targetProvider)
   ) {
     return { kind: "defer" };
-  }
-
-  const targetDriver = driverForInstance(target.instanceId, input.providers, input.settings);
-  const sourceVendor = resolveUpstreamVendor(
-    sourceDriver,
-    run.modelSelection.model,
-    sourceProvider,
-    sourceConfig,
-  );
-  if (sourceVendor === null) {
-    return {
-      kind: "skip",
-      reason: `Refusal failback skipped: could not determine verified upstream vendor for refusing provider (${run.providerInstanceId} · ${run.modelSelection.model}).`,
-      recordReceipt: true,
-    };
-  }
-  const targetVendor = resolveUpstreamVendor(
-    targetDriver,
-    target.model,
-    targetProvider,
-    targetConfig,
-  );
-  if (targetVendor === null) {
-    return {
-      kind: "skip",
-      reason: `Refusal failback skipped: could not determine verified upstream vendor for failback target (${target.instanceId} · ${target.model}).`,
-      recordReceipt: true,
-    };
-  }
-  if (sourceVendor === targetVendor) {
-    return {
-      kind: "skip",
-      reason: `Refusal failback skipped: target uses the same upstream vendor (${targetVendor}) as the refusing provider.`,
-      recordReceipt: true,
-    };
   }
 
   if (targetProvider === undefined) {

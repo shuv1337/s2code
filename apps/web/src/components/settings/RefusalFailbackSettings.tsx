@@ -33,7 +33,7 @@ function nullableModelSelectionsEqual(
   return modelSelectionsEqual(left, right);
 }
 
-/** Opt-in single-attempt failback to one alternate provider after a detected safety refusal. */
+/** Opt-in single-attempt failback to one alternate provider or model after a detected safety refusal. */
 export function RefusalFailbackSettings() {
   const gt = useGT();
   const { target: scopeTarget, targets, connectedEnvironments } = useSettingsScope();
@@ -119,7 +119,7 @@ export function RefusalFailbackSettings() {
       mixed={mixedEnabled}
       id="refusal-failback"
       title={gt`Refusal failback`}
-      description={gt`After a provider safety refusal on a turn with no file or command changes, resend the unmodified message, its attachments, and prior conversation context once to another provider. The thread stays on the failback model afterwards, and that model applies its own safety policy.`}
+      description={gt`After a provider safety refusal on a turn with no file or command changes, resend the unmodified message, its attachments, and prior conversation context once to another provider or model. The thread stays on the failback model afterwards.`}
       control={
         <Switch
           mixed={mixedEnabled}
@@ -141,7 +141,7 @@ export function RefusalFailbackSettings() {
             mixed={mixedTarget}
             className="px-0 py-2 sm:px-0"
             title={gt`Failback target`}
-            description={gt`Must use a different provider instance and upstream vendor than the one that refused. Runs at most once per refused turn.`}
+            description={gt`Must use a different provider instance or model than the one that refused. Runs at most once per refused turn.`}
             resetAction={
               hasAnyTarget ? (
                 <SettingResetButton
