@@ -1,6 +1,7 @@
 import { isProjectAssignment, projectOrchestratorThreadId } from "@t3tools/contracts/environment";
 import {
   LeadId,
+  SYSTEM_ORCHESTRATOR_LEAD_ID,
   inboundSupervisorWakeRowKey,
   supervisorWakeEventKey,
 } from "@t3tools/contracts/leadSupervision";
@@ -43,6 +44,7 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { SECRET_REQUEST_OPEN_IN_TASK_NOTE } from "@t3tools/contracts/secretRequest";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
@@ -1382,6 +1384,7 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
+  workspace?: { branch: string; worktreePath: string },
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1397,8 +1400,8 @@ const seedParent = (
       modelSelection: parentModelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
-      branch: null,
-      worktreePath: null,
+      branch: workspace?.branch ?? null,
+      worktreePath: workspace?.worktreePath ?? null,
     });
     yield* laptopEnv.sink.write({
       commandId: CommandId.make("command:seed:laptop-parent"),
@@ -4677,6 +4680,223 @@ const startManagement = Effect.fn("test.startManagement")(function* (
 });
 
 const management = startManagement("approval-required");
+
+it.effect("the Orchestrator binds once and a retirement survives both open and dispatch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const a = yield* management;
+      const lead = { homeEnvironmentId: laptop.environmentId, leadId: SYSTEM_ORCHESTRATOR_LEAD_ID };
+      const target = { environmentId: laptop.environmentId, ...(yield* a.management.open()) };
+      expect(yield* a.supervision.ensureSystemOrchestratorBound(target)).toBe(true);
+      expect((yield* a.supervision.snapshot()).bindings).toMatchObject([
+        {
+          lead,
+          role: "pm",
+          generation: 1,
+          target: { threadId: managementThreadId },
+        },
+      ]);
+      yield* a.supervision.dispatch({
+        type: "lead.retire",
+        commandId: CommandId.make("retire:system"),
+        lead,
+        expectedGeneration: 1,
+      });
+      yield* a.management.open();
+      expect(yield* a.supervision.ensureSystemOrchestratorBound(target)).toBe(false);
+      const result = yield* a.service.dispatchProjects(managementScope, dispatchInput);
+      expect(result.assignments.every((entry) => entry.status === "delegated")).toBe(true);
+      expect(yield* a.supervision.snapshot()).toMatchObject({
+        bindings: [{ lead, state: "retired", generation: 1 }],
+        edges: [],
+      });
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "dispatch reports to the system PM, preserves project leads and never adopts ordinary delegations",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const a = yield* startManagement("full-access");
+        const environmentId = laptop.environmentId;
+        const system = { homeEnvironmentId: environmentId, leadId: SYSTEM_ORCHESTRATOR_LEAD_ID };
+        const bind = Effect.fn("test.bind")(function* (
+          key: string,
+          projectId: ProjectId,
+          role: "pm" | "lead",
+          runtimeMode: RuntimeMode = "full-access",
+          linkOrigin?: { sessionId: string; label: string; access: "auto" },
+        ) {
+          const threadId = ThreadId.make(key);
+          const lead = { homeEnvironmentId: environmentId, leadId: LeadId.make(key) };
+          yield* a.orchestrator.dispatch({
+            type: "thread.create",
+            threadId,
+            projectId,
+            modelSelection,
+            title: key,
+            commandId: CommandId.make(`create:${key}`),
+            createdBy: "user",
+            creationSource: "web",
+            runtimeMode,
+            ...(linkOrigin === undefined ? {} : { linkOrigin }),
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* a.supervision.dispatch({
+            type: "lead.bind",
+            commandId: CommandId.make(`bind:${key}`),
+            lead,
+            role,
+            target: { threadId, projectId, environmentId },
+            expectedGeneration: null,
+            expectedThread: null,
+          });
+          return lead;
+        });
+        const pm = yield* bind("other-pm", dispatchApiProject, "pm");
+        const api = yield* bind("api-lead", dispatchApiProject, "lead");
+        yield* bind("narrow-lead", dispatchApiProject, "lead", "approval-required");
+        const fenced = yield* bind("fenced-lead", dispatchApiProject, "lead", "full-access", {
+          sessionId: "peer",
+          label: "Peer",
+          access: "auto",
+        });
+        const detached = yield* bind("detached-lead", dispatchApiProject, "lead");
+        const child = { kind: "lead", lead: detached } as const;
+        yield* a.supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("attach:detached"),
+          child,
+          expectedParent: null,
+          expectedRevision: 0,
+          parent: system,
+        });
+        yield* a.supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("detach:detached"),
+          child,
+          expectedParent: system,
+          expectedRevision: 1,
+          parent: null,
+        });
+        const web = yield* bind("web-lead", dispatchWebProject, "lead");
+        yield* a.supervision.dispatch({
+          type: "supervision.reparent",
+          commandId: CommandId.make("other:team"),
+          child: { kind: "lead", lead: api },
+          expectedParent: null,
+          expectedRevision: 0,
+          parent: pm,
+        });
+        const { assignments } = yield* a.service.dispatchProjects(managementScope, dispatchInput);
+        yield* a.service.dispatchProjects(managementScope, dispatchInput);
+        const snapshot = yield* a.supervision.snapshot();
+        expect(snapshot.edges).toHaveLength(4);
+        expect(yield* a.supervision.getEdgeForSubject(child)).toMatchObject({
+          parent: null,
+          revision: 2,
+        });
+        expect(yield* a.supervision.getEdgeForSubject({ kind: "lead", lead: fenced })).toBeNull();
+        for (const entry of assignments) {
+          if (entry.status !== "delegated" || !entry.task.childThreadId)
+            throw new Error("Missing assignment");
+          expect(snapshot.edges).toContainEqual(
+            expect.objectContaining({
+              child: {
+                kind: "worker",
+                environmentId,
+                threadId: entry.task.childThreadId,
+                projectId: entry.projectId,
+              },
+              parent: system,
+              ownership: "spawned",
+              revision: 1,
+            }),
+          );
+        }
+        expect(snapshot.edges).toContainEqual(
+          expect.objectContaining({
+            child: { kind: "lead", lead: api },
+            parent: pm,
+            revision: 1,
+          }),
+        );
+        expect(snapshot.edges).not.toContainEqual(
+          expect.objectContaining({
+            child: { kind: "lead", lead: web },
+            parent: system,
+            ownership: "adopted",
+            revision: 1,
+          }),
+        );
+        const workspace = { branch: "feature/lead", worktreePath: "/home/me/worktrees/lead" };
+        yield* seedParent(a, modelSelection, workspace);
+        const launcher = { homeEnvironmentId: environmentId, leadId: LeadId.make("launcher") };
+        yield* a.supervision.dispatch({
+          type: "lead.bind",
+          commandId: CommandId.make("bind:launcher"),
+          lead: launcher,
+          role: "lead",
+          target: {
+            threadId: parentThreadId,
+            projectId: ProjectId.make("project:laptop"),
+            environmentId,
+          },
+          expectedGeneration: null,
+          expectedThread: null,
+        });
+        const prepare = a.launch.prepareRun;
+        using preparation = vi.spyOn(a.launch, "prepareRun").mockImplementation((input) =>
+          Effect.gen(function* () {
+            const { threadId, runId } = input;
+            expect(yield* a.projections.getRun(threadId, runId)).toMatchObject({
+              status: "preparing",
+              workspacePreparation: { type: "existing_worktree", ...workspace },
+            });
+            expect(
+              yield* a.supervision.getSupervisorForThread({ environmentId, threadId }),
+            ).toMatchObject({ parentLead: launcher });
+            yield* prepare(input);
+          }).pipe(Effect.orDie),
+        );
+        const { threads } = yield* a.service.createThreads(parentScope, {
+          threads: [{ title: "Standalone", prompt: "Check the project" }],
+          clientRequestId: "standalone",
+        });
+        expect(preparation).toHaveBeenCalledOnce();
+        const childId = threads[0]!.threadId;
+        expect(Option.getOrThrow(yield* awaitPrepared(a, childId)).event.payload).toMatchObject({
+          status: "starting",
+        });
+        expect(yield* a.threads.getThreadShell(childId)).toMatchObject(workspace);
+        expect((yield* a.supervision.snapshot()).edges).toContainEqual(
+          expect.objectContaining({
+            child: expect.objectContaining({ threadId: threads[0]!.threadId }),
+            parent: launcher,
+            ownership: "spawned",
+          }),
+        );
+        const task = yield* a.service.delegateTask(parentScope, {
+          task: "Check the web project",
+          target: { projectId: dispatchWebProject },
+          mode: "async",
+          interactionMode: "plan",
+          clientRequestId: "ordinary",
+        });
+        expect(task.childThreadId).toBeTruthy();
+        expect(
+          yield* a.supervision.getSupervisorForThread({
+            environmentId,
+            threadId: task.childThreadId!,
+          }),
+        ).toBeNull();
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.effect(
   "project orchestration opens a single durable conversation only in an enabled environment",

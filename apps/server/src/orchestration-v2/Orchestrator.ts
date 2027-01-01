@@ -2457,6 +2457,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.orElseSucceed(() => []),
       );
       parentRow = leadEdges[0];
+      // The logical parent of a lead receives exceptions only, including on this
+      // synchronous path that precedes SupervisorDelivery's event consumer.
+      if (parentRow && (task.status === "completed" || task.status === "cancelled")) return true;
     }
     if (parentRow === undefined) return false;
 
@@ -13422,7 +13425,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
-        ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        ...(command.workspaceStrategy?.type === "worktree" && { branch: null, worktreePath: null }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,

@@ -15,6 +15,7 @@ export { withWorkspaceModels } from "../provider/orchestrationModels.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import * as LeadSupervision from "../orchestration-v2/LeadSupervision.ts";
 
 import {
   CommandId,
@@ -1973,6 +1974,9 @@ const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const projects = yield* ProjectService.ProjectService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
+  const supervision = Option.getOrUndefined(
+    yield* Effect.serviceOption(LeadSupervision.LeadSupervision),
+  );
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
@@ -2267,6 +2271,13 @@ const make = Effect.gen(function* () {
 
   const loadProviders = providerRegistry.getProviders;
 
+  const inheritedWorkspace = ({
+    branch,
+    worktreePath,
+  }: OrchestrationV2ThreadProjection["thread"]): OrchestrationV2ThreadLaunchWorkspaceStrategy => ({
+    ...(worktreePath === null ? { type: "root" } : { type: "existing_worktree", worktreePath }),
+    ...(branch === null ? {} : { branch }),
+  });
   /** The folder the composer's model picker scans for this thread. */
   const parentWorkspaceCwd = (parent: Pick<OrchestrationV2ThreadProjection, "thread">) =>
     parent.thread.worktreePath
@@ -4130,6 +4141,13 @@ const make = Effect.gen(function* () {
             "The management thread no longer owns this run.",
           );
         }
+        if (supervision) {
+          yield* supervision.ensureSystemOrchestratorBound({
+            environmentId: scope.environmentId,
+            threadId: parent.thread.id,
+            projectId: parent.thread.projectId,
+          });
+        }
         const commandId = yield* launchCommandId(
           `project-dispatch:${parent.thread.id}`,
           input.clientRequestId,
@@ -4444,6 +4462,18 @@ const make = Effect.gen(function* () {
         mode === current.thread.runtimeMode
           ? current
           : { ...current, thread: { ...current.thread, runtimeMode: mode } };
+      const registerAssignment =
+        bound && supervision
+          ? (projectId: ProjectId, threadId: ThreadId, replay: boolean) =>
+              supervision
+                .ensureSpawnedWorkerSupervised({
+                  callerId: parent.thread.id,
+                  worker: { environmentId: scope.environmentId, projectId, threadId },
+                  projectDispatch: true,
+                  replay,
+                })
+                .pipe(Effect.asVoid)
+          : undefined;
       const route = yield* validateDelegationAliasTarget(input.target);
       if (
         input.target?.projectId !== undefined &&
@@ -4538,6 +4568,10 @@ const make = Effect.gen(function* () {
             commandId,
             threadId: childThreadId,
             projectId,
+            ...(registerAssignment && {
+              beforePreparation: ({ threadId, creationReplayed }) =>
+                registerAssignment(projectId, threadId, creationReplayed),
+            }),
             title: title ?? parent.thread.title,
             modelSelection: target.modelSelection,
             ...(target.modelRouting === undefined ? {} : { modelRouting: target.modelRouting }),
@@ -4657,7 +4691,9 @@ const make = Effect.gen(function* () {
       ) {
         yield* checkSharedResearch(scope, parent.thread, target.modelSelection.instanceId);
       }
-      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+      // A management assignment must wait for its supervision edge before the provider starts.
+      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined =
+        registerAssignment ? inheritedWorkspace(parent.thread) : undefined;
       const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(function* () {
         const repositories = yield* threadLaunch
           .childWorktreeRepositories({
@@ -4806,6 +4842,13 @@ const make = Effect.gen(function* () {
           }
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
+          if (registerAssignment && childThreadId !== null) {
+            yield* registerAssignment(
+              parent.thread.projectId,
+              childThreadId,
+              result.replayed === true,
+            );
+          }
           const childRunEvent = result.storedEvents.find(
             (stored) =>
               stored.event.type === "run.created" && stored.event.threadId === childThreadId,
@@ -4819,6 +4862,7 @@ const make = Effect.gen(function* () {
               commandId,
               threadId: childThreadId,
               runId: childRunEvent.event.payload.id,
+              ...(registerAssignment && { workspaceAlreadyBound: true }),
             });
           }
           return withResolvedInstance(
@@ -5093,6 +5137,15 @@ const make = Effect.gen(function* () {
         const providers = yield* loadProviders;
         const cwd = yield* parentWorkspaceCwd(parent);
         const key = yield* requestKey(input.clientRequestId);
+        const launcher = supervision
+          ? yield* supervision
+              .getActiveBindingForThread({
+                environmentId: scope.environmentId,
+                threadId: parent.thread.id,
+              })
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+        const workspaceStrategy = inheritedWorkspace(parent.thread);
         const created = yield* Effect.forEach(
           input.threads,
           (request, index) =>
@@ -5191,13 +5244,46 @@ const make = Effect.gen(function* () {
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),
                   launchedFrom: { threadId: scope.thread.threadId },
-                  ...(initialMessage === undefined ? {} : { initialMessage }),
+                  ...(initialMessage === undefined
+                    ? {}
+                    : {
+                        initialMessage: launcher
+                          ? { ...initialMessage, workspaceStrategy }
+                          : initialMessage,
+                      }),
                 }),
                 (result) =>
                   result.storedEvents
                     .map(({ event }) => event)
                     .find((event) => event.type === "thread.created")?.payload.group,
               ).pipe(
+                Effect.tap((result) =>
+                  Effect.gen(function* () {
+                    if (supervision && launcher) {
+                      yield* supervision.ensureSpawnedWorkerSupervised({
+                        replay: isRetryOfAcceptedCreation || result.replayed === true,
+                        callerId: parent.thread.id,
+                        worker: {
+                          environmentId: scope.environmentId,
+                          projectId: parent.thread.projectId,
+                          threadId,
+                        },
+                      });
+                    }
+                    const run = result.storedEvents.find(
+                      ({ event }) => event.type === "run.created",
+                    )?.event;
+                    if (run?.type === "run.created" && run.payload.workspacePreparation) {
+                      yield* threadLaunch.prepareRun({
+                        commandId,
+                        threadId,
+                        runId: run.payload.id,
+                        workspaceAlreadyBound: true,
+                      });
+                    }
+                  }),
+                ),
+                launcher ? Effect.uninterruptible : (effect) => effect,
                 Effect.mapError((error) =>
                   failure(
                     "orchestration_error",

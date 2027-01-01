@@ -1,5 +1,5 @@
 import {
-  type CommandId,
+  CommandId,
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
@@ -9,7 +9,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { projectOrchestratorThreadId, type ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   type LeadBinding,
   LeadId,
@@ -20,6 +20,7 @@ import {
   type LeadSupervisionSnapshot,
   type LeadTarget,
   LeadTargetInspectResult,
+  SYSTEM_ORCHESTRATOR_LEAD_ID,
   SupervisedSubject,
   SupervisionCommand,
   SupervisionCommandResult,
@@ -31,6 +32,7 @@ import {
   supervisedSubjectKey,
 } from "@t3tools/contracts/leadSupervision";
 import {
+  isProjectDispatchParent,
   isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2LinkOrigin,
@@ -42,6 +44,7 @@ import {
   RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -269,6 +272,13 @@ export class LeadSupervision extends Context.Service<
   {
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     readonly snapshot: () => Effect.Effect<LeadSupervisionSnapshot, LeadSupervisionError>;
+    readonly ensureSystemOrchestratorBound: (target: LeadTarget) => Effect.Effect<boolean>;
+    readonly ensureSpawnedWorkerSupervised: (input: {
+      readonly callerId: ThreadId;
+      readonly worker: LeadTarget;
+      readonly projectDispatch?: boolean;
+      readonly replay?: boolean;
+    }) => Effect.Effect<boolean>;
     readonly changes: Stream.Stream<LeadSupervisionSnapshot, LeadSupervisionError>;
     readonly rotations: Stream.Stream<LeadRotationEvent>;
     /** Serializes supervision mutations (including rotation) with delivery claim/rebind. */
@@ -325,6 +335,8 @@ const make = Effect.gen(function* () {
   const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
   const environmentIdentity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hereId = yield* environmentIdentity.getEnvironmentId;
+  const systemLead = { homeEnvironmentId: hereId, leadId: SYSTEM_ORCHESTRATOR_LEAD_ID };
+  const orchestratorId = projectOrchestratorThreadId(hereId);
   const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const peerMcpClient = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
@@ -380,9 +392,15 @@ const make = Effect.gen(function* () {
     const bindingRows = yield* sql<LeadBindingRow>`
       SELECT home_environment_id, lead_id, generation, role, target_environment_id,
         target_project_id, target_thread_id, state, bound_at, retired_at
-      FROM shuv_lead_bindings
+      FROM shuv_lead_bindings AS binding
+      WHERE state = 'active' OR NOT EXISTS (
+        SELECT 1 FROM shuv_lead_bindings newer
+        WHERE newer.home_environment_id = binding.home_environment_id
+          AND newer.lead_id = binding.lead_id AND newer.generation > binding.generation
+      )
       ORDER BY home_environment_id, lead_id, generation DESC
     `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("Failed to read lead bindings."));
+    // Controllers need the last detached revision for a subsequent reparent CAS.
     const edgeRows = yield* sql<SupervisionEdgeRow>`
       SELECT child_key, child_kind, child_environment_id, child_thread_id, child_json,
         parent_home_environment_id, parent_lead_id, previous_parent_home_environment_id,
@@ -737,7 +755,10 @@ const make = Effect.gen(function* () {
         "Caller cannot bind, rotate, retire, or supervise a thread running above its permitted interaction mode.",
       );
     }
-    return { runtimeMode: thread.runtimeMode, interactionMode: thread.interactionMode };
+    return {
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+    };
   });
 
   const resolveTargetInfo = Effect.fnUntraced(function* (
@@ -1124,8 +1145,13 @@ const make = Effect.gen(function* () {
     return { ...parsed, replayed: true } satisfies SupervisionCommandResult;
   });
 
-  const dispatch: LeadSupervision["Service"]["dispatch"] = Effect.fn("LeadSupervision.dispatch")(
-    function* (rawCommand, options) {
+  type DispatchSupervisionCommand = (
+    command: SupervisionCommand,
+    options?: LeadSupervisionDispatchOptions,
+    localLockHeld?: boolean,
+  ) => Effect.Effect<SupervisionCommandResult, LeadSupervisionError>;
+  const dispatchCommand: DispatchSupervisionCommand = Effect.fn("LeadSupervision.dispatch")(
+    function* (rawCommand, options, localLockHeld = false) {
       const command = yield* decodeCommand(rawCommand).pipe(
         Effect.tapError((cause) =>
           Effect.logWarning("invalid lead supervision command payload", { cause }),
@@ -1160,6 +1186,17 @@ const make = Effect.gen(function* () {
 
               switch (command.type) {
                 case "lead.bind": {
+                  if (
+                    command.lead.leadId === SYSTEM_ORCHESTRATOR_LEAD_ID &&
+                    (command.role !== "pm" ||
+                      command.target.environmentId !== hereId ||
+                      command.target.threadId !== orchestratorId)
+                  ) {
+                    return yield* failSupervision(
+                      "invalid_role",
+                      "The system orchestrator ID is reserved for the local Orchestrator.",
+                    );
+                  }
                   if (command.lead.homeEnvironmentId !== hereId) {
                     return yield* failSupervision(
                       "target_unavailable",
@@ -1774,6 +1811,10 @@ const make = Effect.gen(function* () {
         }
         return txResult;
       });
+
+      // Automatic local registration holds the lock from selection through CAS. A remote
+      // target (including a previous parent) fails closed against the empty inspection map.
+      if (localLockHeld) return yield* commitTransactionLocked(new Map());
 
       // Perform remote peer inspection OUTSIDE the global lock in an interruptible region with bounded timeout,
       // then reacquire the lock and re-verify target freshness before committing.
@@ -2598,6 +2639,108 @@ const make = Effect.gen(function* () {
     return yield* queryEdgeByChildKey(supervisedSubjectKey(subject));
   });
 
+  const register = (threadId: ThreadId, action: Effect.Effect<boolean, LeadSupervisionError>) =>
+    lock
+      .withPermits(1)(Effect.uninterruptible(action))
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Automatic lead supervision refused", {
+            threadId,
+            reason: Option.getOrUndefined(Cause.findErrorOption(cause))?.reason ?? "unexpected",
+          }).pipe(Effect.as(false)),
+        ),
+      );
+
+  const ensureSystemOrchestratorBound: LeadSupervision["Service"]["ensureSystemOrchestratorBound"] =
+    Effect.fn("LeadSupervision.ensureSystemOrchestratorBound")(function* (target) {
+      return yield* register(
+        target.threadId,
+        Effect.gen(function* () {
+          const latest = yield* queryLatestBinding(systemLead);
+          if (latest !== null) return latest.state === "active";
+          const thread = yield* readLocalThread(target.threadId);
+          if (
+            target.environmentId !== hereId ||
+            target.threadId !== orchestratorId ||
+            thread?.creationSource !== "server" ||
+            !isProjectDispatchParent(thread)
+          )
+            return yield* failSupervision("target_unavailable", "Invalid Orchestrator thread.");
+          yield* dispatchCommand(
+            {
+              type: "lead.bind",
+              commandId: CommandId.make("server:system-orchestrator"),
+              lead: systemLead,
+              role: "pm",
+              target,
+              expectedGeneration: null,
+              expectedThread: null,
+            },
+            { callerNamespace: "auto" },
+            true,
+          );
+          return true;
+        }),
+      );
+    });
+
+  const ensureSpawnedWorkerSupervised: LeadSupervision["Service"]["ensureSpawnedWorkerSupervised"] =
+    Effect.fn("LeadSupervision.ensureSpawnedWorkerSupervised")(function* (input) {
+      const { worker, callerId } = input;
+      return yield* register(
+        worker.threadId,
+        Effect.gen(function* () {
+          const child = { kind: "worker", ...worker } as const;
+          // A launch receipt cannot undo a subsequent detach or acquire a pre-existing thread.
+          const existing = yield* getEdgeForSubject(child);
+          if (existing !== null) return existing.parent !== null;
+          if (input.replay) {
+            const shell = yield* projectionStore
+              .getThreadShell(worker.threadId)
+              .pipe(mapPersistenceError("Failed to check launch replay."));
+            if (shell?.activityRunStatus !== "preparing") return false;
+          }
+          const binding = yield* getActiveBindingForThread({
+            environmentId: hereId,
+            threadId: callerId,
+          });
+          if (binding === null) return false;
+          if (input.projectDispatch && !sameLeadRef(binding.lead, systemLead)) {
+            return yield* failSupervision(
+              "invalid_role",
+              "Project dispatch requires the system PM.",
+            );
+          }
+          const caller = yield* readLocalThread(callerId);
+          if (!caller || isThreadInactive(caller)) {
+            return yield* failSupervision("target_unavailable", "Inactive launch caller.");
+          }
+          const options = {
+            callerNamespace: "auto",
+            callerMaxRuntimeMode: caller.runtimeMode,
+            callerMaxInteractionMode: caller.interactionMode,
+            callerLinkOrigin: caller.linkOrigin,
+          };
+          const attach = (subject: SupervisedSubject, parent: LeadRef) =>
+            dispatchCommand(
+              {
+                type: "supervision.reparent",
+                commandId: CommandId.make(`server:spawn:${canonicalJsonDigest([subject, 0])}`),
+                child: subject,
+                expectedParent: null,
+                expectedRevision: NonNegativeInt.make(0),
+                parent,
+                ownership: subject.kind === "worker" ? "spawned" : "adopted",
+              },
+              options,
+              true,
+            );
+          yield* attach(child, binding.lead);
+          return true;
+        }),
+      );
+    });
+
   const getSupervisorForThread: LeadSupervision["Service"]["getSupervisorForThread"] = Effect.fn(
     "LeadSupervision.getSupervisorForThread",
   )(function* (ref) {
@@ -2691,7 +2834,11 @@ const make = Effect.gen(function* () {
     registerRotationHook,
     registerRetirementHook,
     registerModeDetachHook,
-    dispatch,
+    dispatch: Effect.fnUntraced(function* (command, options) {
+      return yield* dispatchCommand(command, options);
+    }),
+    ensureSystemOrchestratorBound,
+    ensureSpawnedWorkerSupervised,
     getActiveBinding,
     getActiveBindingForThread,
     getEdgeForSubject,

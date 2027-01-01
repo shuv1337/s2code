@@ -18,6 +18,7 @@ import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as LeadSupervision from "../orchestration-v2/LeadSupervision.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -63,6 +64,28 @@ export class LaunchNotices extends Context.Service<
 
 const noticeKey = (notice: LaunchNotice) =>
   `${notice.environmentId ?? "here"}:${notice.threadId}:${notice.runId}`;
+
+export const registerLocalLaunch = Effect.fn("LaunchNotices.registerLocalLaunch")(function* (
+  notices: LaunchNotices["Service"],
+  input: Omit<LaunchNotice, "environmentId" | "runId"> & {
+    readonly environmentId: EnvironmentId;
+    readonly notifyRunId: RunId | undefined;
+    readonly replay: boolean;
+  },
+) {
+  const { environmentId, notifyRunId, replay, ...notice } = input;
+  const supervision = yield* Effect.serviceOption(LeadSupervision.LeadSupervision);
+  const supervised =
+    Option.isSome(supervision) &&
+    (yield* supervision.value.ensureSpawnedWorkerSupervised({
+      callerId: notice.callerId,
+      worker: { environmentId, threadId: notice.threadId, projectId: notice.projectId },
+      replay,
+    }));
+  if (!supervised && notifyRunId !== undefined) {
+    yield* notices.watch({ ...notice, environmentId: null, runId: notifyRunId });
+  }
+});
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

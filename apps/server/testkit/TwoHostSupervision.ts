@@ -1230,12 +1230,18 @@ const makeManagedHost = (
       Effect.gen(function* () {
         const rt = yield* runtime();
         const deliveries = yield* rt.delivery.listDeliveries().pipe(Effect.orDie);
+        // A queued cancellation also increments attempt_count. Count actual wake runs
+        // across generations, including the cancelled run on the former lead.
+        const [dispatches] = yield* rt.sql<{ count: number }>`
+          SELECT COUNT(*) AS count FROM orchestration_v2_projection_runs
+          WHERE json_extract(payload_json, '$.userMessageId') LIKE 'message:supervisor-wake:%'
+        `.pipe(Effect.orDie);
         const turns = yield* Ref.get(rt.adapter.capturedTurns);
         const scopedTurns =
           threadId === undefined ? turns : turns.filter((t) => t.threadId === threadId);
         return {
           admissionReceipts: deliveries.length,
-          dispatchedWakes: deliveries.reduce((sum, d) => sum + d.attemptCount, 0),
+          dispatchedWakes: dispatches!.count,
           providerTurns: scopedTurns.length,
           acknowledgedWakes: deliveries.filter((d) => d.state === "acknowledged").length,
           mergeCalls: yield* Ref.get(spec.counters.mergeCalls),

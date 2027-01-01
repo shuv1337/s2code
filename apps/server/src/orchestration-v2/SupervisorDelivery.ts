@@ -54,7 +54,12 @@ import {
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  backgroundWorkHoldsCompletion,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
+import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -2307,6 +2312,14 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // A terminal run can precede its last background event. Startup rechecks the latest
+  // projection; live retries keep the original edge revision for admission.
+  type HeldCompletion = { run: OrchestrationV2Run; supervisor: SupervisorSnapshot };
+  const heldCompletions = new Map<ThreadId, Map<RunId, HeldCompletion>>();
+  const clearHeldCompletion = (threadId: ThreadId, runId: RunId) => {
+    const held = heldCompletions.get(threadId);
+    if (held?.delete(runId) && held.size === 0) heldCompletions.delete(threadId);
+  };
   const enqueueWorkerRunCompletion = Effect.fnUntraced(function* (
     thread: OrchestrationV2AppThread,
     run: OrchestrationV2Run,
@@ -2315,13 +2328,37 @@ const make = Effect.gen(function* () {
     if (run.status !== "completed" && run.status !== "failed" && run.status !== "interrupted") {
       return;
     }
+    if (run.status === "completed" && supervisor.subject.kind === "lead") return;
     const { id: rootRunId, run: root } = yield* canonicalRootRun(thread.id, run);
     if (
-      run.userMessageId.startsWith("message:supervisor-wake:") ||
-      root.userMessageId.startsWith("message:supervisor-wake:") ||
+      ((run.status === "completed" || supervisor.subject.kind !== "lead") &&
+        (run.userMessageId.startsWith("message:supervisor-wake:") ||
+          root.userMessageId.startsWith("message:supervisor-wake:"))) ||
       (yield* isRunOwnedByDelegatedTask(thread, run, rootRunId))
     )
       return;
+
+    if (run.status === "completed") {
+      const { subagents } = yield* projections
+        .getThreadRecords(thread.id, ["subagents"], {
+          omitSettledSubagents: true,
+        })
+        .pipe(mapPersistenceError("Failed to check live subagents."));
+      const shell = yield* projections
+        .getThreadShell(thread.id)
+        .pipe(mapPersistenceError("Failed to check pending background work."));
+      if (
+        subagents.some((task) => task.origin === "app_owned" && subagentHoldsCompletion(task)) ||
+        shell?.activeRunId != null ||
+        backgroundWorkHoldsCompletion(shell?.pendingBackgroundTasks ?? [])
+      ) {
+        const held = heldCompletions.get(thread.id) ?? new Map<RunId, HeldCompletion>();
+        held.set(run.id, { run, supervisor });
+        heldCompletions.set(thread.id, held);
+        return;
+      }
+    }
+    clearHeldCompletion(thread.id, run.id);
 
     // Include terminal status + run id on continuation runs so a successful continuation after an
     // earlier failure/interruption emits its own wake instead of conflicting with the failure wake.
@@ -2362,7 +2399,7 @@ const make = Effect.gen(function* () {
       (yield* leadSupervision
         .getSupervisorForThread({ environmentId: hereId, threadId })
         .pipe(mapPersistenceError("Failed to resolve supervisor for PR terminal sync.")));
-    if (supervisor === null) return;
+    if (supervisor === null || supervisor.subject.kind === "lead") return;
 
     for (const pr of links) {
       const state = pr.snapshot?.state;
@@ -2436,6 +2473,29 @@ const make = Effect.gen(function* () {
 
   const handleEvent: SupervisorDelivery["Service"]["handleEvent"] = Effect.fnUntraced(
     function* (event) {
+      if (event.type === "run.updated" && event.payload.status === "rolled_back")
+        clearHeldCompletion(event.threadId, event.payload.id);
+      if (event.type === "thread.deleted" || event.type === "thread.archived")
+        heldCompletions.delete(event.threadId);
+      const held = heldCompletions.get(event.threadId);
+      if (
+        held &&
+        ((event.type === "subagent.updated" && isTerminalTaskStatus(event.payload.status)) ||
+          (event.type === "run.updated" && event.payload.completedAt !== null) ||
+          event.type === "provider-thread.updated" ||
+          event.type === "thread.pull-request-synced" ||
+          event.type === "thread.pull-request-link-updated" ||
+          (event.type === "turn-item.updated" && turnItemUpdateCanEndBackgroundWork(event.payload)))
+      ) {
+        const thread = yield* projections
+          .findThread(event.threadId)
+          .pipe(mapPersistenceError("Failed to read thread for held completion."));
+        if (thread) {
+          for (const { run, supervisor } of held.values()) {
+            yield* enqueueWorkerRunCompletion(thread, run, supervisor);
+          }
+        }
+      }
       if (event.type === "run.created" || event.type === "run.updated") {
         // 1. Acknowledge any locally dispatched supervisor wake whose run has been observed.
         if (isObservedRunStatus(event.payload.status)) {
@@ -2499,6 +2559,12 @@ const make = Effect.gen(function* () {
         yield* cancelTaskOwnedQuestionWakes(task, sourceRef);
 
         if (task.cancelledRunId !== undefined && task.status === "interrupted") return;
+        if (
+          supervisor.subject.kind === "lead" &&
+          task.status !== "failed" &&
+          task.status !== "interrupted"
+        )
+          return;
 
         yield* enqueueIgnoringConflict(
           supervisor,
@@ -2580,6 +2646,9 @@ const make = Effect.gen(function* () {
             task.origin !== "app_owned" ||
             task.childThreadId !== child.id ||
             !isTerminalTaskStatus(task.status) ||
+            (target.subject.kind === "lead" &&
+              task.status !== "failed" &&
+              task.status !== "interrupted") ||
             task.completionDelivery?.state === "delivered" ||
             task.completedAt === null ||
             DateTime.isLessThan(task.completedAt, adoptedAt) ||
@@ -2633,6 +2702,9 @@ const make = Effect.gen(function* () {
           task === undefined ||
           task.origin !== "app_owned" ||
           !isTerminalTaskStatus(task.status) ||
+          (target.subject.kind === "lead" &&
+            task.status !== "failed" &&
+            task.status !== "interrupted") ||
           task.completionDelivery?.state === "delivered" ||
           task.completedAt === null ||
           DateTime.isLessThan(task.completedAt, adoptedAt) ||
@@ -2760,7 +2832,7 @@ const make = Effect.gen(function* () {
             const afterSequence = yield* Ref.get(checkpoint);
             const streamExit = yield* Effect.exit(
               Stream.runForEach(
-                engine.streamReactorStoredEvents("lifecycle", afterSequence),
+                engine.streamReactorStoredEvents("withTurnItems", afterSequence),
                 (stored) =>
                   Effect.gen(function* () {
                     yield* handleEvent(stored.event);

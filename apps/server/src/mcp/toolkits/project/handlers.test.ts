@@ -11,6 +11,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { LeadId } from "@t3tools/contracts/leadSupervision";
+import * as LeadSupervision from "../../../orchestration-v2/LeadSupervision.ts";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import { vi } from "vite-plus/test";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadShell,
@@ -26,6 +30,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { ProjectionStoreThreadNotFoundError } from "../../../orchestration-v2/ProjectionStore.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
@@ -1660,6 +1665,15 @@ it.live("notifyOnCompletion wakes the caller after a restart resumes the launche
     const makeServer = (restarted: boolean) =>
       McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
         Layer.provideMerge(
+          LeadSupervision.layer.pipe(
+            Layer.provide(
+              Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+                getEnvironmentId: Effect.succeed(EnvironmentId.make("environment")),
+              }),
+            ),
+          ),
+        ),
+        Layer.provideMerge(
           Layer.mergeAll(
             McpToolkitSupport.makeMcpTestBaseLayer({
               prefix: "t3-launch-notice-",
@@ -1793,6 +1807,7 @@ it.live("notifyOnCompletion wakes the caller after a restart resumes the launche
       });
       const caller = yield* turnStarted(0);
       const toolkit = yield* ProjectToolkit;
+      const sql = yield* SqlClient.SqlClient;
       yield* toolkit
         .handle("t3_thread_launch", {
           title: "Child",
@@ -1800,6 +1815,9 @@ it.live("notifyOnCompletion wakes the caller after a restart resumes the launche
           notifyOnCompletion: true,
         })
         .pipe(Stream.unwrap, Stream.runDrain);
+      expect(yield* sql`SELECT caller_thread_id FROM launch_notices`).toEqual([
+        { caller_thread_id: callerId },
+      ]);
       yield* turnStarted(1);
       yield* completeTurn(caller);
       yield* (yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService)
@@ -1819,6 +1837,62 @@ it.live("notifyOnCompletion wakes the caller after a restart resumes the launche
           event.payload.id !== turns[0]!.turn.runId,
       ).pipe(Effect.timeoutOption("3 seconds"), Effect.map(Option.flatten));
       expect(Option.isSome(woken), "the caller hears that the resumed run ended").toBe(true);
+
+      const supervision = yield* LeadSupervision.LeadSupervision;
+      const environmentId = EnvironmentId.make("environment");
+      const lead = { homeEnvironmentId: environmentId, leadId: LeadId.make("lead:launcher") };
+      yield* supervision.dispatch({
+        type: "lead.bind",
+        commandId: CommandId.make("bind:launcher"),
+        role: "lead",
+        lead,
+        target: { environmentId, projectId, threadId: callerId },
+        expectedGeneration: null,
+        expectedThread: null,
+      });
+      using watch = vi.spyOn(yield* LaunchNotices.LaunchNotices, "watch");
+      const toolkit = yield* ProjectToolkit;
+      const launch = toolkit
+        .handle("t3_thread_launch", {
+          title: "Supervised",
+          message: "Work",
+          clientRequestId: "supervised",
+          notifyOnCompletion: true,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      const launched = (yield* launch).at(-1)!.result;
+      if (!("threadId" in launched)) throw new Error("Expected a successful launch");
+      yield* launch;
+      expect((yield* supervision.snapshot()).edges).toMatchObject([
+        {
+          child: { kind: "worker", threadId: launched.threadId },
+          parent: lead,
+          ownership: "spawned",
+          revision: 1,
+        },
+      ]);
+      expect(watch).not.toHaveBeenCalled();
+      yield* supervision.dispatch({
+        type: "supervision.reparent",
+        commandId: CommandId.make("detach:launcher"),
+        child: { kind: "worker", environmentId, projectId, threadId: launched.threadId },
+        expectedParent: lead,
+        expectedRevision: 1,
+        parent: null,
+      });
+      yield* launch;
+      expect(watch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          callerId,
+          threadId: launched.threadId,
+          runId: launched.runId,
+        }),
+      );
+      const sql = yield* SqlClient.SqlClient;
+      expect(
+        yield* sql`SELECT run_id FROM launch_notices WHERE thread_id = ${launched.threadId}`,
+      ).toEqual([{ run_id: launched.runId }]);
+      expect((yield* supervision.snapshot()).edges).toMatchObject([{ parent: null, revision: 2 }]);
     }).pipe(Effect.provide(makeServer(true)));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -1313,6 +1313,13 @@ export const ServerLifecycleAndTelemetryWsRpcGroup = pickServerWsRpcGroup(
 const AUTH_ACCESS_WS_RPC_TAGS = [WS_METHODS.subscribeAuthAccess] as const;
 export const AuthAccessWsRpcGroup = pickServerWsRpcGroup(AUTH_ACCESS_WS_RPC_TAGS);
 
+const LEAD_SUPERVISION_WS_RPC_TAGS = [
+  WS_METHODS.serverGetLeadSupervision,
+  WS_METHODS.serverSubscribeLeadSupervision,
+  WS_METHODS.serverDispatchLeadSupervision,
+] as const;
+const LeadSupervisionWsRpcGroup = pickServerWsRpcGroup(LEAD_SUPERVISION_WS_RPC_TAGS);
+
 const ORCHESTRATION_READ_WS_RPC_TAGS = [
   ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
   ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
@@ -1352,6 +1359,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
   ...AUTH_ACCESS_WS_RPC_TAGS,
+  ...LEAD_SUPERVISION_WS_RPC_TAGS,
   ...ORCHESTRATION_READ_WS_RPC_TAGS,
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
@@ -1361,6 +1369,7 @@ type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
   | (typeof SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS)[number]
   | (typeof AUTH_ACCESS_WS_RPC_TAGS)[number]
+  | (typeof LEAD_SUPERVISION_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
@@ -3419,6 +3428,23 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
+export const layerLeadSupervisionWsRpc = (sessionId: AuthSessionId) =>
+  LeadSupervisionWsRpcGroup.toLayer(
+    Effect.gen(function* () {
+      const leadSupervision = yield* LeadSupervision.LeadSupervision;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      return LeadSupervisionWsRpcGroup.of({
+        [WS_METHODS.serverGetLeadSupervision]: () => leadSupervision.snapshot(),
+        [WS_METHODS.serverSubscribeLeadSupervision]: () => leadSupervision.changes,
+        [WS_METHODS.serverDispatchLeadSupervision]: (input) =>
+          leadSupervision.dispatch(input, {
+            callerMaxRuntimeMode: settings.managedPolicy?.limits?.maxRuntimeMode,
+            callerNamespace: `ws:${sessionId}`,
+          }),
+      });
+    }),
+  );
+
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -3435,6 +3461,7 @@ const layerWsRpc = (
     }),
     layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
     layerAuthAccessWsRpc(currentSession.sessionId),
+    layerLeadSupervisionWsRpc(currentSession.sessionId),
     layerOrchestrationReadWsRpc,
     layerOrchestrationDispatchWsRpc({
       currentSession,
@@ -3566,7 +3593,6 @@ const layerWsRpc = (
         );
         const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
         const triage = yield* TriageService.TriageService;
-        const leadSupervision = yield* LeadSupervision.LeadSupervision;
         const projectOrchestration = yield* ProjectOrchestration.ProjectOrchestration;
         const hostResources = yield* HostResources.HostResources;
         const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
@@ -4518,9 +4544,6 @@ const layerWsRpc = (
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverOpenProjectOrchestrator]: () => projectOrchestration.open(),
-          [WS_METHODS.serverGetLeadSupervision]: (_input) => leadSupervision.snapshot(),
-          [WS_METHODS.serverSubscribeLeadSupervision]: (_input) => leadSupervision.changes,
-          [WS_METHODS.serverDispatchLeadSupervision]: (input) => leadSupervision.dispatch(input),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
           [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,

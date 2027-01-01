@@ -472,20 +472,21 @@ export const layer = layerCoreWithoutContinuationWorker.pipe(Layer.provideMerge(
 
 export const layerScheduledTask = layerScheduledTaskProvided.pipe(Layer.provide(layerLeaves));
 
+const layerLeadSupervisionProvided = LeadSupervision.layer.pipe(
+  Layer.provide(layerOrchestratorProvided),
+  Layer.provide(ProjectionStore.layer),
+  Layer.provide(layerPeerMcp),
+);
+
 const layerProjectOrchestration = ProjectOrchestration.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerLeadSupervisionProvided,
       layerThreadManagementProvided,
       layerThreadLaunchProvided,
       layerManagedProjectFoldersProvided,
     ),
   ),
-);
-
-const layerLeadSupervisionProvided = LeadSupervision.layer.pipe(
-  Layer.provide(layerOrchestratorProvided),
-  Layer.provide(ProjectionStore.layer),
-  Layer.provide(layerPeerMcp),
 );
 
 const layerSupervisorDeliveryProvided = SupervisorDelivery.layer.pipe(

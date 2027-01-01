@@ -121,6 +121,13 @@ export interface ThreadLaunchInitialMessage {
 
 export interface ThreadLaunchInput {
   readonly commandId: CommandId;
+  /** Install the completion route after the durable claim, before preparation can finish the run. */
+  readonly beforePreparation?: (launch: {
+    readonly threadId: ThreadId;
+    readonly title: string;
+    readonly runId: RunId | null;
+    readonly creationReplayed: boolean;
+  }) => Effect.Effect<void>;
   readonly threadId?: ThreadId;
   readonly reuseExistingThread?: boolean;
   readonly projectCheckStartedAt?: string;
@@ -349,7 +356,9 @@ export class ThreadLaunchService extends Context.Service<
       | Orchestrator.OrchestratorV2Error
       | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
-    readonly prepareRun: (input: ThreadLaunchPreparationInput) => Effect.Effect<void>;
+    readonly prepareRun: (
+      input: ThreadLaunchPreparationInput & { readonly workspaceAlreadyBound?: true },
+    ) => Effect.Effect<void>;
   }
 >()("t3/orchestration-v2/ThreadLaunchService") {}
 
@@ -714,6 +723,14 @@ const make = Effect.gen(function* () {
     }
     return false;
   });
+
+  const releaseRun = (commandId: CommandId, threadId: ThreadId, runId: RunId) =>
+    threads.dispatch({
+      type: "prepared-run.release",
+      commandId: CommandId.make(`${commandId}:release`),
+      threadId,
+      runId,
+    });
 
   const prepareInBackground = Effect.fn("ThreadLaunchService.prepareInBackground")(function* (
     input: PreparationInput,
@@ -1350,14 +1367,9 @@ const make = Effect.gen(function* () {
       yield* setupTracker.stageStatus(threadId, "agent", "running");
       yield* Effect.gen(function* () {
         if (runId !== null) {
-          yield* threads
-            .dispatch({
-              type: "prepared-run.release",
-              commandId: CommandId.make(`${input.commandId}:release`),
-              threadId,
-              runId,
-            })
-            .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
+          yield* releaseRun(input.commandId, threadId, runId).pipe(
+            Effect.mapError(mapError(input, "release-run", threadId)),
+          );
         }
         workspaceReleased = true;
         yield* releaseWorkspace;
@@ -1907,6 +1919,17 @@ const make = Effect.gen(function* () {
         }
       }
 
+      // An idle thread's first prompt can be new even when the creation is a replay.
+      const creationReplayed = Option.isSome(launchReceipt) || claimed.replayed === true;
+      if (input.beforePreparation) {
+        yield* input.beforePreparation({
+          threadId,
+          title: committedThread.title,
+          runId,
+          creationReplayed,
+        });
+      }
+
       // Fork preparation before the full projection read; it is only part of the reply.
       // An empty launch has no run to resume: its retry prepares the worktree again
       // while the thread has none, as an interrupted or cancelled setup leaves it.
@@ -2012,12 +2035,7 @@ const make = Effect.gen(function* () {
       return {
         threadId,
         projection,
-        // An attempt that failed after claiming the thread recorded nothing, so
-        // only a repeat of the final write counts as resumed.
-        resumed:
-          input.initialMessage === undefined
-            ? Option.isSome(launchReceipt) || claimed.replayed === true
-            : messageWasAlreadyAccepted,
+        resumed: input.initialMessage === undefined ? creationReplayed : messageWasAlreadyAccepted,
         ...(messageSequence === undefined ? {} : { sequence: messageSequence }),
       };
     },
@@ -2036,6 +2054,12 @@ const make = Effect.gen(function* () {
       const run = runs.find((candidate) => candidate.id === input.runId);
       const workspacePreparation = run?.workspacePreparation;
       if (run?.status !== "preparing" || workspacePreparation === undefined) return;
+      // Supervised create_threads deferred only for registration. Its parent's checkout
+      // is already bound; preparing it again could rename the branch or rerun setup.
+      if (input.workspaceAlreadyBound) {
+        yield* releaseRun(input.commandId, input.threadId, input.runId);
+        return;
+      }
       if (!(yield* reservePreparation(input.commandId))) return;
       yield* scheduleRunPreparation(input, thread, run, workspacePreparation).pipe(
         Effect.onError(() => releasePreparation(input.commandId)),
