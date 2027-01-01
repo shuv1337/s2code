@@ -20,21 +20,32 @@ export interface PullRequestTarget {
   readonly host?: string | undefined;
 }
 
+export interface ResolveTargetOptions {
+  /** The calling tool takes a PR's full URL in `repository` and has no `host` or `url`. */
+  readonly repositoryTakesUrl?: boolean | undefined;
+}
+
+const PR_URL_EXAMPLE = "https://github.com/owner/repo/pull/123";
+
 export class PullRequestUrlInvalidError extends Schema.TaggedError<PullRequestUrlInvalidError>()(
   "PullRequestUrlInvalidError",
-  {},
+  { repositoryTakesUrl: Schema.optional(Schema.Boolean) },
 ) {
   override get message(): string {
-    return "This is not a recognised pull request URL. For other HTTP(S) URLs, also pass repository and number.";
+    return this.repositoryTakesUrl === true
+      ? `This is not a recognised pull request URL. Pass the full PR URL in repository (for example, ${PR_URL_EXAMPLE}), or pass repository and number.`
+      : "This is not a recognised pull request URL. For other HTTP(S) URLs, also pass repository and number.";
   }
 }
 
 export class PullRequestTargetIncompleteError extends Schema.TaggedError<PullRequestTargetIncompleteError>()(
   "PullRequestTargetIncompleteError",
-  {},
+  { repositoryTakesUrl: Schema.optional(Schema.Boolean) },
 ) {
   override get message(): string {
-    return "Pass url, or number and repository (default: this project's).";
+    return this.repositoryTakesUrl === true
+      ? "Pass repository and number (default: this project's), or the full PR URL in repository."
+      : "Pass url, or number and repository (default: this project's).";
   }
 }
 
@@ -49,19 +60,23 @@ export class PullRequestBranchHasNoneError extends Schema.TaggedError<PullReques
 
 export class PullRequestHostRequiredError extends Schema.TaggedError<PullRequestHostRequiredError>()(
   "PullRequestHostRequiredError",
-  {},
+  { repositoryTakesUrl: Schema.optional(Schema.Boolean) },
 ) {
   override get message(): string {
-    return "This thread's project has no recognised remote. Pass host or url.";
+    return this.repositoryTakesUrl === true
+      ? `This thread's project has no recognised remote. Pass the full PR URL in repository (for example, ${PR_URL_EXAMPLE}).`
+      : "This thread's project has no recognised remote. Pass host or url.";
   }
 }
 
 export class PullRequestUrlUnavailableError extends Schema.TaggedError<PullRequestUrlUnavailableError>()(
   "PullRequestUrlUnavailableError",
-  {},
+  { repositoryTakesUrl: Schema.optional(Schema.Boolean) },
 ) {
   override get message(): string {
-    return "This thread's project is on a host with no known pull request URL shape. Pass url.";
+    return this.repositoryTakesUrl === true
+      ? `This thread's project is on a host with no known pull request URL shape. Pass the full PR URL in repository (for example, ${PR_URL_EXAMPLE}).`
+      : "This thread's project is on a host with no known pull request URL shape. Pass url.";
   }
 }
 
@@ -111,7 +126,9 @@ function hasKnownForge(host: string, project: OrchestrationProjectShell | undefi
 export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(function* (
   input: PullRequestTarget,
   project: OrchestrationProjectShell | undefined,
+  options?: ResolveTargetOptions,
 ) {
+  const repositoryTakesUrl = options?.repositoryTakesUrl === true;
   if (input.url !== undefined) {
     const parsed = sourceControlDefinitions.parseChangeRequestUrl(input.url)?.link;
     if (parsed === undefined) {
@@ -123,7 +140,7 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
         input.repository === undefined ||
         input.number === undefined
       ) {
-        return yield* new PullRequestUrlInvalidError({});
+        return yield* new PullRequestUrlInvalidError({ repositoryTakesUrl });
       }
       return {
         ...normalizeThreadPullRequestKey({
@@ -152,7 +169,7 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
       ? (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined)
       : undefined);
   if (inputRepository === undefined || input.number === undefined) {
-    return yield* new PullRequestTargetIncompleteError({});
+    return yield* new PullRequestTargetIncompleteError({ repositoryTakesUrl });
   }
   // Azure DevOps tools name the project's repository by its bare name, which no URL can be built
   // from, so it is read as the project's full repository path.
@@ -170,7 +187,7 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
         );
   const host = (own?.host ?? input.host ?? projectHost.host)?.toLowerCase();
   if (host === undefined) {
-    return yield* new PullRequestHostRequiredError({});
+    return yield* new PullRequestHostRequiredError({ repositoryTakesUrl });
   }
   const repository = (own?.repository ?? inputRepository).toLowerCase();
   // Without a URL, a public forge host says what shape its change request URLs take;
@@ -205,7 +222,7 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
   if (url === null) {
     // A known forge returns no URL when the repository is not in its shape.
     return yield* definition === null || definition.kind === "unknown"
-      ? new PullRequestUrlUnavailableError({})
+      ? new PullRequestUrlUnavailableError({ repositoryTakesUrl })
       : new PullRequestRepositoryInvalidError({});
   }
   // The hostname alone may not say which forge's spelling this is, but the project's forge does.

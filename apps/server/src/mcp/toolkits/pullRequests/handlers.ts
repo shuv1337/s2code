@@ -994,7 +994,13 @@ const make = Effect.gen(function* () {
       (yield* pullRequests
         .addressedProject(match.id)
         .pipe(Effect.mapError(environmentProjectsUnreadable))) ?? match;
-    const target = linked ?? (yield* resolveTarget({ repository, number: input.number }, project));
+    const target =
+      linked ??
+      (yield* resolveTarget(
+        { repository, number: input.number },
+        project,
+        readsUrl ? { repositoryTakesUrl: true } : undefined,
+      ));
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
@@ -1068,7 +1074,12 @@ const make = Effect.gen(function* () {
     const target =
       input.number === undefined
         ? yield* branchTarget(thread, project)
-        : (linked ?? (yield* resolveTarget(named, project)));
+        : (linked ??
+          (yield* resolveTarget(
+            named,
+            project,
+            readsUrl ? { repositoryTakesUrl: true } : undefined,
+          )));
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
