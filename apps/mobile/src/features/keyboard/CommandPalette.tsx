@@ -54,6 +54,10 @@ import {
   useProjects,
   useQuietThreadShell,
 } from "../../state/entities";
+import {
+  leadSupervisionControls,
+  leadSupervisionSurface,
+} from "../../state/leadSupervisionControls";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { environmentPresentations } from "../../state/presentation";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -343,6 +347,9 @@ export function CommandPalette(props: {
   const canShareWithGuest = useCanShareWithGuest(activeThreadRef?.environmentId ?? null);
   const canMoveThreads = useCanMoveThreads(activeThreadRef?.environmentId ?? null);
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
+  const leadSupervisionAvailability = useAtomValue(
+    leadSupervisionControls.availabilityAtom(activeThreadRef?.environmentId ?? null),
+  );
   const contentMatchByKey = useMemo(
     () =>
       new Map(
@@ -555,6 +562,15 @@ export function CommandPalette(props: {
           run: () => navigation.navigate("ThreadGuestShare", activeThreadRef),
         });
       }
+      if (leadSupervisionAvailability === "enabled") {
+        actions.push({
+          key: "leadSupervision",
+          kind: "action",
+          title: gt`Lead supervision…`,
+          searchTerms: ["lead", "pm", "supervise", "adopt", "detach", "retire", "worker"],
+          run: () => void leadSupervisionControls.open(activeThreadRef, leadSupervisionSurface(m)),
+        });
+      }
       if (
         canMoveWorkspace &&
         activeThread != null &&
@@ -661,6 +677,7 @@ export function CommandPalette(props: {
     m,
     canTriage,
     canShareWithGuest,
+    leadSupervisionAvailability,
     canMoveThreads,
     canMoveWorkspace,
     navigation,

@@ -1,11 +1,17 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
+import {
+  deriveLeadSuperviseMenu,
+  deriveLeadWorkerRowAction,
+  type LeadSupervisionMenuItem,
+} from "@t3tools/client-runtime/state/lead-supervision-commands";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   deriveLeadWorkersProjection,
   leadWorkerRowDetails,
   type LeadWorkerGroupBucket,
   type LeadWorkerHealth,
+  type LeadWorkerRow,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -48,6 +54,10 @@ import { useInspectorPane } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { environmentCatalog, environmentPresentations } from "../../state/environments.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
+import {
+  leadSupervisionControls,
+  leadSupervisionSurface,
+} from "../../state/leadSupervisionControls.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import {
   environmentProjects,
@@ -58,6 +68,7 @@ import {
   leadWorkersAtom,
   threadFamilies,
 } from "../../state/threads.ts";
+import { Button, RowButton } from "../../ui/Button.tsx";
 import { GlassSurface } from "../../ui/GlassSurface.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
@@ -506,6 +517,8 @@ function NitroLeadWorkersSections(props: {
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly projectsByKey: ReadonlyMap<string, string>;
   readonly onOpen: (target: SubagentThreadTarget, title: string) => void;
+  readonly rowAction: (row: LeadWorkerRow) => LeadSupervisionMenuItem | null;
+  readonly onRowAction: (action: LeadSupervisionMenuItem) => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -542,12 +555,18 @@ function NitroLeadWorkersSections(props: {
                   ? (props.projectsByKey.get(`${row.ref.environmentId}:${row.projectId}`) ?? null)
                   : null;
               const metaParts = leadWorkerRowDetails(row, { host, project }, m);
+              const action = props.rowAction(row);
               return (
                 <View
                   key={row.key}
-                  layout={row.depth > 0 ? { marginLeft: Math.min(row.depth, 4) * 14 } : undefined}
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    ...(row.depth > 0 ? { marginLeft: Math.min(row.depth, 4) * 14 } : {}),
+                  }}
                 >
                   <Pressable
+                    layout={{ flex: 1 }}
                     onPress={() => {
                       if (row.remoteChild !== null) {
                         const resolved = subagentThreadTarget(
@@ -606,6 +625,13 @@ function NitroLeadWorkersSections(props: {
                       </View>
                     </View>
                   </Pressable>
+                  {action === null ? null : (
+                    <RowButton
+                      label={action.label}
+                      disabled={action.disabled}
+                      onPress={() => props.onRowAction(action)}
+                    />
+                  )}
                 </View>
               );
             })}
@@ -680,6 +706,9 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       }),
     [descendantShells, familyReadState, m, subagentsSource, threadRef.threadId],
   );
+  const supervisionAccess = useAtomValue(
+    leadSupervisionControls.accessAtom(threadRef.environmentId),
+  );
   const leadWorkers = useMemo(() => {
     const shellsByKey = new Map<string, EnvironmentThreadShell>();
     for (const shell of allShells) {
@@ -716,6 +745,29 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     overview.rows,
     threadRef,
   ]);
+  const supervision = {
+    lead: leadWorkers.leadBinding,
+    snapshot: leadSnapshot,
+    access: supervisionAccess,
+    threads: leadSupervisionControls.threads,
+    resolve: m,
+  };
+  const runSupervision = (action: LeadSupervisionMenuItem) =>
+    void leadSupervisionControls.perform(action, leadSupervisionSurface(m));
+  // The tree's rows hold no control of their own, so one button asks which subagent.
+  const supervise = deriveLeadSuperviseMenu({
+    ...supervision,
+    subagents: overview.rows.flatMap((row) =>
+      row.childThreadId === null
+        ? []
+        : [
+            {
+              ref: { environmentId: threadRef.environmentId, threadId: row.childThreadId },
+              title: row.childShell?.title ?? row.subagent?.title ?? row.childThreadId,
+            },
+          ],
+    ),
+  });
   const environmentLabels = useMemo(() => {
     const labels = new Map<EnvironmentId, string>();
     for (const [envId, entry] of catalog.entries) {
@@ -838,8 +890,20 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
             environmentLabels={environmentLabels}
             projectsByKey={projectsByKey}
             onOpen={open}
+            rowAction={(row) => deriveLeadWorkerRowAction({ ...supervision, row })}
+            onRowAction={runSupervision}
           />
         ) : null}
+        {supervise === null ? null : (
+          <View key="supervise" layout={{ paddingBottom: 14 }}>
+            <Button
+              compact
+              label={supervise.label}
+              disabled={supervise.disabled}
+              onPress={() => runSupervision(supervise)}
+            />
+          </View>
+        )}
         {sections.length === 0 && !leadWorkers.hasSupervisedEdges ? (
           <Text
             key="empty"

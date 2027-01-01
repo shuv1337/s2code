@@ -37,6 +37,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { Button } from "../../components/ui/Button";
 import { SheetPane } from "../../components/ui/SheetPane";
 import { AppText as Text } from "../../components/ui/AppText";
 import { TreeBranch, TreeRow } from "../../components/ui/TreeRow";
@@ -52,7 +53,16 @@ import {
   type LeadWorkerHealth,
   type LeadWorkerRow,
 } from "@t3tools/client-runtime/state/lead-presentation";
+import {
+  deriveLeadSuperviseMenu,
+  deriveLeadWorkerRowAction,
+  type LeadSupervisionMenuItem,
+} from "@t3tools/client-runtime/state/lead-supervision-commands";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import {
+  leadSupervisionControls,
+  leadSupervisionSurface,
+} from "../../state/leadSupervisionControls";
 import {
   environmentThreadDetails,
   environmentThreadShells,
@@ -342,6 +352,8 @@ function LeadWorkersGroupsList(props: {
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly projectsByKey: ReadonlyMap<string, string>;
   readonly onOpen: (child: SubagentThreadTarget, title: string | null) => void;
+  readonly rowAction: (row: LeadWorkerRow) => LeadSupervisionMenuItem | null;
+  readonly onRowAction: (action: LeadSupervisionMenuItem) => void;
 }) {
   const m = useMessages();
   const showHost = props.environmentLabels.size > 1;
@@ -386,14 +398,15 @@ function LeadWorkersGroupsList(props: {
             ? (props.projectsByKey.get(`${row.ref.environmentId}:${row.projectId}`) ?? null)
             : null;
         const metaParts = leadWorkerRowDetails(row, { host, project }, m);
+        const action = props.rowAction(row);
         return (
           <View
             key={item.key}
-            className="mb-1.5 rounded-xl border border-border bg-grouped-card px-3 py-2.5"
+            className="mb-1.5 flex-row items-center gap-2 rounded-xl border border-border bg-grouped-card px-3 py-2.5"
             style={row.depth > 0 ? { marginLeft: Math.min(row.depth, 4) * 14 } : undefined}
           >
             <Pressable
-              className="flex-row items-center gap-2.5"
+              className="min-w-0 flex-1 flex-row items-center gap-2.5"
               onPress={() => {
                 if (row.remoteChild !== null) {
                   const resolved = subagentThreadTarget(
@@ -422,6 +435,16 @@ function LeadWorkersGroupsList(props: {
                 </Text>
               </View>
             </Pressable>
+            {action === null ? null : (
+              <Button
+                label={action.label}
+                tone="text"
+                size="compact"
+                disabled={action.disabled}
+                accessibilityHint={action.detail}
+                onPress={() => props.onRowAction(action)}
+              />
+            )}
           </View>
         );
       })}
@@ -458,6 +481,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const allShells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const leadPendingCards = useAtomValue(leadPendingCardsAtom(target));
+  const supervisionAccess = useAtomValue(leadSupervisionControls.accessAtom(target.environmentId));
 
   const providerLookup = buildSubagentProviderLookup(serverConfig);
   const projectsById = new Map<ProjectId, OrchestrationProjectShell>();
@@ -587,16 +611,58 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const listItems: AgentsListItem[] = flattenOverviewToListItems(overview.rows, false);
 
-  const supervisedHeader = leadWorkers.hasSupervisedEdges ? (
-    <LeadWorkersGroupsList
-      environmentId={target.environmentId}
-      reach={reach}
-      groups={leadWorkers.groups}
-      environmentLabels={environmentLabels}
-      projectsByKey={projectsByKey}
-      onOpen={openChildThread}
-    />
-  ) : undefined;
+  const supervision = {
+    lead: leadWorkers.leadBinding,
+    snapshot: leadSnapshot,
+    access: supervisionAccess,
+    threads: leadSupervisionControls.threads,
+    resolve: messages,
+  };
+  const runSupervision = (action: LeadSupervisionMenuItem) =>
+    void leadSupervisionControls.perform(action, leadSupervisionSurface(messages));
+  // The tree's rows hold no control of their own, so one button asks which subagent.
+  const supervise = deriveLeadSuperviseMenu({
+    ...supervision,
+    subagents: overview.rows.flatMap((row) =>
+      row.childThreadId === null
+        ? []
+        : [
+            {
+              ref: { environmentId: target.environmentId, threadId: row.childThreadId },
+              title: row.childShell?.title ?? row.subagent?.title ?? row.childThreadId,
+            },
+          ],
+    ),
+  });
+  const supervisedHeader =
+    leadWorkers.hasSupervisedEdges || supervise !== null ? (
+      <>
+        {leadWorkers.hasSupervisedEdges ? (
+          <LeadWorkersGroupsList
+            environmentId={target.environmentId}
+            reach={reach}
+            groups={leadWorkers.groups}
+            environmentLabels={environmentLabels}
+            projectsByKey={projectsByKey}
+            onOpen={openChildThread}
+            rowAction={(row) => deriveLeadWorkerRowAction({ ...supervision, row })}
+            onRowAction={runSupervision}
+          />
+        ) : null}
+        {supervise === null ? null : (
+          <View className="mb-3 items-start">
+            <Button
+              label={supervise.label}
+              tone="secondary"
+              size="compact"
+              disabled={supervise.disabled}
+              accessibilityHint={supervise.detail}
+              onPress={() => runSupervision(supervise)}
+            />
+          </View>
+        )}
+      </>
+    ) : undefined;
 
   const content = (
     <LegendList

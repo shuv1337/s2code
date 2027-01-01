@@ -7,6 +7,7 @@ import {
   type LeadWorkerRow,
   type LeadWorkersProjection,
 } from "@t3tools/client-runtime/state/lead-presentation";
+import type { LeadSupervisionMenuItem } from "@t3tools/client-runtime/state/lead-supervision-commands";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT, useMessages } from "gt-react";
@@ -33,6 +34,12 @@ function healthDotClass(health: LeadWorkerHealth): string {
     case "stopped":
       return "bg-muted-foreground/50";
   }
+}
+
+/** What the viewed lead may do to a row, and how to do it. */
+export interface WorkerRowAction {
+  readonly find: (row: LeadWorkerRow) => LeadSupervisionMenuItem | null;
+  readonly run: (action: LeadSupervisionMenuItem) => void;
 }
 
 function LinkedWorkerOpenButton(props: {
@@ -62,10 +69,12 @@ function WorkerRowItem(props: {
   readonly projectNames: ReadonlyMap<string, string>;
   readonly showHostPill: boolean;
   readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+  readonly rowAction?: WorkerRowAction | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { row } = props;
+  const action = props.rowAction?.find(row) ?? null;
   const hostLabel =
     props.showHostPill && row.ref !== null
       ? (props.environmentLabels.get(row.ref.environmentId) ?? null)
@@ -115,6 +124,17 @@ function WorkerRowItem(props: {
             </div>
           ) : null}
         </div>
+        {action !== null ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={action.disabled}
+            title={action.detail}
+            onClick={() => props.rowAction?.run(action)}
+          >
+            {action.label}
+          </Button>
+        ) : null}
         {row.remoteChild !== null && props.parentThreadRef !== undefined ? (
           <LinkedWorkerOpenButton
             parentThreadRef={props.parentThreadRef}
@@ -143,6 +163,7 @@ function WorkerGroupSection(props: {
   readonly projectNames: ReadonlyMap<string, string>;
   readonly showHostPill: boolean;
   readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+  readonly rowAction?: WorkerRowAction | undefined;
 }) {
   const { bucket } = props;
   return (
@@ -164,6 +185,7 @@ function WorkerGroupSection(props: {
             projectNames={props.projectNames}
             showHostPill={props.showHostPill}
             onOpenThread={props.onOpenThread}
+            rowAction={props.rowAction}
           />
         ))}
       </ul>
@@ -181,6 +203,7 @@ export function OrchestratorWorkers(props: {
     readonly name: string;
   }>;
   readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+  readonly rowAction?: WorkerRowAction | undefined;
 }) {
   const { projection } = props;
   if (projection.groups.length === 0) {
@@ -208,6 +231,7 @@ export function OrchestratorWorkers(props: {
           projectNames={projectNames}
           showHostPill={showHostPill}
           onOpenThread={props.onOpenThread}
+          rowAction={props.rowAction}
         />
       ))}
     </div>

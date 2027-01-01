@@ -84,6 +84,40 @@ describe("buildThreadActionMenuItems", () => {
   });
 });
 
+describe("lead supervision entries", () => {
+  it("sit in one submenu of both menus, gated by their own permission and not by operate", () => {
+    const supervision = [
+      { id: "lead:bind:lead", label: "Make lead", disabled: false },
+      {
+        id: "lead:adopt",
+        label: "Supervise under",
+        disabled: true,
+        children: [{ id: "lead:adopt:a", label: "PM", disabled: true, detail: "Too much access" }],
+      },
+    ];
+    const state = { ...baseState, canOperate: false, supervision };
+    for (const items of [
+      buildThreadActionMenuItems(state),
+      buildSidebarThreadMenuItems({ ...state, grouped: false, confirmsDelete: true }),
+    ]) {
+      const lead = items.find((item) => item.id === "lead" || item.id === "organize");
+      const entries = lead?.id === "lead" ? lead.children : lead?.children?.at(-1)?.children;
+      expect(entries).toEqual([
+        { id: "lead:bind:lead", label: "Make lead" },
+        {
+          id: "lead:adopt",
+          label: "Supervise under",
+          disabled: true,
+          children: [
+            { id: "lead:adopt:a", label: "PM", disabled: true, detail: "Too much access" },
+          ],
+        },
+      ]);
+    }
+    expect(buildThreadActionMenuItems(baseState).some((item) => item.id === "lead")).toBe(false);
+  });
+});
+
 describe("buildSidebarThreadMenuItems", () => {
   it("keeps guest sharing, copying and triage open to read-only clients", () => {
     const items = buildSidebarThreadMenuItems({
