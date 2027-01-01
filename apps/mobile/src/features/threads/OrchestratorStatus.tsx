@@ -3,7 +3,7 @@ import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navi
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   deriveLeadStatus,
-  leadWorkerHealthLabel,
+  leadWorkerStatusLabel,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import { projectOrchestrationEnabled } from "@t3tools/client-runtime/state/project-orchestration";
 import {
@@ -199,9 +199,7 @@ function StatusSheetBody({ environmentId }: StatusRouteParams) {
           {workers.rows.map((row) => (
             <View key={row.key} className="flex-row gap-2">
               <Text className="flex-1 text-sm">{row.title}</Text>
-              <Text className="text-sm text-foreground-muted">
-                {leadWorkerHealthLabel(row.health, m)}
-              </Text>
+              <Text className="text-sm text-foreground-muted">{leadWorkerStatusLabel(row, m)}</Text>
             </View>
           ))}
         </StatusSection>
