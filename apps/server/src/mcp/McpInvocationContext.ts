@@ -133,6 +133,21 @@ export const clientModeCeiling = (client: McpClientCaller | undefined): ClientMo
   };
 };
 
+/** A caller's approved modes, narrowed by the request and then capped by the environment ceiling. */
+export const effectiveModeCeiling = (
+  scope: Pick<McpInvocationScope, "client" | "runtimeModeCeiling">,
+): ClientModes => {
+  const client = clientModeCeiling(scope.client);
+  const ceiling = scope.runtimeModeCeiling ?? "full-access";
+  return {
+    runtimeMode:
+      runtimeModeRank[client.runtimeMode] <= runtimeModeRank[ceiling]
+        ? client.runtimeMode
+        : ceiling,
+    interactionMode: client.interactionMode,
+  };
+};
+
 /**
  * A client approved above an administrator's runtime-mode ceiling acts as if it had narrowed
  * itself to the ceiling, so what it starts and schedules is not refused for a mode it never chose.

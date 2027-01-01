@@ -25,6 +25,7 @@ import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
 import type { historyCommand } from "./cli/history.ts";
 import type { installCommand } from "./cli/install.ts";
+import type { leadCommand } from "./cli/lead.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
@@ -136,6 +137,7 @@ type LoadedCliSubcommand =
   | typeof browserCommand
   | typeof projectCommand
   | typeof threadCommand
+  | typeof leadCommand
   | typeof feedbackCommand
   | typeof usageCommand
   | typeof workflowCommand
@@ -240,6 +242,11 @@ function makeSubcommandEntries(
       name: "thread",
       description: "Start, message, and read threads on the running server.",
       load: () => import("./cli/thread.ts").then((m) => m.threadCommand),
+    },
+    {
+      name: "lead",
+      description: "Read and manage logical lead supervision bindings and edges.",
+      load: () => import("./cli/lead.ts").then((m) => m.leadCommand),
     },
     {
       name: "usage",

@@ -48,6 +48,7 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   LeadSupervisionSnapshot,
+  LeadSupervisionStatus,
   LeadTargetInspectInput,
   LeadTargetInspectResult,
   LeadWakeCancelInput,
@@ -446,12 +447,14 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
 
 const LeadSupervisionTool = Tool.make("t3_lead_supervision", {
   description:
-    "External controller tool for reading or mutating logical lead supervision bindings and edges.",
+    "External controller tool for reading lead supervision status or a snapshot, and mutating logical lead supervision bindings and edges.",
   parameters: Schema.Struct({
     command: Schema.optionalKey(SupervisionCommand),
+    status: Schema.optionalKey(Schema.Literal(true)),
   }),
   success: Schema.Struct({
     snapshot: Schema.optionalKey(LeadSupervisionSnapshot),
+    status: Schema.optionalKey(LeadSupervisionStatus),
     result: Schema.optionalKey(SupervisionCommandResult),
   }),
   failure: OrchestratorMcpFailure,

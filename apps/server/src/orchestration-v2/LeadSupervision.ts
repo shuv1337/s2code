@@ -18,6 +18,7 @@ import {
   LeadSupervisionError,
   type LeadSupervisionErrorReason,
   type LeadSupervisionSnapshot,
+  type LeadSupervisionStatus,
   type LeadTarget,
   LeadTargetInspectResult,
   SYSTEM_ORCHESTRATOR_LEAD_ID,
@@ -26,6 +27,7 @@ import {
   SupervisionCommandResult,
   type SupervisionEdge,
   type SupervisionOwnership,
+  SupervisorDeliveryState,
   leadRefKey,
   sameLeadRef,
   sameScopedThreadRef,
@@ -272,6 +274,7 @@ export class LeadSupervision extends Context.Service<
   {
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     readonly snapshot: () => Effect.Effect<LeadSupervisionSnapshot, LeadSupervisionError>;
+    readonly status: () => Effect.Effect<LeadSupervisionStatus, LeadSupervisionError>;
     readonly ensureSystemOrchestratorBound: (target: LeadTarget) => Effect.Effect<boolean>;
     readonly ensureSpawnedWorkerSupervised: (input: {
       readonly callerId: ThreadId;
@@ -2581,6 +2584,49 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const status: LeadSupervision["Service"]["status"] = Effect.fn("LeadSupervision.status")(
+    function* () {
+      const { snapshot, rows } = yield* lock
+        .withPermits(1)(
+          Effect.gen(function* () {
+            yield* flushPendingPublicationUnlocked();
+            return yield* NodeSqliteClient.readOnly(
+              sql.withTransaction(
+                Effect.gen(function* () {
+                  const snapshot = yield* readSnapshotUnsafe();
+                  // Only state and count leave the delivery table; payload text never crosses this boundary.
+                  const rows = yield* sql<{
+                    readonly state: SupervisorDeliveryState;
+                    readonly count: number;
+                  }>`
+                  SELECT state, COUNT(*) AS count
+                  FROM shuv_supervisor_deliveries
+                  GROUP BY state
+                `.pipe(mapPersistenceError("Failed to read supervisor delivery counts."));
+                  return { snapshot, rows };
+                }),
+              ),
+            );
+          }),
+        )
+        .pipe(mapPersistenceError("Failed to read lead supervision status."));
+      const order = new Map(
+        SupervisorDeliveryState.literals.map((state, index) => [state, index] as const),
+      );
+      const byState = rows
+        .map((row) => ({ state: row.state, count: NonNegativeInt.make(row.count) }))
+        .toSorted((left, right) => (order.get(left.state) ?? 0) - (order.get(right.state) ?? 0));
+      return {
+        environmentId: hereId,
+        ...snapshot,
+        deliveryCounts: {
+          total: NonNegativeInt.make(byState.reduce((total, row) => total + row.count, 0)),
+          byState,
+        },
+      };
+    },
+  );
+
   const changes: LeadSupervision["Service"]["changes"] = Stream.unwrap(
     Effect.gen(function* () {
       const subscription = yield* PubSub.subscribe(updates);
@@ -2828,6 +2874,7 @@ const make = Effect.gen(function* () {
   return LeadSupervision.of({
     start,
     snapshot,
+    status,
     changes,
     rotations,
     withLock,

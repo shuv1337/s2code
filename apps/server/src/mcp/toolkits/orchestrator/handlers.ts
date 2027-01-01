@@ -496,6 +496,12 @@ const handlers = {
             "t3_lead_supervision is restricted to direct authorized external controller clients.",
         });
       }
+      if (input.command !== undefined && input.status === true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "t3_lead_supervision accepts either a command or status, not both.",
+        });
+      }
       const grantedScopes = mcpClientScopes(scope.client.access);
       const requiredScope =
         input.command === undefined ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope;
@@ -513,12 +519,18 @@ const handlers = {
         });
       }
       if (input.command === undefined) {
+        if (input.status === true) {
+          const status = yield* supervisionOption.value
+            .status()
+            .pipe(Effect.mapError(mapLeadSupervisionError));
+          return { status };
+        }
         const snapshot = yield* supervisionOption.value
           .snapshot()
           .pipe(Effect.mapError(mapLeadSupervisionError));
         return { snapshot };
       }
-      const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
+      const ceiling = McpInvocationContext.effectiveModeCeiling(scope);
       const result = yield* supervisionOption.value
         .dispatch(input.command, {
           callerMaxRuntimeMode: ceiling.runtimeMode,
