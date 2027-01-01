@@ -57,6 +57,27 @@ interface LinkSession {
 
 type LeadSupervisionConfig = Pick<ServerConfig, "environment" | "managedPolicy">;
 
+// The attempt each environment's supervision stream is on, and the attempt that sent each
+// snapshot. A replaced session or a retry starts one with no word to the stream's reader: the
+// phase stays connected and nothing fails, while the snapshot on hand is the last attempt's.
+const attemptBySnapshot = new WeakMap<LeadSupervisionSnapshot, object>();
+const streamAttemptAtom = Atom.family((_: EnvironmentId) =>
+  Atom.make<object | null>(null).pipe(Atom.keepAlive),
+);
+
+/** Starts an attempt of an environment's supervision stream; its fresh input names it. */
+export function beginSupervisionAttempt(registry: AtomRegistry.AtomRegistry, id: EnvironmentId) {
+  const attempt = {};
+  registry.set(streamAttemptAtom(id), attempt);
+  return attempt;
+}
+
+/** Names the attempt that sent a snapshot, which is live only until the stream starts another. */
+export function sentBySupervisionAttempt(attempt: object, snapshot: LeadSupervisionSnapshot) {
+  attemptBySnapshot.set(snapshot, attempt);
+  return snapshot;
+}
+
 export interface EnvironmentLeadSupervisionState {
   readonly snapshot: LeadSupervisionSnapshot;
   readonly freshness: LeadSupervisionFreshness;
@@ -391,6 +412,9 @@ export function createLeadSupervisionAtoms(input: {
       if (AsyncResult.isSuccess(result)) {
         lastSnapshot = filterAuthoritativeLeadSnapshot(environmentId, result.value);
       }
+      // A snapshot that names its attempt also needs the stream to still be on that attempt.
+      const attempt = AsyncResult.isSuccess(result) && attemptBySnapshot.get(result.value);
+      const onAttempt = !attempt || attempt === get(streamAttemptAtom(environmentId));
       const subscriptionFailed = AsyncResult.isFailure(result) && !result.waiting;
       const freshness = resolveEnvironmentFreshness({
         supported: true,
@@ -402,7 +426,7 @@ export function createLeadSupervisionAtoms(input: {
         snapshot: lastSnapshot ?? EMPTY_LEAD_SUPERVISION_SNAPSHOT,
         freshness,
         supported: true,
-        live: up && AsyncResult.isSuccess(result) && result.timestamp > droppedAt,
+        live: up && onAttempt && AsyncResult.isSuccess(result) && result.timestamp > droppedAt,
       };
     }).pipe(Atom.withLabel(`lead-supervision:environment:${environmentId}`));
   });

@@ -86,9 +86,11 @@ import {
   runStream,
   runStreamInSession,
   subscribe,
+  subscribeDynamicWithInput,
   subscribeDynamicWithSession,
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
+import { beginSupervisionAttempt, sentBySupervisionAttempt } from "./leadSupervision.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { mSource, msg, select, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -1604,9 +1606,23 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     /** Capability-gated logical lead supervision graph; callers gate on `capabilities.leadSupervision`. */
-    leadSupervision: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    leadSupervision: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:lead-supervision",
-      tag: WS_METHODS.serverSubscribeLeadSupervision,
+      // A new session or a retry resubscribes without failing this stream, so each attempt is
+      // announced as it starts and named on what it sends: a mirror waits for its first snapshot.
+      subscribe: (
+        _input: EnvironmentRpcInput<typeof WS_METHODS.serverSubscribeLeadSupervision>,
+        environmentId,
+      ) =>
+        Stream.unwrap(
+          AtomRegistry.AtomRegistry.pipe(
+            Effect.map((registry) =>
+              subscribeDynamicWithInput(WS_METHODS.serverSubscribeLeadSupervision, () =>
+                Effect.sync(() => beginSupervisionAttempt(registry, environmentId)),
+              ).pipe(Stream.map(([attempt, sent]) => sentBySupervisionAttempt(attempt, sent))),
+            ),
+          ),
+        ),
       idleTtlMs: 0,
     }),
     dispatchLeadSupervision: createEnvironmentRpcCommand(runtime, {

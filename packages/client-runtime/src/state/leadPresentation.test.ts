@@ -22,13 +22,24 @@ import type {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { it as effectIt } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as RpcClientError from "effect/rpc/RpcClientError";
+import * as Socket from "effect/socket/Socket";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { EnvironmentRegistry } from "../connection/registry.ts";
+import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { type EnvironmentCatalogState } from "./connections.ts";
 import { threadKey } from "./entities.ts";
 import {
@@ -68,6 +79,7 @@ import {
   type ThreadStructureVisibleTurnItem,
 } from "./models.ts";
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { createServerEnvironmentAtoms } from "./server.ts";
 import { partitionThreadList } from "./threadList.ts";
 import type { PendingThreadRequests } from "./threadRequests.ts";
 import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
@@ -2988,6 +3000,63 @@ describe("cross-host mirror leads", () => {
     h.registry.mount(workers(pmRef));
     expect(h.asked).toEqual(new Set([ENV_A, ENV_B]));
   });
+
+  effectIt.effect("a stream that resubscribes stops counting until it sends a new snapshot", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      const attempts: Queue.Queue<LeadSupervisionSnapshot, unknown>[] = [];
+      const subscribe = Effect.map(Queue.unbounded<LeadSupervisionSnapshot, unknown>(), (sent) =>
+        Stream.fromQueue(attempts[attempts.push(sent) - 1]!),
+      );
+      const client = { "server.subscribeLeadSupervision": () => Stream.unwrap(subscribe) };
+      const session = yield* SubscriptionRef.make(Option.some({ client }));
+      const supervisor = { target: { environmentId: ENV_B, label: "shuvbot" }, session } as never;
+      const environment = {
+        followStream: (_id: EnvironmentId, stream: Stream.Stream<unknown>) =>
+          Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+      } as never;
+      const connected = Atom.make<EnvironmentConnectionPhase>("connected");
+      const noNames = Atom.make<LinkNames>(AsyncResult.initial());
+      const capable = { environment: { capabilities: { leadSupervision: true } } } as never;
+      const state = createLeadSupervisionAtoms({
+        catalogValueAtom: Atom.make<EnvironmentCatalogState>({} as never),
+        configValueAtom: () => Atom.make<ConfigArg>(capable),
+        connectionPhaseAtom: () => connected,
+        subscriptionAtom: createServerEnvironmentAtoms(
+          Atom.runtime(Layer.succeed(EnvironmentRegistry, environment)) as never,
+          { initialConfigValueAtom: () => Atom.make(null) },
+        ).leadSupervision,
+        links: { connectionPhaseAtom: () => connected, namesAtom: () => noNames },
+      }).environmentStateAtom(ENV_B);
+      const registry = AtomRegistry.make();
+      onTestFinished(registry.mount(state));
+      // The phase stays connected and the real stream never fails: only a new attempt says so.
+      const seen = (afterMs = 0) =>
+        Effect.promise(() => vi.advanceTimersByTimeAsync(afterMs)).pipe(
+          Effect.map(() => [
+            attempts.length,
+            registry.get(state).freshness,
+            registry.get(state).live,
+          ]),
+        );
+      const send = () => Queue.offerUnsafe(attempts.at(-1)!, { bindings: [botShark], edges: [] });
+      expect(yield* seen()).toEqual([1, "current", false]);
+      send();
+      expect(yield* seen()).toEqual([1, "current", true]);
+      // The supervisor replaces the session without leaving `connected`.
+      yield* SubscriptionRef.set(session, Option.some({ client }));
+      expect(yield* seen()).toEqual([2, "current", false]);
+      send();
+      expect(yield* seen()).toEqual([2, "current", true]);
+      // The stream loses its transport on a healthy session, and the client retries it quietly.
+      const reason = new Socket.SocketCloseError({ code: 1006 });
+      yield* Queue.fail(attempts.at(-1)!, new RpcClientError.RpcClientError({ reason }));
+      expect(yield* seen(1_000)).toEqual([3, "current", false]);
+      send();
+      expect(yield* seen()).toEqual([3, "current", true]);
+    }),
+  );
 
   it("leaves a slow read to finish, and drops the answer it was checking once none has replaced it for over a minute", () => {
     const h = linkHarness();
