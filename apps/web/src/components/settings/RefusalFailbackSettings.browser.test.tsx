@@ -172,14 +172,14 @@ function setupAllEnvironments(
   ];
 }
 
-it("defaults off with the safety-policy disclosure and toggles refusalFailback", async () => {
+it("defaults off with the failback description and toggles refusalFailback", async () => {
   setup();
   await using _screen = await render(<RefusalFailbackSettings />);
 
   await expect
     .element(
       page.getByText(
-        /unmodified message, its attachments, and prior conversation context.*stays on the failback model afterwards.*applies its own safety policy\./,
+        /unmodified message, its attachments, and prior conversation context once to another provider or model\. The thread stays on the failback model afterwards\./,
       ),
     )
     .toBeVisible();
