@@ -4715,7 +4715,7 @@ it.effect("the Orchestrator binds once and a retirement survives both open and d
 );
 
 it.effect(
-  "dispatch attaches free project leads, preserves another PM's team and never adopts ordinary delegations",
+  "dispatch reports to the system PM, preserves project leads and never adopts ordinary delegations",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -4795,7 +4795,7 @@ it.effect(
         const { assignments } = yield* a.service.dispatchProjects(managementScope, dispatchInput);
         yield* a.service.dispatchProjects(managementScope, dispatchInput);
         const snapshot = yield* a.supervision.snapshot();
-        expect(snapshot.edges).toHaveLength(5);
+        expect(snapshot.edges).toHaveLength(4);
         expect(yield* a.supervision.getEdgeForSubject(child)).toMatchObject({
           parent: null,
           revision: 2,
@@ -4812,7 +4812,7 @@ it.effect(
                 threadId: entry.task.childThreadId,
                 projectId: entry.projectId,
               },
-              parent: entry.projectId === dispatchWebProject ? web : system,
+              parent: system,
               ownership: "spawned",
               revision: 1,
             }),
@@ -4825,7 +4825,7 @@ it.effect(
             revision: 1,
           }),
         );
-        expect(snapshot.edges).toContainEqual(
+        expect(snapshot.edges).not.toContainEqual(
           expect.objectContaining({
             child: { kind: "lead", lead: web },
             parent: system,

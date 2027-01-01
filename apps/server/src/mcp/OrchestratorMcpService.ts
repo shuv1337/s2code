@@ -2271,6 +2271,13 @@ const make = Effect.gen(function* () {
 
   const loadProviders = providerRegistry.getProviders;
 
+  const inheritedWorkspace = ({
+    branch,
+    worktreePath,
+  }: OrchestrationV2ThreadProjection["thread"]): OrchestrationV2ThreadLaunchWorkspaceStrategy => ({
+    ...(worktreePath === null ? { type: "root" } : { type: "existing_worktree", worktreePath }),
+    ...(branch === null ? {} : { branch }),
+  });
   /** The folder the composer's model picker scans for this thread. */
   const parentWorkspaceCwd = (parent: Pick<OrchestrationV2ThreadProjection, "thread">) =>
     parent.thread.worktreePath
@@ -4686,7 +4693,7 @@ const make = Effect.gen(function* () {
       }
       // A management assignment must wait for its supervision edge before the provider starts.
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined =
-        registerAssignment ? { type: "root" } : undefined;
+        registerAssignment ? inheritedWorkspace(parent.thread) : undefined;
       const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(function* () {
         const repositories = yield* threadLaunch
           .childWorktreeRepositories({
@@ -4855,6 +4862,7 @@ const make = Effect.gen(function* () {
               commandId,
               threadId: childThreadId,
               runId: childRunEvent.event.payload.id,
+              ...(registerAssignment && { workspaceAlreadyBound: true }),
             });
           }
           return withResolvedInstance(
@@ -5137,13 +5145,7 @@ const make = Effect.gen(function* () {
               })
               .pipe(Effect.orElseSucceed(() => null))
           : null;
-        const { branch, worktreePath } = parent.thread;
-        const inheritedWorkspace: OrchestrationV2ThreadLaunchWorkspaceStrategy = {
-          ...(worktreePath === null
-            ? { type: "root" }
-            : { type: "existing_worktree", worktreePath }),
-          ...(branch === null ? {} : { branch }),
-        };
+        const workspaceStrategy = inheritedWorkspace(parent.thread);
         const created = yield* Effect.forEach(
           input.threads,
           (request, index) =>
@@ -5246,7 +5248,7 @@ const make = Effect.gen(function* () {
                     ? {}
                     : {
                         initialMessage: launcher
-                          ? { ...initialMessage, workspaceStrategy: inheritedWorkspace }
+                          ? { ...initialMessage, workspaceStrategy }
                           : initialMessage,
                       }),
                 }),
@@ -5257,8 +5259,9 @@ const make = Effect.gen(function* () {
               ).pipe(
                 Effect.tap((result) =>
                   Effect.gen(function* () {
-                    if (supervision && launcher && !isRetryOfAcceptedCreation && !result.replayed) {
+                    if (supervision && launcher) {
                       yield* supervision.ensureSpawnedWorkerSupervised({
+                        replay: isRetryOfAcceptedCreation || result.replayed === true,
                         callerId: parent.thread.id,
                         worker: {
                           environmentId: scope.environmentId,

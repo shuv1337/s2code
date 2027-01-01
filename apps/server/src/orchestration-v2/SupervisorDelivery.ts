@@ -2349,6 +2349,7 @@ const make = Effect.gen(function* () {
         .pipe(mapPersistenceError("Failed to check pending background work."));
       if (
         subagents.some((task) => task.origin === "app_owned" && subagentHoldsCompletion(task)) ||
+        shell?.activeRunId != null ||
         backgroundWorkHoldsCompletion(shell?.pendingBackgroundTasks ?? [])
       ) {
         const held = heldCompletions.get(thread.id) ?? new Map<RunId, HeldCompletion>();
@@ -2480,6 +2481,7 @@ const make = Effect.gen(function* () {
       if (
         held &&
         ((event.type === "subagent.updated" && isTerminalTaskStatus(event.payload.status)) ||
+          (event.type === "run.updated" && event.payload.completedAt !== null) ||
           event.type === "provider-thread.updated" ||
           event.type === "thread.pull-request-synced" ||
           event.type === "thread.pull-request-link-updated" ||

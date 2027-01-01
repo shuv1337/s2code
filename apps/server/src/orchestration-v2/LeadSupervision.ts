@@ -34,7 +34,6 @@ import {
 import {
   isProjectDispatchParent,
   isProviderNativeSubagentThread,
-  linkOriginIsFenced,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2LinkOrigin,
 } from "@t3tools/contracts/orchestrationV2";
@@ -163,7 +162,6 @@ interface SequencedSnapshot {
 interface VerifiedTargetInfo {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
-  readonly linkOrigin?: OrchestrationV2LinkOrigin | undefined;
 }
 
 type RemoteInspectionEntry =
@@ -760,7 +758,6 @@ const make = Effect.gen(function* () {
     return {
       runtimeMode: thread.runtimeMode,
       interactionMode: thread.interactionMode,
-      linkOrigin: thread.linkOrigin,
     };
   });
 
@@ -2697,7 +2694,12 @@ const make = Effect.gen(function* () {
           // A launch receipt cannot undo a subsequent detach or acquire a pre-existing thread.
           const existing = yield* getEdgeForSubject(child);
           if (existing !== null) return existing.parent !== null;
-          if (input.replay) return false;
+          if (input.replay) {
+            const shell = yield* projectionStore
+              .getThreadShell(worker.threadId)
+              .pipe(mapPersistenceError("Failed to check launch replay."));
+            if (shell?.activityRunStatus !== "preparing") return false;
+          }
           const binding = yield* getActiveBindingForThread({
             environmentId: hereId,
             threadId: callerId,
@@ -2733,40 +2735,7 @@ const make = Effect.gen(function* () {
               options,
               true,
             );
-          let parent = binding.lead;
-          if (input.projectDispatch) {
-            const modes = yield* resolveTargetInfo(worker, options, new Map(), true);
-            const candidates = yield* sql<LeadBindingRow>`
-              SELECT home_environment_id, lead_id, generation, role, target_environment_id,
-                target_project_id, target_thread_id, state, bound_at, retired_at
-              FROM shuv_lead_bindings
-              WHERE home_environment_id = ${hereId} AND target_environment_id = ${hereId}
-                AND target_project_id = ${worker.projectId} AND state = 'active' AND role = 'lead'
-              ORDER BY lead_id
-            `.pipe(mapPersistenceError("Failed to find project leads."));
-            for (const row of candidates) {
-              const candidate = bindingFromRow(row);
-              const subject = { kind: "lead", lead: candidate.lead } as const;
-              const edge = yield* getEdgeForSubject(subject);
-              if (edge !== null && !sameLeadRef(edge.parent, systemLead)) continue;
-              const info = yield* resolveTargetInfo(
-                candidate.target,
-                options,
-                new Map(),
-                true,
-              ).pipe(Effect.orElseSucceed(() => null));
-              if (
-                !info ||
-                (info.linkOrigin && linkOriginIsFenced(info.linkOrigin)) ||
-                isModeAboveParent(modes, info)
-              )
-                continue;
-              if (edge === null) yield* attach(subject, systemLead);
-              parent = candidate.lead;
-              break;
-            }
-          }
-          yield* attach(child, parent);
+          yield* attach(child, binding.lead);
           return true;
         }),
       );
