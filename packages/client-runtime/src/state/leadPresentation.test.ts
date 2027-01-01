@@ -3034,27 +3034,24 @@ describe("cross-host mirror leads", () => {
       // The phase stays connected and the real stream never fails: only a new attempt says so.
       const seen = (afterMs = 0) =>
         Effect.promise(() => vi.advanceTimersByTimeAsync(afterMs)).pipe(
-          Effect.map(() => [
-            attempts.length,
-            registry.get(state).freshness,
-            registry.get(state).live,
-          ]),
+          Effect.map(() => ({ attempt: attempts.length, ...registry.get(state) })),
         );
       const send = () => Queue.offerUnsafe(attempts.at(-1)!, { bindings: [botShark], edges: [] });
-      expect(yield* seen()).toEqual([1, "current", false]);
+      expect(yield* seen()).toMatchObject({ attempt: 1, freshness: "current", live: false });
       send();
-      expect(yield* seen()).toEqual([1, "current", true]);
+      expect(yield* seen()).toMatchObject({ attempt: 1, freshness: "current", live: true });
       // The supervisor replaces the session without leaving `connected`.
       yield* SubscriptionRef.set(session, Option.some({ client }));
-      expect(yield* seen()).toEqual([2, "current", false]);
+      expect(yield* seen()).toMatchObject({ attempt: 2, freshness: "current", live: false });
       send();
-      expect(yield* seen()).toEqual([2, "current", true]);
+      expect(yield* seen()).toMatchObject({ attempt: 2, freshness: "current", live: true });
       // The stream loses its transport on a healthy session, and the client retries it quietly.
       const reason = new Socket.SocketCloseError({ code: 1006 });
       yield* Queue.fail(attempts.at(-1)!, new RpcClientError.RpcClientError({ reason }));
-      expect(yield* seen(1_000)).toEqual([3, "current", false]);
+      expect(yield* seen(999)).toMatchObject({ attempt: 2, freshness: "current", live: false });
+      expect(yield* seen(1)).toMatchObject({ attempt: 3, freshness: "current", live: false });
       send();
-      expect(yield* seen()).toEqual([3, "current", true]);
+      expect(yield* seen()).toMatchObject({ attempt: 3, freshness: "current", live: true });
     }),
   );
 

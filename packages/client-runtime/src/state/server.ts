@@ -86,11 +86,12 @@ import {
   runStream,
   runStreamInSession,
   subscribe,
+  EnvironmentRpcSubscriptionObserver,
   subscribeDynamicWithInput,
   subscribeDynamicWithSession,
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
-import { beginSupervisionAttempt, sentBySupervisionAttempt } from "./leadSupervision.ts";
+import { sentBySupervisionAttempt, supervisionAttemptAtom } from "./leadSupervision.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { mSource, msg, select, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -1609,19 +1610,30 @@ export function createServerEnvironmentAtoms<R, E>(
     leadSupervision: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:lead-supervision",
       // A new session or a retry resubscribes without failing this stream, so each attempt is
-      // announced as it starts and named on what it sends: a mirror waits for its first snapshot.
+      // marked from its start to its end and named on what it sends: a mirror rests on no other.
       subscribe: (
         _input: EnvironmentRpcInput<typeof WS_METHODS.serverSubscribeLeadSupervision>,
         environmentId,
       ) =>
         Stream.unwrap(
-          AtomRegistry.AtomRegistry.pipe(
-            Effect.map((registry) =>
-              subscribeDynamicWithInput(WS_METHODS.serverSubscribeLeadSupervision, () =>
-                Effect.sync(() => beginSupervisionAttempt(registry, environmentId)),
-              ).pipe(Stream.map(([attempt, sent]) => sentBySupervisionAttempt(attempt, sent))),
-            ),
-          ),
+          Effect.gen(function* () {
+            const registry = yield* AtomRegistry.AtomRegistry;
+            const observer = yield* EnvironmentRpcSubscriptionObserver;
+            const on = supervisionAttemptAtom(environmentId);
+            const observe: typeof observer.observe = (attempt) =>
+              Effect.map(observer.observe(attempt), (done) => {
+                registry.set(on, attempt.input);
+                const end = () =>
+                  registry.update(on, (now) => (now === attempt.input ? null : now));
+                return Effect.andThen(done, Effect.sync(end));
+              });
+            return subscribeDynamicWithInput(WS_METHODS.serverSubscribeLeadSupervision, () =>
+              Effect.sync(() => ({})),
+            ).pipe(
+              Stream.map(([input, sent]) => sentBySupervisionAttempt(input, sent)),
+              Stream.provideService(EnvironmentRpcSubscriptionObserver, { observe }),
+            );
+          }),
         ),
       idleTtlMs: 0,
     }),

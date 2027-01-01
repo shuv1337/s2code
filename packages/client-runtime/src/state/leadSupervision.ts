@@ -57,22 +57,15 @@ interface LinkSession {
 
 type LeadSupervisionConfig = Pick<ServerConfig, "environment" | "managedPolicy">;
 
-// The attempt each environment's supervision stream is on, and the attempt that sent each
-// snapshot. A replaced session or a retry starts one with no word to the stream's reader: the
-// phase stays connected and nothing fails, while the snapshot on hand is the last attempt's.
+// A replaced session or a retry ends one attempt of the supervision stream and starts another
+// with no word to its reader: the phase stays connected and nothing fails. So each snapshot
+// keeps the attempt that sent it, and each environment the attempt its stream is on, if any.
 const attemptBySnapshot = new WeakMap<LeadSupervisionSnapshot, object>();
-const streamAttemptAtom = Atom.family((_: EnvironmentId) =>
-  Atom.make<object | null>(null).pipe(Atom.keepAlive),
+export const supervisionAttemptAtom = Atom.family((_: EnvironmentId) =>
+  Atom.make<unknown>(null).pipe(Atom.keepAlive),
 );
 
-/** Starts an attempt of an environment's supervision stream; its fresh input names it. */
-export function beginSupervisionAttempt(registry: AtomRegistry.AtomRegistry, id: EnvironmentId) {
-  const attempt = {};
-  registry.set(streamAttemptAtom(id), attempt);
-  return attempt;
-}
-
-/** Names the attempt that sent a snapshot, which is live only until the stream starts another. */
+/** Names the attempt that sent a snapshot, which is live only while the stream is on it. */
 export function sentBySupervisionAttempt(attempt: object, snapshot: LeadSupervisionSnapshot) {
   attemptBySnapshot.set(snapshot, attempt);
   return snapshot;
@@ -414,7 +407,7 @@ export function createLeadSupervisionAtoms(input: {
       }
       // A snapshot that names its attempt also needs the stream to still be on that attempt.
       const attempt = AsyncResult.isSuccess(result) && attemptBySnapshot.get(result.value);
-      const onAttempt = !attempt || attempt === get(streamAttemptAtom(environmentId));
+      const onAttempt = !attempt || attempt === get(supervisionAttemptAtom(environmentId));
       const subscriptionFailed = AsyncResult.isFailure(result) && !result.waiting;
       const freshness = resolveEnvironmentFreshness({
         supported: true,
