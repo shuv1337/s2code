@@ -1,6 +1,7 @@
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import type { LeadSupervisionMenuItem } from "@t3tools/client-runtime/state/lead-supervision-commands";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { mSource, msg } from "gt-react";
 
@@ -23,6 +24,7 @@ export type ThreadActionMenuId =
   | `snooze:${string}`
   | "unsnooze"
   | GroupMenuId
+  | LeadMenuId
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -41,6 +43,9 @@ export type ThreadActionMenuId =
 
 /** `group` opens the dialog. `group:<id>` joins that group. `groups` is the submenu itself. */
 export type GroupMenuId = "groups" | "group" | `group:${string}` | "ungroup";
+
+/** `lead` is the submenu. `lead:<id>` is a supervision entry from `deriveLeadSupervisionMenu`. */
+export type LeadMenuId = "lead" | `lead:${string}`;
 
 export type DraftActionMenuId =
   | "copy"
@@ -142,6 +147,8 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** The thread's lead supervision entries; none where its environment lacks the capability. */
+  readonly supervision?: ReadonlyArray<LeadSupervisionMenuItem>;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
 }
@@ -164,6 +171,8 @@ export type SidebarThreadMenuState = Omit<
  * Hand off are only submenus; their children decide.
  */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
+  // Supervision entries are gated on their own permission where they are derived.
+  if (action === "lead" || action.startsWith("lead:")) return false;
   return ![
     "find",
     "organize",
@@ -250,6 +259,31 @@ export function buildGroupMenuItems(
           },
         ]
       : []),
+  ];
+}
+
+/** The supervision entries as one submenu, so they take a single line of the thread's menu. */
+function buildLeadSupervisionMenuItems(
+  supervision: ReadonlyArray<LeadSupervisionMenuItem> | undefined,
+  resolve: MessageResolver = mSource,
+  icon?: string,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (supervision === undefined || supervision.length === 0) return [];
+  const toMenuItem = (item: LeadSupervisionMenuItem): ContextMenuItem<ThreadActionMenuId> => ({
+    id: item.id as LeadMenuId,
+    label: item.label,
+    ...(item.detail === undefined ? {} : { detail: item.detail }),
+    ...(item.disabled ? { disabled: true } : {}),
+    ...(item.destructive ? { destructive: true } : {}),
+    ...(item.children === undefined ? {} : { children: item.children.map(toMenuItem) }),
+  });
+  return [
+    {
+      id: "lead",
+      label: resolve(msg("Lead supervision")),
+      ...(icon === undefined ? {} : { icon }),
+      children: supervision.map(toMenuItem),
+    },
   ];
 }
 
@@ -490,6 +524,7 @@ export function buildSidebarThreadMenuItems(
         },
         organize,
       ),
+      ...buildLeadSupervisionMenuItems(state.supervision, resolve),
     ],
     [
       ...(state.canPopout
@@ -661,6 +696,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...buildLeadSupervisionMenuItems(state.supervision, resolve, "git-fork"),
     ...(state.supports.autoSettleOptOut
       ? [
           {

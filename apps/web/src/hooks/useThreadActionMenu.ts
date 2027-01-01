@@ -41,6 +41,11 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import {
+  leadSupervisionControls,
+  runLeadSupervisionMenuItem,
+} from "../state/leadSupervisionControls";
+import { findLeadSupervisionMenuItem } from "@t3tools/client-runtime/state/lead-supervision-commands";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -148,8 +153,11 @@ export function useThreadActionMenu(input: {
     const groups = joinableGroups([thread]);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
+    // The entry the user reads carries the binding or edge it was drawn from.
+    const supervision = leadSupervisionControls.menu(threadRef, m);
     const items = buildThreadActionMenuItems(
       {
+        supervision,
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
@@ -210,6 +218,11 @@ export function useThreadActionMenu(input: {
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           failureToast(m(msg("Failed to snooze thread")), squashAtomCommandFailure(result), m);
         }
+        return;
+      }
+      if (action.startsWith("lead:")) {
+        const entry = findLeadSupervisionMenuItem(supervision, action);
+        if (entry) await runLeadSupervisionMenuItem(entry, m);
         return;
       }
       if (action.startsWith("group:")) {

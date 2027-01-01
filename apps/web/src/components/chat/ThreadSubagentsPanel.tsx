@@ -26,6 +26,11 @@ import {
   deriveLeadStatus,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import {
+  deriveLeadWorkerRowAction,
+  leadSupervisionThread,
+  type LeadSupervisionMenuItem,
+} from "@t3tools/client-runtime/state/lead-supervision-commands";
+import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
@@ -78,6 +83,10 @@ import {
 import { useLinkedThreadOpener } from "~/state/linkedThreadView";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
+import {
+  leadSupervisionControls,
+  runLeadSupervisionMenuItem,
+} from "~/state/leadSupervisionControls";
 import { useEnvironmentScope } from "~/state/session";
 import {
   environmentThreadShells,
@@ -146,6 +155,11 @@ interface PanelCtxValue {
   readonly openSideThread: (threadId: ThreadId, intent: SideThreadOpenIntent) => void;
   readonly openInMain: (threadId: ThreadId) => void;
   readonly stopTarget: (stopKey: string, target: PanelSubagentStopTarget) => void;
+  /** What the viewed lead may do to one of its rows; null where it has no say. */
+  readonly supervision: (
+    row: Parameters<typeof deriveLeadWorkerRowAction>[0]["row"],
+  ) => LeadSupervisionMenuItem | null;
+  readonly runSupervision: (action: LeadSupervisionMenuItem) => void;
 }
 
 const PanelCtx = createContext<PanelCtxValue | null>(null);
@@ -550,6 +564,15 @@ function SubagentRowItem(props: {
     stopTarget?.kind === "workflow"
       ? stopTarget.input.subagentId
       : (childThreadId ?? subagent?.id ?? row.key);
+  const supervise =
+    childThreadId === null
+      ? null
+      : ctx.supervision({
+          ref: scopeThreadRef(ctx.threadRef.environmentId, childThreadId),
+          parentLead: null,
+          leadBinding: null,
+          ownership: "native",
+        });
   const openTrigger = (id: ThreadId | null) =>
     id !== null ? trigger((intent) => ctx.openSideThread(id, intent)) : null;
   const openDot = (id: ThreadId | null) =>
@@ -819,6 +842,16 @@ function SubagentRowItem(props: {
                   )}
                 </RowActionButton>
               ) : null}
+              {supervise !== null ? (
+                <RowActionButton
+                  label={supervise.label}
+                  tooltip={supervise.detail ?? supervise.label}
+                  disabled={supervise.disabled}
+                  onClick={() => ctx.runSupervision(supervise)}
+                >
+                  <GitForkIcon aria-hidden className="size-3.5" />
+                </RowActionButton>
+              ) : null}
               {childThreadId !== null ? (
                 <RowActionButton
                   label={gt`Open in main view`}
@@ -925,6 +958,7 @@ function EnabledThreadSubagentsPanel({
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(environmentId),
   );
+  const supervisionAccess = useAtomValue(leadSupervisionControls.accessAtom(environmentId));
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   // Rows unmount as they scroll out of view, so what the user opened and closed is kept here.
   const [expandedWorkflows, setExpandedWorkflows] = useState<ReadonlyMap<string, boolean>>(
@@ -982,6 +1016,17 @@ function EnabledThreadSubagentsPanel({
     environmentLabels.set(env.entry.target.environmentId, env.entry.target.label);
   }
   const leadStatus = deriveLeadStatus(leadWorkers, m);
+  const supervision: PanelCtxValue["supervision"] = (row) =>
+    deriveLeadWorkerRowAction({
+      lead: leadWorkers.leadBinding,
+      row,
+      snapshot: leadSnapshot,
+      access: supervisionAccess,
+      threads: (ref) => leadSupervisionThread(shellsByKey.get(threadKey(ref))),
+      resolve: m,
+    });
+  const runSupervision = (action: LeadSupervisionMenuItem) =>
+    void runLeadSupervisionMenuItem(action, m);
 
   // A workflow starts expanded when it is active as its row first appears, and stays as it is
   // from then on, whether or not its row has been scrolled into view yet.
@@ -1112,6 +1157,8 @@ function EnabledThreadSubagentsPanel({
           },
           openInMain,
           stopTarget: (stopKey, target) => void stopTarget(stopKey, target),
+          supervision,
+          runSupervision,
         }}
       >
         <div data-testid="thread-subagents-panel" className="flex h-full min-h-0 flex-col">
@@ -1138,6 +1185,7 @@ function EnabledThreadSubagentsPanel({
                     onOpenThread={(targetThreadId, targetEnvId) =>
                       openInMain(targetThreadId, targetEnvId)
                     }
+                    rowAction={{ find: supervision, run: runSupervision }}
                   />
                 </div>
               ) : null}

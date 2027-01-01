@@ -83,6 +83,10 @@ import {
   projectOrchestratorEnvironmentIdsAtom,
 } from "../../state/projectOrchestrator.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import {
+  leadSupervisionControls,
+  leadSupervisionSurface,
+} from "../../state/leadSupervisionControls.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { useThreadSearch } from "../../state/threadList.ts";
 import {
@@ -147,6 +151,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   review: "doc.plaintext",
   copyThreadReference: "link",
   shareWithGuest: "person.badge.plus",
+  leadSupervision: "point.3.connected.trianglepath.dotted",
   moveWorkspace: "folder",
   toggleSidebar: "sidebar.left",
   toggleInspector: "sidebar.right",
@@ -408,6 +413,9 @@ function OpenCommandPaletteContent() {
     (config) => canShareWithGuest(guestSharePermitted, config ?? undefined),
   );
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
+  const leadSupervisionAvailability = useAtomValue(
+    leadSupervisionControls.availabilityAtom(activeThreadRef?.environmentId ?? null),
+  );
 
   const contentMatchByKey = useMemo(
     () =>
@@ -647,6 +655,15 @@ function OpenCommandPaletteContent() {
           run: () => openTabDetail("Chats", "ThreadGuestShare", activeThreadRef),
         });
       }
+      if (leadSupervisionAvailability === "enabled") {
+        actions.push({
+          key: "leadSupervision",
+          kind: "action",
+          title: m(msg("Lead supervision…")),
+          searchTerms: ["lead", "pm", "supervise", "adopt", "detach", "retire", "worker"],
+          run: () => void leadSupervisionControls.open(activeThreadRef, leadSupervisionSurface(m)),
+        });
+      }
       if (
         canMoveWorkspace &&
         activeThread != null &&
@@ -730,6 +747,7 @@ function OpenCommandPaletteContent() {
     boringSidebarEnabled,
     canMoveWorkspace,
     shareWithGuestAllowed,
+    leadSupervisionAvailability,
     canTriage,
     labelByEnvironmentId,
     m,

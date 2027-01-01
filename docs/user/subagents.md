@@ -18,6 +18,8 @@ The Orchestrator card shows the current access mode and any change pending for y
 
 A supervised thread shows **Supervised by** above its composer, listing the threads that oversee it from the top down. Select one to open it, including one on a linked machine. A supervisor on a machine this device can't reach is named but doesn't open. A lead lists workers from another machine only while both machines are connected and linked to each other. A request waiting in a supervised thread also names that thread; select the name to open it.
 
+To change who supervises what, open a thread's menu or the command palette and choose **Lead supervision**. You can make a thread a lead or project manager, put it under a lead, detach it, move a lead to another thread or a new one, or retire a lead. A lead's agents list also offers **Supervise** and **Detach** for its own workers. Each change offers **Undo** for a short time; Undo is withdrawn if supervision changes elsewhere first, so it never overwrites someone else's change. A supervised thread can't have more access than its lead, so raise the lead's permission mode first if a choice is unavailable. Supervision changes apply to threads on the same machine as the lead.
+
 Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation.
 
 ## Two kinds of subagents

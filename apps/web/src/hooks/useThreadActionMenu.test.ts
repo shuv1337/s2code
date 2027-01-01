@@ -50,6 +50,10 @@ vi.mock("react", () => ({
   useMemo: (factory: () => unknown) => factory(),
 }));
 vi.mock("../threadPopoutActions", () => ({ popOutThread: vi.fn() }));
+vi.mock("../state/leadSupervisionControls", () => ({
+  leadSupervisionControls: { menu: () => [] },
+  runLeadSupervisionMenuItem: vi.fn(),
+}));
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: async () => recordEffect("project-settings") }),
 }));

@@ -81,6 +81,10 @@ import type { DetailRoutes } from "../../routes.ts";
 import { beginNewChat, updateNewChat } from "../../state/newChat.ts";
 import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { projectEnvironment } from "../../state/projects.ts";
+import {
+  leadSupervisionControls,
+  leadSupervisionSurface,
+} from "../../state/leadSupervisionControls.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadList.ts";
@@ -1465,6 +1469,12 @@ function ThreadListRowView(props: ThreadRowData) {
           threadId: thread.id,
         });
         return;
+      case "lead-supervision":
+        void leadSupervisionControls.open(
+          { environmentId: thread.environmentId, threadId: thread.id },
+          leadSupervisionSurface(m),
+        );
+        return;
       case "turn-into-project":
         void Actions.turnThreadIntoProject(thread);
         return;
@@ -1561,6 +1571,9 @@ function ThreadListRowView(props: ThreadRowData) {
       canShareWithGuest: canShareWithGuest(sharePermitted, config),
       canMoveWorkspace,
       canContinueElsewhere,
+      leadSupervision: appAtomRegistry.get(
+        leadSupervisionControls.availabilityAtom(thread.environmentId),
+      ),
       canTurnIntoProject:
         thread.lineage.sideChat !== true &&
         thread.worktreePath !== null &&
@@ -2055,6 +2068,7 @@ function threadRowMenu(input: {
   readonly canShareWithGuest: boolean;
   readonly canMoveWorkspace: boolean;
   readonly canContinueElsewhere: boolean;
+  readonly leadSupervision: "hidden" | "disabled" | "enabled";
   readonly canTurnIntoProject: boolean;
   readonly canGroupThreads: boolean;
   readonly threadGroups: ReadonlyArray<ThreadGroup>;
@@ -2235,6 +2249,16 @@ function threadRowMenu(input: {
     ...(input.canShareWithGuest
       ? [{ id: "share-guest", title: m(msg("Share with guest")), image: "person.badge.plus" }]
       : []),
+    ...(input.leadSupervision === "hidden"
+      ? []
+      : [
+          {
+            id: "lead-supervision",
+            title: m(msg("Lead supervision…")),
+            image: "point.3.connected.trianglepath.dotted",
+            disabled: input.leadSupervision === "disabled",
+          },
+        ]),
   ];
   const copy: RowMenuAction[] = [
     { id: "copy-thread", title: m(msg("Copy thread")), image: "text.bubble" },

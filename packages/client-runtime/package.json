@@ -188,6 +188,7 @@
     "./state/orchestrator-status": "./src/state/orchestratorStatus.ts",
     "./state/lead-supervision": "./src/state/leadSupervision.ts",
     "./state/lead-presentation": "./src/state/leadPresentation.ts",
+    "./state/lead-supervision-commands": "./src/state/leadSupervisionCommands.ts",
     "./state/scratch-project-title": "./src/state/scratchProjectTitle.ts",
     "./state/relay": "./src/state/relayDiscovery.ts",
     "./state/review": "./src/state/review.ts",

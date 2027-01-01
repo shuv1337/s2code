@@ -200,6 +200,11 @@ import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
+import { findLeadSupervisionMenuItem } from "@t3tools/client-runtime/state/lead-supervision-commands";
+import {
+  leadSupervisionControls,
+  runLeadSupervisionMenuItem,
+} from "../state/leadSupervisionControls";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import {
   buildThreadRouteParams,
@@ -3577,10 +3582,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const supervision = leadSupervisionControls.menu(threadRef, messages);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
               {
+                supervision,
                 canOperate: readEnvironmentScope(
                   threadRef.environmentId,
                   AuthOrchestrationOperateScope,
@@ -3646,6 +3653,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   messages,
                 );
           if (preset) attemptSnooze(threadRef, preset);
+          return;
+        }
+        if (clicked.value.startsWith("lead:")) {
+          const entry = findLeadSupervisionMenuItem(supervision, clicked.value);
+          if (entry) await runLeadSupervisionMenuItem(entry, messages);
           return;
         }
         switch (clicked.value) {

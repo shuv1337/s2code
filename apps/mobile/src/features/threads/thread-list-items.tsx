@@ -25,6 +25,10 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { deriveLeadStatus } from "@t3tools/client-runtime/state/lead-presentation";
 import {
+  leadSupervisionControls,
+  leadSupervisionSurface,
+} from "../../state/leadSupervisionControls";
+import {
   leadSupervision,
   leadWorkersAtom,
   staleThreadRowEnvironmentIdsAtom,
@@ -1788,6 +1792,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     useCanMoveThreadWorkspace(thread.environmentId) &&
     threadCanChangeProject(thread) &&
     thread.archivedAt === null;
+  const leadSupervisionAvailability = useAtomValue(
+    leadSupervisionControls.availabilityAtom(thread.environmentId),
+  );
   const navigation = useNavigation();
   const handleOpenIssues = useCallback(() => {
     const issues = thread.issues;
@@ -2089,6 +2096,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ...(canShareWithGuest
         ? [{ id: "share-guest", title: gt`Share with guest`, image: "person.badge.plus" }]
         : []),
+      ...(leadSupervisionAvailability === "hidden"
+        ? []
+        : [
+            {
+              id: "lead-supervision",
+              title: gt`Lead supervision…`,
+              image: "point.3.connected.trianglepath.dotted",
+              attributes: { disabled: leadSupervisionAvailability === "disabled" },
+            } satisfies MenuAction,
+          ]),
     ];
     const copyActions: MenuAction[] = [
       { id: "copy-thread", title: gt`Copy thread`, image: "text.bubble" },
@@ -2170,6 +2187,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
+    leadSupervisionAvailability,
     canTurnIntoProject,
     groupMenuItems,
     onStartMultiSelect,
@@ -2262,6 +2280,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           environmentId: thread.environmentId,
           threadId: thread.id,
         });
+      }
+      if (nativeEvent.event === "lead-supervision") {
+        void leadSupervisionControls.open(
+          { environmentId: thread.environmentId, threadId: thread.id },
+          leadSupervisionSurface(m),
+        );
       }
       if (nativeEvent.event === "delete") handleDelete();
       if (nativeEvent.event === "snooze:custom") {
