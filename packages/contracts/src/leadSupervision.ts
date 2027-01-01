@@ -205,6 +205,23 @@ export const SupervisorDeliveryState = Schema.Literals([
 ]);
 export type SupervisorDeliveryState = typeof SupervisorDeliveryState.Type;
 
+export const LeadSupervisionDeliveryStateCount = Schema.Struct({
+  state: SupervisorDeliveryState,
+  count: NonNegativeInt,
+});
+export type LeadSupervisionDeliveryStateCount = typeof LeadSupervisionDeliveryStateCount.Type;
+
+export const LeadSupervisionStatus = Schema.Struct({
+  environmentId: EnvironmentId,
+  bindings: Schema.Array(LeadBinding),
+  edges: Schema.Array(SupervisionEdge),
+  deliveryCounts: Schema.Struct({
+    total: NonNegativeInt,
+    byState: Schema.Array(LeadSupervisionDeliveryStateCount),
+  }),
+});
+export type LeadSupervisionStatus = typeof LeadSupervisionStatus.Type;
+
 export const LeadWakeCancelReason = Schema.Literals(["transfer", "final"]);
 export type LeadWakeCancelReason = typeof LeadWakeCancelReason.Type;
 

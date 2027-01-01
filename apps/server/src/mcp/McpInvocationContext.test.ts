@@ -104,6 +104,24 @@ it("acts at an administrator's ceiling for a client approved above it", () => {
       "auto",
     ).runtimeModeCeiling,
   ).toBe("auto");
+  expect(
+    McpInvocationContext.effectiveModeCeiling({
+      ...scope("full-access"),
+      runtimeModeCeiling: "approval-required",
+    }),
+  ).toEqual({ runtimeMode: "approval-required", interactionMode: "default" });
+  expect(
+    McpInvocationContext.effectiveModeCeiling({
+      ...scope("full-access", { runtimeMode: "auto", interactionMode: "plan" }),
+      runtimeModeCeiling: "approval-required",
+    }),
+  ).toEqual({ runtimeMode: "approval-required", interactionMode: "plan" });
+  expect(
+    McpInvocationContext.effectiveModeCeiling({
+      ...scope("auto-accept-edits"),
+      runtimeModeCeiling: "full-access",
+    }),
+  ).toEqual({ runtimeMode: "auto-accept-edits", interactionMode: "default" });
 });
 
 it.effect(

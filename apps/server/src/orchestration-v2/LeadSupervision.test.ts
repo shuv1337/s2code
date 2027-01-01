@@ -1110,6 +1110,56 @@ describe("LeadSupervision", () => {
     }).pipe(Effect.provide(makeTestLayer())),
   );
 
+  it.effect("reports bindings, edges and delivery counts without payload text", () =>
+    Effect.gen(function* () {
+      const supervision = yield* LeadSupervision.LeadSupervision;
+      const sql = yield* SqlClient.SqlClient;
+      const worker = ThreadId.make("status-worker");
+      const target = ThreadId.make("status-target");
+      const lead = leadRef("status-lead");
+      yield* createThread(worker, { interactionMode: "default" });
+      yield* createThread(target, { interactionMode: "default" });
+      yield* supervision.dispatch(bindCmd("status-bind", lead, "lead", target));
+      yield* supervision.dispatch(
+        reparentCmd("status-adopt", workerSubject(worker), null, 0, lead),
+      );
+
+      const empty = yield* supervision.status();
+      expect(empty.environmentId).toBe(HOME_ENV);
+      expect(empty.bindings).toHaveLength(1);
+      expect(empty.edges).toHaveLength(1);
+      expect(empty.deliveryCounts).toEqual({ total: 0, byState: [] });
+
+      const secret = "SECRET-WAKE-PAYLOAD-TEXT";
+      const payload = JSON.stringify({ text: secret, summary: secret });
+      for (const [eventKey, state] of [
+        ["delivery-acknowledged", "acknowledged"],
+        ["delivery-pending", "pending"],
+      ] as const) {
+        yield* sql`
+          INSERT INTO shuv_supervisor_deliveries (
+            event_key, recipient_home_environment_id, recipient_lead_id, source_environment_id,
+            source_thread_id, event_kind, payload_fingerprint, payload_json, state, created_at,
+            updated_at
+          ) VALUES (${eventKey}, ${HOME_ENV}, ${lead.leadId}, ${HOME_ENV}, ${worker},
+            'completion', 'hash', ${payload}, ${state}, 't', 't')
+        `;
+      }
+
+      const status = yield* supervision.status();
+      expect(status.deliveryCounts).toEqual({
+        total: 2,
+        byState: [
+          { state: "pending", count: 1 },
+          { state: "acknowledged", count: 1 },
+        ],
+      });
+      expect(JSON.stringify(status)).not.toContain(secret);
+      expect(status.bindings[0]?.lead).toEqual(lead);
+      expect(status.edges[0]?.child).toEqual(workerSubject(worker));
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
+
   it.effect(
     "revalidates runtime/interaction mode changes and syncs project moves via lifecycle events and startup reconciliation",
     () =>
