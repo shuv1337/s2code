@@ -10111,11 +10111,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Its handoff reaches back to the last delivery on that thread.
     if (
       !readsWholeThread &&
-      (projection.contextTransfers.some(
-        (transfer) =>
-          transfer.targetThreadId === command.threadId &&
-          (transfer.type === "fork" || transfer.type === "merge_back"),
-      ) ||
+      (command.refusalFailbackOfRunId !== undefined ||
+        projection.contextTransfers.some(
+          (transfer) =>
+            transfer.targetThreadId === command.threadId &&
+            (transfer.type === "fork" || transfer.type === "merge_back"),
+        ) ||
         [
           askingSession ??
             dispatchProviderThread(projection, command, command.freshContext === true),
@@ -11750,6 +11751,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
         ? yield* readHandoffItems(command.threadId, [null])
         : [];
+    const refusalFailback = command.refusalFailbackOfRunId !== undefined;
     const isProviderSwitch =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
@@ -11774,6 +11776,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : null;
     const canResumeAcrossInstances =
       !freshContext &&
+      !refusalFailback &&
       isProviderSwitch &&
       activeProviderThread.providerInstanceId !== movedOffSpentInstanceId &&
       activeProviderThread.nativeThreadRef !== null &&
@@ -11786,6 +11789,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           session.status !== "error",
       ),
       ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
+      ...(refusalFailback && !isProviderSwitch
+        ? sessionsReleasedByFreshContext(projection, activeProviderThread)
+        : []),
     ]);
     const sessionsToDetach: Array<OrchestrationV2ProviderSession> = [];
     for (const detaching of releasableSessions) {
@@ -11793,7 +11799,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // A schedule has nobody to wait or press Stop; like a queued fresh start, leave it running.
         if (freshContext && command.scheduledTaskId !== undefined) continue;
         // A handoff starts its own session, so the busy one stays up, as for a queued handoff.
-        if (!freshContext && providerSwitchPlan?.transition.type !== "restart_and_resume") {
+        if (!freshContext && !canResumeAcrossInstances) {
           continue;
         }
         return yield* new OrchestratorDispatchError({
@@ -11810,7 +11816,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       pendingForkTransfer === undefined &&
       pendingMergeBackTransfer === undefined &&
-      (!isProviderSwitch || freshContext)
+      (!isProviderSwitch || freshContext) &&
+      !refusalFailback
     ) {
       const reusableProviderThread = freshContext ? undefined : activeProviderThread;
       const adapter = yield* providerAdapters.get(modelSelection.instanceId).pipe(
@@ -12270,8 +12277,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     );
-    const targetProviderThread =
-      isProviderSwitch && !canResumeAcrossInstances
+    const targetProviderThread = refusalFailback
+      ? undefined
+      : isProviderSwitch && !canResumeAcrossInstances
         ? rootProviderThreadsForProvider(
             projection,
             modelSelection.instanceId,
@@ -12520,11 +12528,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? undefined
         : lastDeliveredRunForProviderThread(projection, targetProviderThread.id);
     const providerSwitchCoveredRuns =
-      !isProviderSwitch || canResumeAcrossInstances || latestHandoffRun === undefined
+      (!isProviderSwitch && !refusalFailback) ||
+      canResumeAcrossInstances ||
+      latestHandoffRun === undefined
         ? []
         : projection.runs.filter(
             (run) =>
               isHandoffSourceRun(run) &&
+              run.id !== command.refusalFailbackOfRunId &&
               run.ordinal >= contextBoundary &&
               run.ordinal >
                 (requiresFullProviderSwitchContext ? 0 : (targetLastCompletedRun?.ordinal ?? 0)) &&
@@ -12535,7 +12546,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread.nativeThreadRef === null ||
       requiresFullProviderSwitchContext;
     const providerSwitchInheritedItems =
-      isProviderSwitch &&
+      (isProviderSwitch || refusalFailback) &&
       !canResumeAcrossInstances &&
       providerSwitchNeedsFullContext &&
       contextBoundary === 0 &&
@@ -12631,7 +12642,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ),
             );
     const legacyImportRecoveryHandoff =
-      isProviderSwitch &&
+      (isProviderSwitch || refusalFailback) &&
       !canResumeAcrossInstances &&
       ensuredProviderThread.nativeThreadRef === null &&
       latestCompletedRun === undefined &&

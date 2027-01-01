@@ -96,6 +96,9 @@ const claudeBackupInstance = ProviderInstanceId.make("claude_backup");
 const codexInstance = ProviderInstanceId.make("codex");
 const codexPeerInstance = ProviderInstanceId.make("codex_peer");
 const openCodeInstance = ProviderInstanceId.make("opencode");
+const shuvcodeOpenCodeInstance = ProviderInstanceId.make("opencode_shuvcode");
+const customLocalInstance = ProviderInstanceId.make("local_custom");
+const customLocalDriver = ProviderDriverKind.make("customLocal");
 const cursorInstance = ProviderInstanceId.make("cursor");
 const antigravityInstance = ProviderInstanceId.make("antigravity");
 
@@ -221,8 +224,11 @@ const makeProvider = (
 });
 
 const baseProviders: ReadonlyArray<ServerProvider> = [
-  makeProvider(claudeInstance, claudeDriver, ["claude-opus-5-5", "claude-sonnet-5-5"]),
-  makeProvider(claudeBackupInstance, claudeDriver, ["claude-sonnet-5-5"]),
+  makeProvider(claudeInstance, claudeDriver, [
+    { slug: "claude-opus-5-5", aliases: ["opus"] },
+    "claude-sonnet-5-5",
+  ]),
+  makeProvider(claudeBackupInstance, claudeDriver, ["claude-opus-5-5", "claude-sonnet-5-5"]),
   makeProvider(codexInstance, codexDriver, [
     { slug: "gpt-6-astra", aliases: ["codex-latest"] },
     "gpt-5-codex",
@@ -236,6 +242,11 @@ const baseProviders: ReadonlyArray<ServerProvider> = [
     "uni/medium-gpt",
     "uni/gpt-5",
   ]),
+  makeProvider(shuvcodeOpenCodeInstance, openCodeDriver, [
+    "deepseek/deepseek-v4",
+    "morph/morph-v3-fast",
+  ]),
+  makeProvider(customLocalInstance, customLocalDriver, ["llama-4-local"]),
   makeProvider(cursorInstance, cursorDriver, [
     "auto",
     "claude-opus-4-8",
@@ -261,6 +272,8 @@ const baseSettings = {
     [codexInstance]: { driver: codexDriver, enabled: true },
     [codexPeerInstance]: { driver: codexDriver, enabled: true },
     [openCodeInstance]: { driver: openCodeDriver, enabled: true },
+    [shuvcodeOpenCodeInstance]: { driver: openCodeDriver, enabled: true },
+    [customLocalInstance]: { driver: customLocalDriver, enabled: true },
     [cursorInstance]: { driver: cursorDriver, enabled: true },
     [antigravityInstance]: { driver: antigravityDriver, enabled: true },
   },
@@ -395,7 +408,7 @@ describe("refusalFailbackDecision", () => {
     expect(decision.kind).toBe("dispatch");
   });
 
-  it("allows cross-vendor failback to a verified multi-vendor model", () => {
+  it("allows failback to a different provider instance", () => {
     const decision = decide({
       settings: {
         ...baseSettings,
@@ -413,6 +426,263 @@ describe("refusalFailbackDecision", () => {
         model: "openai/gpt-5",
       });
     }
+  });
+
+  it("allows failback on the same provider instance with a different model", () => {
+    const target = { instanceId: claudeInstance, model: "claude-sonnet-5-5" };
+    const decision = decide({
+      settings: {
+        ...baseSettings,
+        refusalFailback: { enabled: true, target, enabledAt: enabledAtIso },
+      },
+    });
+    expect(decision.kind).toBe("dispatch");
+    if (decision.kind === "dispatch") {
+      expect(decision.command.modelSelection).toEqual(target);
+    }
+  });
+
+  it("does not mark same-instance failback as fresh context", () => {
+    const target = { instanceId: claudeInstance, model: "claude-sonnet-5-5" };
+    const decision = decide({
+      settings: {
+        ...baseSettings,
+        refusalFailback: { enabled: true, target, enabledAt: enabledAtIso },
+      },
+    });
+    expect(decision.kind).toBe("dispatch");
+    if (decision.kind === "dispatch") {
+      expect(decision.command.modelSelection).toEqual(target);
+      expect(decision.command.freshContext).toBeUndefined();
+    }
+  });
+
+  it("skips failback when the thread model changed before dispatch", () => {
+    const decision = decide({
+      projection: {
+        thread: { modelSelection: { instanceId: claudeInstance, model: "claude-sonnet-5-5" } },
+      },
+    });
+    expect(decision.kind).toBe("skip");
+    if (decision.kind === "skip") {
+      expect(decision.reason).toContain("Thread model changed");
+      expect(decision.recordReceipt).toBe(true);
+    }
+  });
+
+  it("matches mixed-case catalog aliases on the same provider instance", () => {
+    const decision = decide({
+      projection: {
+        thread: { modelSelection: { instanceId: claudeInstance, model: "Opus" } },
+        run: { modelSelection: { instanceId: claudeInstance, model: "Opus" } },
+      },
+      settings: {
+        ...baseSettings,
+        refusalFailback: {
+          enabled: true,
+          target: { instanceId: claudeInstance, model: "claude-opus-5-5" },
+          enabledAt: enabledAtIso,
+        },
+      },
+    });
+    expect(decision.kind).toBe("skip");
+    if (decision.kind === "skip") {
+      expect(decision.reason).toContain("same provider instance and model");
+      expect(decision.recordReceipt).toBe(true);
+    }
+  });
+
+  it("does not conflate case-distinct custom model slugs on the same provider instance", () => {
+    const decision = decide({
+      projection: {
+        thread: {
+          modelSelection: { instanceId: claudeInstance, model: "local/Model" },
+        },
+        run: { modelSelection: { instanceId: claudeInstance, model: "local/Model" } },
+      },
+      providers: baseProviders.map((provider) =>
+        provider.instanceId === claudeInstance
+          ? makeProvider(claudeInstance, claudeDriver, [
+              { slug: "claude-opus-5-5", aliases: ["opus"] },
+              "claude-sonnet-5-5",
+              "local/Model",
+              "local/model",
+            ])
+          : provider,
+      ),
+      settings: {
+        ...baseSettings,
+        refusalFailback: {
+          enabled: true,
+          target: { instanceId: claudeInstance, model: "local/model" },
+          enabledAt: enabledAtIso,
+        },
+      },
+    });
+    expect(decision.kind).toBe("dispatch");
+    if (decision.kind === "dispatch") {
+      expect(decision.command.modelSelection).toEqual({
+        instanceId: claudeInstance,
+        model: "local/model",
+      });
+    }
+  });
+
+  it("allows failback to a different provider instance with the same model", () => {
+    const target = { instanceId: claudeBackupInstance, model: "claude-opus-5-5" };
+    const decision = decide({
+      settings: {
+        ...baseSettings,
+        refusalFailback: { enabled: true, target, enabledAt: enabledAtIso },
+      },
+    });
+    expect(decision.kind).toBe("dispatch");
+    if (decision.kind === "dispatch") {
+      expect(decision.command.modelSelection).toEqual(target);
+    }
+  });
+
+  it("skips failback when an alias resolves to the same model on the same provider instance", () => {
+    const decision = decide({
+      projection: {
+        thread: { modelSelection: { instanceId: claudeInstance, model: "opus" } },
+        run: { modelSelection: { instanceId: claudeInstance, model: "opus" } },
+      },
+      settings: {
+        ...baseSettings,
+        refusalFailback: {
+          enabled: true,
+          target: { instanceId: claudeInstance, model: "claude-opus-5-5" },
+          enabledAt: enabledAtIso,
+        },
+      },
+    });
+    expect(decision.kind).toBe("skip");
+    if (decision.kind === "skip") {
+      expect(decision.reason).toContain("same provider instance and model");
+      expect(decision.recordReceipt).toBe(true);
+    }
+  });
+
+  it("skips failback when the target alias resolves to the same model on the same provider instance", () => {
+    const decision = decide({
+      settings: {
+        ...baseSettings,
+        refusalFailback: {
+          enabled: true,
+          target: { instanceId: claudeInstance, model: "opus" },
+          enabledAt: enabledAtIso,
+        },
+      },
+    });
+    expect(decision.kind).toBe("skip");
+    if (decision.kind === "skip") {
+      expect(decision.reason).toContain("same provider instance and model");
+      expect(decision.recordReceipt).toBe(true);
+    }
+  });
+
+  it.each<{ readonly name: string; readonly target: ModelSelection }>([
+    {
+      name: "opencode_shuvcode DeepSeek",
+      target: { instanceId: shuvcodeOpenCodeInstance, model: "deepseek/deepseek-v4" },
+    },
+    {
+      name: "opencode_shuvcode Morph",
+      target: { instanceId: shuvcodeOpenCodeInstance, model: "morph/morph-v3-fast" },
+    },
+    {
+      name: "custom OpenCode provider model",
+      target: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
+    },
+    {
+      name: "same-vendor alternate instance",
+      target: { instanceId: claudeBackupInstance, model: "claude-sonnet-5-5" },
+    },
+    {
+      name: "same-vendor alternate driver",
+      target: { instanceId: antigravityInstance, model: "claude-opus-4-6" },
+    },
+    { name: "Cursor auto", target: { instanceId: cursorInstance, model: "auto" } },
+    {
+      name: "custom catalog model",
+      target: { instanceId: cursorInstance, model: "gpt-5-my-local-alias" },
+    },
+    {
+      name: "custom local provider",
+      target: { instanceId: customLocalInstance, model: "llama-4-local" },
+    },
+  ])("allows failback to $name", ({ target }) => {
+    const decision = decide({
+      settings: {
+        ...baseSettings,
+        refusalFailback: { enabled: true, target, enabledAt: enabledAtIso },
+      },
+    });
+    expect(decision.kind).toBe("dispatch");
+    if (decision.kind === "dispatch") {
+      expect(decision.command.modelSelection).toEqual(target);
+    }
+  });
+
+  it("allows failback from a non-allowlisted OpenCode provider model", () => {
+    const decision = decide({
+      projection: {
+        thread: {
+          providerInstanceId: openCodeInstance,
+          modelSelection: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
+        },
+        run: {
+          providerInstanceId: openCodeInstance,
+          modelSelection: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
+        },
+        failure: {
+          failure: {
+            class: "provider_error",
+            code: "APIError",
+            message: "Output blocked by content filtering policy",
+          },
+        },
+      },
+    });
+    expect(decision.kind).toBe("dispatch");
+    if (decision.kind === "dispatch") {
+      expect(decision.command.modelSelection).toEqual(targetSelection);
+    }
+  });
+
+  it("allows failback when source and target instances override their API endpoints", () => {
+    const decision = decide({
+      settings: {
+        ...baseSettings,
+        providerInstances: {
+          ...baseSettings.providerInstances,
+          [claudeInstance]: {
+            driver: claudeDriver,
+            enabled: true,
+            environment: [
+              {
+                name: ProviderInstanceEnvironmentVariableName.make("ANTHROPIC_BASE_URL"),
+                value: "https://proxy.example.com",
+                sensitive: false,
+              },
+            ],
+          },
+          [codexInstance]: {
+            driver: codexDriver,
+            enabled: true,
+            environment: [
+              {
+                name: ProviderInstanceEnvironmentVariableName.make("OPENAI_BASE_URL"),
+                value: "https://proxy.example.com/v1",
+                sensitive: false,
+              },
+            ],
+          },
+        },
+      } as typeof DEFAULT_SERVER_SETTINGS,
+    });
+    expect(decision.kind).toBe("dispatch");
   });
 
   it("defers while the target provider auth probe is still unknown at startup", () => {
@@ -576,7 +846,10 @@ describe("refusalFailbackDecision", () => {
       name: "OpenCode run had file_search item (substring classification may include mutating tools)",
       overrides: {
         projection: {
-          thread: { providerInstanceId: openCodeInstance },
+          thread: {
+            providerInstanceId: openCodeInstance,
+            modelSelection: { instanceId: openCodeInstance, model: "anthropic/claude-sonnet-5-5" },
+          },
           run: {
             providerInstanceId: openCodeInstance,
             modelSelection: { instanceId: openCodeInstance, model: "anthropic/claude-sonnet-5-5" },
@@ -828,118 +1101,22 @@ describe("refusalFailbackDecision", () => {
       recordReceipt: true,
     },
     {
-      name: "same provider instance as refusing run",
+      name: "same provider instance and model as refusing run",
       overrides: {
         settings: {
           ...baseSettings,
           refusalFailback: {
             enabled: true,
-            target: { instanceId: claudeInstance, model: "claude-sonnet-5-5" },
+            target: sourceSelection,
             enabledAt: enabledAtIso,
           },
         },
       },
-      expectedReasonPart: "same provider instance",
+      expectedReasonPart: "same provider instance and model",
       recordReceipt: true,
     },
     {
-      name: "different instance but same single-vendor driver (claudeAgent -> claude_backup)",
-      overrides: {
-        settings: {
-          ...baseSettings,
-          refusalFailback: {
-            enabled: true,
-            target: { instanceId: claudeBackupInstance, model: "claude-sonnet-5-5" },
-            enabledAt: enabledAtIso,
-          },
-        },
-      },
-      expectedReasonPart: "same upstream vendor (anthropic)",
-      recordReceipt: true,
-    },
-    {
-      name: "different driver but same upstream vendor (claudeAgent -> antigravity claude-opus-4-6)",
-      overrides: {
-        settings: {
-          ...baseSettings,
-          refusalFailback: {
-            enabled: true,
-            target: { instanceId: antigravityInstance, model: "claude-opus-4-6" },
-            enabledAt: enabledAtIso,
-          },
-        },
-      },
-      expectedReasonPart: "same upstream vendor (anthropic)",
-      recordReceipt: true,
-    },
-    {
-      name: "different driver but same upstream vendor (claudeAgent -> opencode anthropic/*)",
-      overrides: {
-        settings: {
-          ...baseSettings,
-          refusalFailback: {
-            enabled: true,
-            target: { instanceId: openCodeInstance, model: "anthropic/claude-sonnet-5-5" },
-            enabledAt: enabledAtIso,
-          },
-        },
-      },
-      expectedReasonPart: "same upstream vendor (anthropic)",
-      recordReceipt: true,
-    },
-    {
-      name: "custom OpenCode provider id on target side (uni/medium-gpt)",
-      overrides: {
-        settings: {
-          ...baseSettings,
-          refusalFailback: {
-            enabled: true,
-            target: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
-            enabledAt: enabledAtIso,
-          },
-        },
-      },
-      expectedReasonPart: "could not determine verified upstream vendor for failback target",
-      recordReceipt: true,
-    },
-    {
-      name: "custom OpenCode provider id on source side (uni/medium-gpt)",
-      overrides: {
-        projection: {
-          thread: { providerInstanceId: openCodeInstance },
-          run: {
-            providerInstanceId: openCodeInstance,
-            modelSelection: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
-          },
-          failure: {
-            failure: {
-              class: "provider_error",
-              code: "APIError",
-              message: "Output blocked by content filtering policy",
-            },
-          },
-        },
-      },
-      expectedReasonPart: "could not determine verified upstream vendor for refusing provider",
-      recordReceipt: true,
-    },
-    {
-      name: "indeterminate target upstream vendor (cursor auto)",
-      overrides: {
-        settings: {
-          ...baseSettings,
-          refusalFailback: {
-            enabled: true,
-            target: { instanceId: cursorInstance, model: "auto" },
-            enabledAt: enabledAtIso,
-          },
-        },
-      },
-      expectedReasonPart: "could not determine verified upstream vendor for failback target",
-      recordReceipt: true,
-    },
-    {
-      name: "catalog alias target (codex-latest) fails closed",
+      name: "catalog alias target (codex-latest) is not offered by slug",
       overrides: {
         settings: {
           ...baseSettings,
@@ -950,7 +1127,7 @@ describe("refusalFailbackDecision", () => {
           },
         },
       },
-      expectedReasonPart: "could not determine verified upstream vendor for failback target",
+      expectedReasonPart: "does not offer canonical model",
       recordReceipt: true,
     },
     {
@@ -989,31 +1166,6 @@ describe("refusalFailbackDecision", () => {
       recordReceipt: true,
     },
     {
-      name: "custom target model in catalog (cursor isCustom:true gpt-5-my-local-alias) fails closed",
-      overrides: {
-        settings: {
-          ...baseSettings,
-          refusalFailback: {
-            enabled: true,
-            target: { instanceId: cursorInstance, model: "gpt-5-my-local-alias" },
-            enabledAt: enabledAtIso,
-          },
-        },
-      },
-      expectedReasonPart: "could not determine verified upstream vendor for failback target",
-      recordReceipt: true,
-    },
-    {
-      name: "source model absent from provider catalog fails closed",
-      overrides: {
-        providers: baseProviders.map((provider) =>
-          provider.instanceId === claudeInstance ? { ...provider, models: [] } : provider,
-        ),
-      },
-      expectedReasonPart: "could not determine verified upstream vendor for refusing provider",
-      recordReceipt: true,
-    },
-    {
       name: "target provider status is error with unknown auth (stops deferring and records skip)",
       overrides: {
         providers: baseProviders.map((provider) =>
@@ -1023,54 +1175,6 @@ describe("refusalFailbackDecision", () => {
         ),
       },
       expectedReasonPart: "target provider",
-      recordReceipt: true,
-    },
-    {
-      name: "source instance has ANTHROPIC_BASE_URL override (fails closed on vendor)",
-      overrides: {
-        settings: {
-          ...baseSettings,
-          providerInstances: {
-            ...baseSettings.providerInstances,
-            [claudeInstance]: {
-              driver: claudeDriver,
-              enabled: true,
-              environment: [
-                {
-                  name: ProviderInstanceEnvironmentVariableName.make("ANTHROPIC_BASE_URL"),
-                  value: "https://proxy.example.com",
-                  sensitive: false,
-                },
-              ],
-            },
-          },
-        } as typeof DEFAULT_SERVER_SETTINGS,
-      },
-      expectedReasonPart: "could not determine verified upstream vendor for refusing provider",
-      recordReceipt: true,
-    },
-    {
-      name: "target instance has OPENAI_BASE_URL override (fails closed on vendor)",
-      overrides: {
-        settings: {
-          ...baseSettings,
-          providerInstances: {
-            ...baseSettings.providerInstances,
-            [codexInstance]: {
-              driver: codexDriver,
-              enabled: true,
-              environment: [
-                {
-                  name: ProviderInstanceEnvironmentVariableName.make("OPENAI_BASE_URL"),
-                  value: "https://proxy.example.com/v1",
-                  sensitive: false,
-                },
-              ],
-            },
-          },
-        } as typeof DEFAULT_SERVER_SETTINGS,
-      },
-      expectedReasonPart: "could not determine verified upstream vendor for failback target",
       recordReceipt: true,
     },
     {
@@ -1085,7 +1189,7 @@ describe("refusalFailbackDecision", () => {
           },
         },
       },
-      expectedReasonPart: "could not determine verified upstream vendor for failback target",
+      expectedReasonPart: "does not offer canonical model",
       recordReceipt: true,
     },
   ])("skips when $name", ({ overrides, expectedReasonPart, recordReceipt }) => {
@@ -1103,6 +1207,18 @@ describe("refusalFailbackDispatchIssue", () => {
 
   it("returns null when thread, source run, and settings remain eligible", () => {
     expect(refusalFailbackDispatchIssue(makeProjection(), runId, at, validConfig)).toBeNull();
+  });
+
+  it("rejects when the thread model changed before lock acquisition", () => {
+    const issue = refusalFailbackDispatchIssue(
+      makeProjection({
+        thread: { modelSelection: { instanceId: claudeInstance, model: "claude-sonnet-5-5" } },
+      }),
+      runId,
+      at,
+      validConfig,
+    );
+    expect(issue).toContain("Thread model changed");
   });
 
   it("rejects when a newer run was dispatched concurrently", () => {
@@ -1151,7 +1267,7 @@ interface RuntimeMember {
   readonly enabled?: boolean;
   readonly disableOnUsageLimit?: boolean;
   readonly usageLimitDisabled?: { readonly at: string; readonly message: string };
-  readonly failure?: OrchestrationV2ProviderFailure;
+  failure?: OrchestrationV2ProviderFailure;
 }
 
 const layerPlatform = Layer.merge(
@@ -1783,6 +1899,86 @@ describe("RefusalFailbackWorker runtime integration", () => {
   );
 
   effectIt.live(
+    "same-instance failback starts a new provider session with prior context via handoff",
+    () =>
+      Effect.gen(function* () {
+        const bootEnabledAt = DateTime.formatIso(
+          DateTime.subtract(yield* DateTime.now, { minutes: 1 }),
+        );
+        const claudeMember: RuntimeMember = {
+          driver: claudeDriver,
+          models: ["claude-opus-5-5", "claude-sonnet-5-5"],
+        };
+        const result = yield* runFailbackRuntime(
+          { [claudeInstance]: claudeMember },
+          {
+            refusalFailback: {
+              enabled: true,
+              target: { instanceId: claudeInstance, model: "claude-sonnet-5-5" },
+              enabledAt: bootEnabledAt,
+            },
+          },
+          () =>
+            Effect.gen(function* () {
+              const tid = yield* startUserThread("same-instance-handoff", sourceSelection);
+              yield* awaitThread(tid, isSettledRuns(1));
+              const send = (suffix: string, text: string) =>
+                ThreadManagement.ThreadManagementService.use((threads) =>
+                  threads.dispatch({
+                    type: "message.dispatch",
+                    commandId: CommandId.make(`same-instance-handoff:send:${suffix}`),
+                    messageId: MessageId.make(`same-instance-handoff:send:${suffix}`),
+                    threadId: tid,
+                    text,
+                    attachments: [],
+                    dispatchMode: { type: "start_immediately" },
+                    createdBy: "user",
+                    creationSource: "web",
+                  }),
+                );
+              yield* send("2", "Outline how copy-on-write pages are tracked.");
+              yield* awaitThread(tid, isSettledRuns(2));
+              yield* send("3", "Describe how a mutex avoids priority inversion.");
+              yield* awaitThread(tid, isSettledRuns(3));
+              yield* send("4", "Summarize the difference between softirqs and tasklets.");
+              yield* awaitThread(tid, isSettledRuns(4));
+              claudeMember.failure = claudeSafetyFailure;
+              yield* send("5", "Refused follow-up without file changes.");
+              const projection = yield* awaitThread(tid, isSettledRuns(6));
+              const failedRun = projection.runs[4]!;
+              const failbackRun = projection.runs[5]!;
+              const failedThread = projection.providerThreads.find(
+                (thread) => thread.id === failedRun.providerThreadId,
+              );
+              const failbackThread = projection.providerThreads.find(
+                (thread) => thread.id === failbackRun.providerThreadId,
+              );
+              const handoff = projection.contextHandoffs.find(
+                (candidate) => candidate.targetRunId === failbackRun.id,
+              );
+              return { failedRun, failbackRun, failedThread, failbackThread, handoff };
+            }),
+        );
+        expect(result.failbackRun.freshContext).toBeUndefined();
+        expect(result.failbackRun.providerThreadId).not.toBe(result.failedRun.providerThreadId);
+        expect(result.failbackThread?.providerSessionId).not.toBe(
+          result.failedThread?.providerSessionId,
+        );
+        expect(result.handoff).toBeDefined();
+        expect(result.failbackRun.contextHandoffId).toBe(result.handoff?.id);
+        expect(result.handoff?.summaryText).toContain(
+          "Explain how memory protection works in this kernel module.",
+        );
+        expect(result.handoff?.summaryText).toContain(
+          "Outline how copy-on-write pages are tracked.",
+        );
+        expect(result.handoff?.summaryText).not.toContain(
+          "Refused follow-up without file changes.",
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  effectIt.live(
     "revalidates thread state and settings under Orchestrator lock and refuses pool substitution when target is spent",
     () =>
       Effect.gen(function* () {
@@ -1919,7 +2115,7 @@ describe("RefusalFailbackWorker runtime integration", () => {
   );
 
   effectIt.live(
-    "persists skip rationale receipt when target vendor is indeterminate and dispatches no run",
+    "persists skip rationale receipt when target model is not offered and dispatches no run",
     () =>
       Effect.gen(function* () {
         const receiptWritten = yield* Deferred.make<CommandId>();
@@ -1941,7 +2137,7 @@ describe("RefusalFailbackWorker runtime integration", () => {
           {
             refusalFailback: {
               enabled: true,
-              target: { instanceId: openCodeInstance, model: "uni/medium-gpt" },
+              target: { instanceId: openCodeInstance, model: "missing-model" },
               enabledAt: bootEnabledAt,
             },
             onRejectedReceipt: (commandId) =>
@@ -1949,7 +2145,7 @@ describe("RefusalFailbackWorker runtime integration", () => {
           },
           () =>
             Effect.gen(function* () {
-              const tid = yield* startUserThread("indeterminate", sourceSelection);
+              const tid = yield* startUserThread("missing-model", sourceSelection);
               const projection = yield* awaitThread(tid, isSettledRuns(1));
               const commandId = yield* Deferred.await(receiptWritten);
               const receipt = yield* CommandReceiptStore.CommandReceiptStoreV2.use((store) =>
@@ -1966,7 +2162,7 @@ describe("RefusalFailbackWorker runtime integration", () => {
         expect(Option.isSome(result.receipt)).toBe(true);
         if (Option.isSome(result.receipt)) {
           expect(result.receipt.value.status).toBe("rejected");
-          expect(result.receipt.value.error).toContain("verified upstream vendor");
+          expect(result.receipt.value.error).toContain("does not offer canonical model");
         }
       }),
   );
