@@ -67,15 +67,15 @@ function isPreferredBindingForLead(candidate: LeadBinding, current: LeadBinding)
 /**
  * Validates that every binding and edge emitted by `environmentId` is owned by that environment,
  * preventing one connected server from injecting supervision records for another environment.
+ * A binding it homes may target a thread elsewhere (a mirror of a lead on a linked environment);
+ * that says what this environment supervises, never that the target thread is a lead.
  */
 export function filterAuthoritativeLeadSnapshot(
   environmentId: EnvironmentId,
   snapshot: LeadSupervisionSnapshot,
 ): LeadSupervisionSnapshot {
   const bindings = snapshot.bindings.filter(
-    (binding) =>
-      binding.lead.homeEnvironmentId === environmentId &&
-      binding.target.environmentId === environmentId,
+    (binding) => binding.lead.homeEnvironmentId === environmentId,
   );
   const edges = snapshot.edges.filter((edge) => {
     if (edge.parent !== null && edge.parent.homeEnvironmentId !== environmentId) return false;
@@ -144,6 +144,10 @@ function mergeLeadSupervisionSnapshots(
   };
 }
 
+/**
+ * The binding that makes `ref` a lead. Only the thread's own environment can say so: a mirror
+ * binding homed elsewhere never gives lead status to a thread its environment did not bind.
+ */
 export function findActiveLeadBindingForThread(
   snapshot: LeadSupervisionSnapshot,
   ref: ScopedThreadRef,
@@ -152,6 +156,7 @@ export function findActiveLeadBindingForThread(
   for (const binding of latestBindingsByLeadKey(snapshot).values()) {
     if (
       binding.state === "active" &&
+      binding.lead.homeEnvironmentId === ref.environmentId &&
       binding.target.environmentId === ref.environmentId &&
       binding.target.threadId === ref.threadId
     ) {
@@ -163,6 +168,31 @@ export function findActiveLeadBindingForThread(
   return active;
 }
 
+/**
+ * Active bindings homed on other environments that point at `ref`: each is that environment's
+ * stand-in for this thread, and parents what it supervises there. Callers use them only for a
+ * thread `findActiveLeadBindingForThread` already calls a lead.
+ */
+export function findMirrorLeadBindingsForThread(
+  snapshot: LeadSupervisionSnapshot,
+  ref: ScopedThreadRef,
+): ReadonlyArray<LeadBinding> {
+  const mirrors: Array<{ readonly key: string; readonly binding: LeadBinding }> = [];
+  for (const [key, binding] of latestBindingsByLeadKey(snapshot)) {
+    if (
+      binding.state === "active" &&
+      binding.lead.homeEnvironmentId !== ref.environmentId &&
+      binding.target.environmentId === ref.environmentId &&
+      binding.target.threadId === ref.threadId
+    ) {
+      mirrors.push({ key, binding });
+    }
+  }
+  return mirrors
+    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+    .map((entry) => entry.binding);
+}
+
 export function findActiveBindingByLeadRef(
   snapshot: LeadSupervisionSnapshot,
   lead: LeadRef,
@@ -171,7 +201,8 @@ export function findActiveBindingByLeadRef(
   return latest !== undefined && latest.state === "active" ? latest : null;
 }
 
-function findSupervisorEdgeForThread(
+/** The edge that puts `ref` under a parent lead, as a worker or as the lead bound to it. */
+export function findSupervisorEdgeForThread(
   snapshot: LeadSupervisionSnapshot,
   ref: ScopedThreadRef,
 ): SupervisionEdge | null {

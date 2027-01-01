@@ -47,8 +47,7 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useEnvironmentServerConfig, useProjects, useQuietThreadShell } from "../../state/entities";
 import {
   deriveLeadWorkersProjection,
-  leadWorkerFreshnessLabel,
-  leadWorkerHealthLabel,
+  leadWorkerRowDetails,
   type LeadWorkerGroupBucket,
   type LeadWorkerHealth,
   type LeadWorkerRow,
@@ -386,14 +385,7 @@ function LeadWorkersGroupsList(props: {
           row.ref !== null && row.projectId !== null
             ? (props.projectsByKey.get(`${row.ref.environmentId}:${row.projectId}`) ?? null)
             : null;
-        const freshness = leadWorkerFreshnessLabel(row.freshness, m);
-        const metaParts = [
-          leadWorkerHealthLabel(row.health, m),
-          ...(host ? [host] : []),
-          ...(project ? [project] : []),
-          ...(row.modelLabel ? [row.modelLabel] : []),
-          ...(freshness ? [freshness] : []),
-        ];
+        const metaParts = leadWorkerRowDetails(row, { host, project }, m);
         return (
           <View
             key={item.key}

@@ -16,6 +16,8 @@ Open the assignment in the destination project to review the result or send a fo
 
 The Orchestrator card shows the current access mode and any change pending for your next message. Choose **Details** or type `/orchestrator` to check access and supervised workers. The command runs locally. You can dismiss the card for the session. It returns when you start a fresh session with `/clear` on providers that support it.
 
+A supervised thread shows **Supervised by** above its composer, listing the threads that oversee it from the top down. Select one to open it, including one on a linked machine. A request waiting in a supervised thread also names that thread; select the name to open it.
+
 Turning off the Lab removes the top entry and stops new project dispatches. Existing work continues, and turning it back on returns you to the same conversation.
 
 ## Two kinds of subagents

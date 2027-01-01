@@ -13,25 +13,62 @@ import { useMessages } from "../../i18n/messages.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { threadEnvironment } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { AgentRequestCard } from "./AgentRequestCards.tsx";
 import { openMcpSignInSheet } from "./McpSignInSheet.tsx";
 import { Card, PendingApprovalCard, PendingUserInputCard } from "./RequestCards.tsx";
 
+type OpenRequestingThread = (card: ScopedLeadPendingCard) => void;
+
+/** Names the thread that asked, and opens it. */
+function CardTitle(props: {
+  readonly title: string;
+  readonly fontSize?: number;
+  readonly inset?: boolean;
+  readonly onOpen: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={props.onOpen}
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        alignSelf: "flex-start",
+        gap: 4,
+        paddingLeft: props.inset === false ? 0 : 4,
+      }}
+    >
+      <Text
+        fontSize={props.fontSize ?? 13}
+        fontWeight="bold"
+        color={theme.foreground}
+        layout={{ flexShrink: 1 }}
+      >
+        {props.title}
+      </Text>
+      <Icon name="chevron.right" size={10} color={theme.iconSubtle} />
+    </Pressable>
+  );
+}
+
 function ScopedApprovalCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "approval" }>;
   readonly onInteract: () => void;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
-  const theme = useTheme();
   const m = useMessages();
   const { card, onInteract } = props;
   const targetRef = { environmentId: card.target.environmentId, threadId: card.target.threadId };
   const canOperate = useEnvironmentScope(targetRef.environmentId, AuthOrchestrationOperateScope);
   return (
     <View layout={{ gap: 6 }}>
-      <Text fontSize={13} fontWeight="bold" color={theme.foreground} layout={{ paddingLeft: 4 }}>
-        {m(msg`Approval from ${{ title: card.title }}`)}
-      </Text>
+      <CardTitle
+        title={m(msg`Approval from ${{ title: card.title }}`)}
+        onOpen={() => props.onOpenThread(card)}
+      />
       <PendingApprovalCard
         threadRef={targetRef}
         approval={card.approval}
@@ -45,17 +82,18 @@ function ScopedApprovalCard(props: {
 function ScopedQuestionCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "question" }>;
   readonly onInteract: () => void;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
-  const theme = useTheme();
   const m = useMessages();
   const { card, onInteract } = props;
   const targetRef = { environmentId: card.target.environmentId, threadId: card.target.threadId };
   const canOperate = useEnvironmentScope(targetRef.environmentId, AuthOrchestrationOperateScope);
   return (
     <View layout={{ gap: 6 }}>
-      <Text fontSize={13} fontWeight="bold" color={theme.foreground} layout={{ paddingLeft: 4 }}>
-        {m(msg`Question from ${{ title: card.title }}`)}
-      </Text>
+      <CardTitle
+        title={m(msg`Question from ${{ title: card.title }}`)}
+        onOpen={() => props.onOpenThread(card)}
+      />
       <PendingUserInputCard
         threadRef={targetRef}
         request={card.question}
@@ -71,8 +109,8 @@ function ScopedQuestionCard(props: {
 function ScopedSecretCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "secret" }>;
   readonly onInteract: () => void;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
-  const theme = useTheme();
   const m = useMessages();
   const { card, onInteract } = props;
   const projectedItem: OrchestrationV2ProjectedTurnItem = {
@@ -84,9 +122,10 @@ function ScopedSecretCard(props: {
   };
   return (
     <View layout={{ gap: 6 }}>
-      <Text fontSize={13} fontWeight="bold" color={theme.foreground} layout={{ paddingLeft: 4 }}>
-        {m(msg`Secret requested by ${{ title: card.title }}`)}
-      </Text>
+      <CardTitle
+        title={m(msg`Secret requested by ${{ title: card.title }}`)}
+        onOpen={() => props.onOpenThread(card)}
+      />
       <AgentRequestCard
         environmentId={card.target.environmentId}
         projectedItem={projectedItem}
@@ -99,6 +138,7 @@ function ScopedSecretCard(props: {
 function ScopedSignInCard(props: {
   readonly card: Extract<ScopedLeadPendingCard, { readonly kind: "sign-in" }>;
   readonly onInteract: () => void;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -108,9 +148,12 @@ function ScopedSignInCard(props: {
   );
   return (
     <Card>
-      <Text fontSize={14} fontWeight="bold" color={theme.foreground}>
-        {m(msg`Sign-in needed by ${{ title: card.title }}`)}
-      </Text>
+      <CardTitle
+        title={m(msg`Sign-in needed by ${{ title: card.title }}`)}
+        fontSize={14}
+        inset={false}
+        onOpen={() => props.onOpenThread(card)}
+      />
       <Text fontSize={13} color={theme.muted}>
         {canSignIn
           ? m(msg`Sign in to ${{ server: card.server }} to let the worker continue.`)
@@ -138,6 +181,7 @@ function ScopedSignInCard(props: {
 
 export function LeadPendingRequests(props: {
   readonly cards: ReadonlyArray<ScopedLeadPendingCard>;
+  readonly onOpenThread: OpenRequestingThread;
 }) {
   const [stickyOrder, setStickyOrder] = useState<{
     readonly interactedKey: string | null;
@@ -167,13 +211,41 @@ export function LeadPendingRequests(props: {
         };
         switch (card.kind) {
           case "approval":
-            return <ScopedApprovalCard key={card.key} card={card} onInteract={interact} />;
+            return (
+              <ScopedApprovalCard
+                key={card.key}
+                card={card}
+                onInteract={interact}
+                onOpenThread={props.onOpenThread}
+              />
+            );
           case "question":
-            return <ScopedQuestionCard key={card.key} card={card} onInteract={interact} />;
+            return (
+              <ScopedQuestionCard
+                key={card.key}
+                card={card}
+                onInteract={interact}
+                onOpenThread={props.onOpenThread}
+              />
+            );
           case "secret":
-            return <ScopedSecretCard key={card.key} card={card} onInteract={interact} />;
+            return (
+              <ScopedSecretCard
+                key={card.key}
+                card={card}
+                onInteract={interact}
+                onOpenThread={props.onOpenThread}
+              />
+            );
           case "sign-in":
-            return <ScopedSignInCard key={card.key} card={card} onInteract={interact} />;
+            return (
+              <ScopedSignInCard
+                key={card.key}
+                card={card}
+                onInteract={interact}
+                onOpenThread={props.onOpenThread}
+              />
+            );
         }
       })}
     </>

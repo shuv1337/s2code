@@ -20,6 +20,7 @@ import {
   threadMessageJumpStep,
 } from "@t3tools/client-runtime/thread-message-jump";
 import { iosThreadMenuTitle } from "@t3tools/client-runtime/mobile-thread-title";
+import { orchestratorWorkersTitle } from "@t3tools/client-runtime/state/orchestrator-status";
 import { isProjectOrchestrator } from "@t3tools/client-runtime/state/project-orchestration";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
@@ -178,6 +179,7 @@ import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
+import { LeadBreadcrumbs } from "./LeadBreadcrumbs.tsx";
 import { OrchestratorStatusCard } from "./OrchestratorStatus.tsx";
 import { Composer, insertComposerCitation, useQueuedDictationSend } from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
@@ -489,7 +491,10 @@ function useSyncingMessages(threadRef: ScopedThreadRef, hasDetail: boolean) {
   return checkingIn && shown;
 }
 
-function NitroLeadStatusBar(props: { readonly threadRef: ScopedThreadRef }) {
+function NitroLeadStatusBar(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onOpenWorkers: () => void;
+}) {
   const theme = useTheme();
   const m = useMessages();
   const key = scopedThreadKey(props.threadRef);
@@ -545,6 +550,13 @@ function NitroLeadStatusBar(props: { readonly threadRef: ScopedThreadRef }) {
       >
         {status?.label ?? m(msg("Quiet lead view"))}
       </Text>
+      {workers.totalCount > 0 ? (
+        <Pressable onPress={props.onOpenWorkers}>
+          <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+            {m(orchestratorWorkersTitle)}
+          </Text>
+        </Pressable>
+      ) : null}
       {collapsed || showFullActivity ? (
         <Pressable
           onPress={() =>
@@ -1406,7 +1418,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             environmentId={environmentId}
           />
         ) : null}
-        <NitroLeadStatusBar threadRef={threadRef} />
+        <LeadBreadcrumbs threadRef={threadRef} />
+        <NitroLeadStatusBar threadRef={threadRef} onOpenWorkers={openAgents} />
         <ChildThreadApprovals threadRef={threadRef} />
         {guestShare !== null ? (
           <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
@@ -1455,6 +1468,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       hasSubagents,
       hideAccessory,
       missingWorkspace,
+      openAgents,
       openThreadReview,
       runControls.queuedCount,
       shell,
@@ -1568,7 +1582,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             }}
           >
             <ThreadHandoffCard thread={shell} />
-            <NitroLeadStatusBar threadRef={threadRef} />
+            <LeadBreadcrumbs threadRef={threadRef} />
+            <NitroLeadStatusBar threadRef={threadRef} onOpenWorkers={openAgents} />
             <ChildThreadApprovals threadRef={threadRef} />
             <ProviderSubagentBar
               provider={providerSubagentProvider}

@@ -180,6 +180,7 @@ const leadPresentation = createLeadPendingRequestAtoms({
 
 export const leadPendingCardsAtom = leadPresentation.pendingCardsAtom;
 export const leadWorkersAtom = leadPresentation.workersAtom;
+export const leadBreadcrumbsAtom = leadPresentation.breadcrumbsAtom;
 export const leadFullActivityStore = createLeadFullActivityStore("mobile-lead-show-full-activity");
 
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.

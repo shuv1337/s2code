@@ -312,6 +312,7 @@ const leadPresentation = createLeadPendingRequestAtoms({
 
 export const leadPendingCardsAtom = leadPresentation.pendingCardsAtom;
 export const leadWorkersAtom = leadPresentation.workersAtom;
+export const leadBreadcrumbsAtom = leadPresentation.breadcrumbsAtom;
 export const leadFullActivityStore = createLeadFullActivityStore("nitro-lead-show-full-activity");
 
 const NO_PROJECT = Atom.make<EnvironmentProject | null>(null);

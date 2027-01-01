@@ -124,6 +124,7 @@ const leadPresentation = createLeadPendingRequestAtoms({
 
 export const leadPendingCardsAtom = leadPresentation.pendingCardsAtom;
 export const leadWorkersAtom = leadPresentation.workersAtom;
+export const leadBreadcrumbsAtom = leadPresentation.breadcrumbsAtom;
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(
   Atom.withLabel("web-environment-thread:empty"),

@@ -11,6 +11,7 @@ import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-rean
 
 import { childThreadApprovalsAtom, leadPendingCardsAtom } from "../../state/threads";
 import { LeadPendingRequests } from "./LeadPendingRequests";
+import { useOpenThreadLink } from "./useOpenThreadLink";
 
 export function ChildThreadApprovals({
   threadRef,
@@ -24,6 +25,7 @@ export function ChildThreadApprovals({
   const leadCards = useAtomValue(leadPendingCardsAtom(threadRef));
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
+  const openThread = useOpenThreadLink(threadRef?.environmentId ?? null);
 
   if (leadCards.length === 0 && approvals.length === 0) return null;
 
@@ -63,7 +65,16 @@ export function ChildThreadApprovals({
   return (
     <Animated.View style={heightStyle} className="overflow-hidden">
       <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flexShrink: 1 }}>
-        <LeadPendingRequests cards={cards} iconColor={iconColor} />
+        <LeadPendingRequests
+          cards={cards}
+          iconColor={iconColor}
+          onOpenThread={(card) =>
+            openThread(
+              { environmentId: card.target.environmentId, threadId: card.target.threadId },
+              card.title,
+            )
+          }
+        />
       </ScrollView>
     </Animated.View>
   );

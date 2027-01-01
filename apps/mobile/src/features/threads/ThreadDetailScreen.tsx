@@ -5,6 +5,7 @@ import {
 import { OrchestratorStatusCard } from "./OrchestratorStatus";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { LeadBreadcrumbs } from "./LeadBreadcrumbs";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -205,6 +206,7 @@ import {
   deriveLeadStatus,
   selectLeadConversation,
 } from "@t3tools/client-runtime/state/lead-presentation";
+import { orchestratorWorkersTitle } from "@t3tools/client-runtime/state/orchestrator-status";
 import {
   environmentThreadDetails,
   environmentThreadShells,
@@ -507,6 +509,7 @@ const selectHasCompactableMessage = (rows: ReadonlyArray<ThreadStructureVisibleT
 function MobileLeadStatusBar(props: {
   readonly threadRef: ScopedThreadRef | null;
   readonly threadKey: string;
+  readonly onOpenWorkers: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -545,6 +548,17 @@ function MobileLeadStatusBar(props: {
       >
         {status?.label ?? gt`Quiet lead view`}
       </Text>
+      {workers.totalCount > 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={props.onOpenWorkers}
+          className="px-1.5 py-0.5"
+        >
+          <Text className="font-t3-medium text-xs text-foreground">
+            {m(orchestratorWorkersTitle)}
+          </Text>
+        </Pressable>
+      ) : null}
       {collapsed || showFullActivity ? (
         <Pressable
           accessibilityRole="button"
@@ -1915,6 +1929,18 @@ function ThreadDetailBody(
     feedTouchStartRef.current = null;
   };
 
+  const openAgents = () => {
+    Keyboard.dismiss();
+    if (props.onOpenAgentsInspector) {
+      props.onOpenAgentsInspector();
+      return;
+    }
+    navigation.navigate("ThreadAgents", {
+      environmentId: props.environmentId,
+      threadId: props.selectedThread.id,
+    });
+  };
+
   const feedProps = {
     toolCallVisibility,
     foldBackgroundUpdates,
@@ -1924,19 +1950,7 @@ function ThreadDetailBody(
     detailRef: props.selectedThreadDetailRef,
     workspaceRoot: props.threadCwd,
     childThreadInputs,
-    onOpenAgents: hasSubagents
-      ? () => {
-          Keyboard.dismiss();
-          if (props.onOpenAgentsInspector) {
-            props.onOpenAgentsInspector();
-            return;
-          }
-          navigation.navigate("ThreadAgents", {
-            environmentId: props.environmentId,
-            threadId: props.selectedThread.id,
-          });
-        }
-      : undefined,
+    onOpenAgents: hasSubagents ? openAgents : undefined,
     pendingHandoff: props.pendingHandoff,
     statusLines,
     footer: props.missingWorkspace ? (
@@ -2148,17 +2162,7 @@ function ThreadDetailBody(
                     showScrollToEnd={showScrollToEndButton}
                     onScrollToEnd={handleScrollToEnd}
                     agents={agentsSegment}
-                    onOpenAgents={() => {
-                      Keyboard.dismiss();
-                      if (props.onOpenAgentsInspector) {
-                        props.onOpenAgentsInspector();
-                        return;
-                      }
-                      navigation.navigate("ThreadAgents", {
-                        environmentId: props.environmentId,
-                        threadId: props.selectedThread.id,
-                      });
-                    }}
+                    onOpenAgents={openAgents}
                     queuedCount={queuedCount}
                     onOpenQueue={() => {
                       Keyboard.dismiss();
@@ -2210,9 +2214,11 @@ function ThreadDetailBody(
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
                     />
+                    <LeadBreadcrumbs threadRef={props.selectedThreadDetailRef} />
                     <MobileLeadStatusBar
                       threadRef={props.selectedThreadDetailRef}
                       threadKey={selectedThreadKey}
+                      onOpenWorkers={openAgents}
                     />
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}

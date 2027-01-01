@@ -37,15 +37,20 @@ import {
   filterAuthoritativeLeadSnapshot,
   findActiveBindingByLeadRef,
   findActiveLeadBindingForThread,
+  findMirrorLeadBindingsForThread,
 } from "./leadSupervision.ts";
 import {
   classifyLeadWorkerHealth,
   createLeadPendingRequestAtoms,
+  deriveLeadBreadcrumbs,
   deriveLeadRowSubtitle,
   deriveLeadStatus,
   deriveLeadWorkersProjection,
   extractThreadPendingCards,
   LEAD_WORKER_HEALTH_GROUPS,
+  leadBreadcrumbTitle,
+  leadWorkerRowDetails,
+  leadWorkerStatusLabel,
   orderStickyPendingCards,
   reconcileStickyPendingCards,
   scopedPendingCardKey,
@@ -204,7 +209,9 @@ describe("leadSupervision capability gating", () => {
       targetThreadId: WORKER_1,
       generation: 1,
     });
-    const forgedCrossTargetBinding = makeBinding({
+    // Homed here and pointing at another environment's thread: a mirror, kept, and never a
+    // claim that the remote thread is a lead.
+    const mirrorBinding = makeBinding({
       homeEnvironmentId: ENV_A,
       leadId: "lead-cross",
       role: "lead",
@@ -214,7 +221,7 @@ describe("leadSupervision capability gating", () => {
       generation: 1,
     });
     const filtered = filterAuthoritativeLeadSnapshot(ENV_A, {
-      bindings: [validBinding, forgedRemoteBinding, forgedCrossTargetBinding],
+      bindings: [validBinding, forgedRemoteBinding, mirrorBinding],
       edges: [
         {
           child: { kind: "worker", environmentId: ENV_A, projectId: PROJ_A, threadId: WORKER_1 },
@@ -232,7 +239,10 @@ describe("leadSupervision capability gating", () => {
         },
       ],
     });
-    expect(filtered.bindings).toEqual([validBinding]);
+    expect(filtered.bindings).toEqual([validBinding, mirrorBinding]);
+    expect(
+      findActiveLeadBindingForThread(filtered, { environmentId: ENV_B, threadId: WORKER_2 }),
+    ).toBeNull();
     expect(filtered.edges).toHaveLength(1);
     expect(filtered.edges[0]?.child).toMatchObject({ environmentId: ENV_A, threadId: WORKER_1 });
 
@@ -1730,5 +1740,215 @@ describe("scoped pending cards and sticky ordering", () => {
     expect(
       registry.get(atoms.pendingCardsAtom({ environmentId: ENV_A, threadId: PM_THREAD })),
     ).toHaveLength(4);
+  });
+});
+
+describe("cross-host mirror leads", () => {
+  const SHARK_THREAD = ThreadId.make("thread-shark");
+  const BOT_WORKER = ThreadId.make("thread-bot-worker");
+  const UNBOUND_THREAD = ThreadId.make("thread-unbound");
+  const edge = (
+    child: SupervisionEdge["child"],
+    parent: SupervisionEdge["parent"],
+    revision = 1,
+  ): SupervisionEdge => ({
+    child,
+    parent,
+    revision: NonNegativeInt.make(revision),
+    ownership: "adopted",
+    changedAt: IsoDateTime.make("2026-12-30T10:00:00.000Z"),
+  });
+
+  // shuvdev binds the PM thread. shuvbot mirrors it as its own `lead-pm`, and supervises its
+  // SHark lead and that lead's worker under the mirror.
+  const devPm = makeBinding({
+    homeEnvironmentId: ENV_A,
+    leadId: "lead-pm",
+    role: "pm",
+    targetEnvironmentId: ENV_A,
+    targetProjectId: PROJ_A,
+    targetThreadId: PM_THREAD,
+  });
+  const botPmMirror = makeBinding({
+    homeEnvironmentId: ENV_B,
+    leadId: "lead-pm",
+    role: "pm",
+    targetEnvironmentId: ENV_A,
+    targetProjectId: PROJ_A,
+    targetThreadId: PM_THREAD,
+  });
+  const botShark = makeBinding({
+    homeEnvironmentId: ENV_B,
+    leadId: "lead-shark",
+    role: "lead",
+    targetEnvironmentId: ENV_B,
+    targetProjectId: PROJ_B,
+    targetThreadId: SHARK_THREAD,
+  });
+  // shuvbot also claims an unbound shuvdev thread as the home of one of its leads.
+  const botMirrorOfUnbound = makeBinding({
+    homeEnvironmentId: ENV_B,
+    leadId: "lead-claim",
+    role: "lead",
+    targetEnvironmentId: ENV_A,
+    targetProjectId: PROJ_A,
+    targetThreadId: UNBOUND_THREAD,
+  });
+  const botWorker = {
+    kind: "worker",
+    environmentId: ENV_B,
+    projectId: PROJ_B,
+    threadId: BOT_WORKER,
+  } as const;
+  const snapshot: LeadSupervisionSnapshot = {
+    bindings: [
+      ...filterAuthoritativeLeadSnapshot(ENV_A, { bindings: [devPm], edges: [] }).bindings,
+      ...filterAuthoritativeLeadSnapshot(ENV_B, {
+        bindings: [botPmMirror, botShark, botMirrorOfUnbound],
+        edges: [],
+      }).bindings,
+    ],
+    edges: [
+      edge({ kind: "lead", lead: botShark.lead }, botPmMirror.lead),
+      edge(botWorker, botShark.lead),
+      edge({ kind: "lead", lead: botPmMirror.lead }, botMirrorOfUnbound.lead),
+    ],
+  };
+  const pmRef = { environmentId: ENV_A, threadId: PM_THREAD };
+  const unboundRef = { environmentId: ENV_A, threadId: UNBOUND_THREAD };
+  const shells = [
+    makeShell(ENV_A, PM_THREAD, { title: "PM" }),
+    makeShell(ENV_B, SHARK_THREAD, { title: "Lead: SHark" }),
+    makeShell(ENV_B, BOT_WORKER, {
+      status: "waiting",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-bot-1"),
+        kind: "command",
+        createdAt: DateTime.makeUnsafe("2026-12-30T10:05:00.000Z"),
+      },
+    }),
+  ];
+  const shellsByKey = new Map(
+    shells.map((shell) => [
+      threadKey({ environmentId: shell.environmentId, threadId: shell.id }),
+      shell,
+    ]),
+  );
+  const shellForRef = (ref: { environmentId: EnvironmentId; threadId: ThreadId }) =>
+    shellsByKey.get(threadKey(ref)) ?? null;
+
+  it("projects what a linked environment supervises under its mirror, and never makes a lead of a thread its own environment did not bind", () => {
+    expect(snapshot.bindings).toHaveLength(4);
+    expect(findActiveLeadBindingForThread(snapshot, pmRef)).toEqual(devPm);
+    expect(findMirrorLeadBindingsForThread(snapshot, pmRef)).toEqual([botPmMirror]);
+
+    const projection = deriveLeadWorkersProjection({
+      currentRef: pmRef,
+      snapshot,
+      shellsByKey,
+      freshnessByEnvironment: new Map([
+        [ENV_A, "current"],
+        [ENV_B, "stale"],
+      ]),
+    });
+    expect(
+      projection.rows.map((row) => [row.title, row.depth, row.ref?.environmentId, row.freshness]),
+    ).toEqual([
+      ["Lead: SHark", 0, ENV_B, "stale"],
+      [`Title ${BOT_WORKER}`, 1, ENV_B, "stale"],
+    ]);
+    expect(leadWorkerStatusLabel(projection.rows[1]!)).toBe("Needs input · Stale");
+    expect(
+      leadWorkerRowDetails(
+        { ...projection.rows[1]!, modelLabel: null },
+        { host: "shuvbot", project: null },
+      ),
+    ).toEqual(["Needs input", "1 request", "shuvbot", "Stale"]);
+
+    // A remote mirror alone gives the local thread no lead status, workers or requests.
+    expect(findActiveLeadBindingForThread(snapshot, unboundRef)).toBeNull();
+    const unbound = deriveLeadWorkersProjection({ currentRef: unboundRef, snapshot, shellsByKey });
+    expect(unbound.leadBinding).toBeNull();
+    expect(unbound.hasSupervisedEdges).toBe(false);
+    expect(unbound.rows).toEqual([]);
+
+    const atoms = createLeadPendingRequestAtoms({
+      mergedSnapshotAtom: Atom.make(snapshot),
+      childThreadInputsAtom: () => Atom.make([]),
+      quietThreadShellAtom: (ref) => Atom.make(shellForRef(ref)),
+      pendingRequestsAtom: (ref) =>
+        Atom.make<PendingThreadRequests | null>(
+          ref.threadId === BOT_WORKER
+            ? {
+                approvals: [
+                  {
+                    requestId: RuntimeRequestId.make("req-bot-1"),
+                    requestKind: "command",
+                    createdAt: "2026-12-30T10:05:00.000Z",
+                    detail: "run on shuvbot",
+                    responseCapability: "live",
+                  },
+                ],
+                userInputs: [],
+              }
+            : null,
+        ),
+      quietVisibleTurnItemsAtom: () => Atom.make([]),
+      freshnessByEnvironmentAtom: Atom.make(new Map()),
+      quietThreadShellsAtom: Atom.make(shells),
+    });
+    const registry = AtomRegistry.make();
+    expect(
+      registry
+        .get(atoms.pendingCardsAtom(pmRef))
+        .map((card) => [card.kind, card.target.environmentId, card.target.threadId]),
+    ).toEqual([["approval", ENV_B, BOT_WORKER]]);
+    expect(registry.get(atoms.pendingCardsAtom(unboundRef))).toEqual([]);
+    expect(registry.get(atoms.breadcrumbsAtom(unboundRef))).toEqual([]);
+    expect(
+      registry
+        .get(atoms.breadcrumbsAtom({ environmentId: ENV_B, threadId: BOT_WORKER }))
+        .map((crumb) => crumb.ref),
+    ).toEqual([unboundRef, pmRef, { environmentId: ENV_B, threadId: SHARK_THREAD }]);
+  });
+
+  it("derives the upward chain outermost first, across environments, and stops at a cycle", () => {
+    const crumbs = deriveLeadBreadcrumbs({
+      currentRef: { environmentId: ENV_B, threadId: BOT_WORKER },
+      snapshot: { ...snapshot, edges: snapshot.edges.slice(0, 2) },
+      shellForRef,
+      freshnessForEnvironment: (environmentId) => (environmentId === ENV_A ? "stale" : "current"),
+    });
+    expect(crumbs.map((crumb) => [leadBreadcrumbTitle(crumb), crumb.ref, crumb.freshness])).toEqual(
+      [
+        ["PM", pmRef, "stale"],
+        ["Lead: SHark", { environmentId: ENV_B, threadId: SHARK_THREAD }, "current"],
+      ],
+    );
+    expect(
+      deriveLeadBreadcrumbs({
+        currentRef: { environmentId: ENV_B, threadId: SHARK_THREAD },
+        snapshot,
+        shellForRef,
+        isThreadHidden: (ref) => ref.threadId === UNBOUND_THREAD,
+      }).map((crumb) => crumb.ref),
+    ).toEqual([pmRef]);
+    expect(deriveLeadBreadcrumbs({ currentRef: pmRef, snapshot, shellForRef })).toEqual([]);
+
+    // A parent lead whose thread is unknown or retired still names the chain, with nothing to open.
+    const retired: LeadSupervisionSnapshot = {
+      bindings: [botShark, { ...botPmMirror, state: "retired" }],
+      edges: [
+        edge({ kind: "lead", lead: botShark.lead }, botPmMirror.lead),
+        edge({ kind: "lead", lead: botPmMirror.lead }, botShark.lead),
+      ],
+    };
+    expect(
+      deriveLeadBreadcrumbs({
+        currentRef: { environmentId: ENV_B, threadId: SHARK_THREAD },
+        snapshot: retired,
+        shellForRef,
+      }).map((crumb) => [crumb.title, crumb.ref]),
+    ).toEqual([["lead-pm", null]]);
   });
 });

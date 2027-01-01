@@ -3,8 +3,7 @@ import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   deriveLeadWorkersProjection,
-  leadWorkerFreshnessLabel,
-  leadWorkerHealthLabel,
+  leadWorkerRowDetails,
   type LeadWorkerGroupBucket,
   type LeadWorkerHealth,
 } from "@t3tools/client-runtime/state/lead-presentation";
@@ -542,14 +541,7 @@ function NitroLeadWorkersSections(props: {
                 row.ref !== null && row.projectId !== null
                   ? (props.projectsByKey.get(`${row.ref.environmentId}:${row.projectId}`) ?? null)
                   : null;
-              const freshness = leadWorkerFreshnessLabel(row.freshness, m);
-              const metaParts = [
-                leadWorkerHealthLabel(row.health, m),
-                ...(host ? [host] : []),
-                ...(project ? [project] : []),
-                ...(row.modelLabel ? [row.modelLabel] : []),
-                ...(freshness ? [freshness] : []),
-              ];
+              const metaParts = leadWorkerRowDetails(row, { host, project }, m);
               return (
                 <View
                   key={row.key}
