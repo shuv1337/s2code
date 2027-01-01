@@ -40,6 +40,7 @@ import {
   findActiveLeadBindingForThread,
   findSupervisorEdgeForThread,
   latestBindingsByLeadKey,
+  linkEachOther,
   verifiedLeadMirrors,
   type LeadMirrorLinks,
   type LeadSupervisionFreshness,
@@ -669,6 +670,12 @@ function createSupervisedWalk(input: {
     if (list) list.push(edge);
     else edgesByParentLeadKey.set(key, [edge]);
   }
+  // Trust does not chain. A mirror deeper down counts only from a home the root's own
+  // environment also links both ways, however many verified links lead there.
+  const rootEnvironmentId = input.root.target.environmentId;
+  const rootLinks = (environmentId: EnvironmentId): boolean =>
+    environmentId === rootEnvironmentId ||
+    linkEachOther(input.mirrorLinks, rootEnvironmentId, environmentId);
   const visitedLeadKeys = new Set<string>();
   const seenThreadKeys = new Set<string>([threadKey(input.root.target)]);
   // Takes the thread for this walk, unless it is hidden or already taken.
@@ -714,7 +721,9 @@ function createSupervisedWalk(input: {
       const underMirror = parent?.underMirror === true;
       yield* edgesUnder(lead, underMirror);
       if (binding === null) return;
-      for (const mirror of mirrorsOf(binding)) yield* edgesUnder(mirror.lead, true);
+      for (const mirror of mirrorsOf(binding)) {
+        if (rootLinks(mirror.lead.homeEnvironmentId)) yield* edgesUnder(mirror.lead, true);
+      }
     },
   };
 }

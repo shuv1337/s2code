@@ -35,7 +35,9 @@ export type LeadMirrorLinks = ReadonlyMap<EnvironmentId, ReadonlySet<Environment
 
 const NO_LEAD_MIRROR_LINKS: LeadMirrorLinks = new Map();
 const NO_LEAD_MIRRORS: ReadonlyArray<LeadBinding> = [];
-const MIRROR_LINK_RECHECK_MS = 30_000;
+const LINK_NAMES_RECHECK_MS = 30_000;
+/** How long a verified answer stands with no fresh one to replace it, as when a re-read hangs. */
+const MIRROR_LINK_MAX_AGE_MS = 60_000;
 
 type LinkNamesResult = AsyncResult.AsyncResult<
   { readonly links: ReadonlyArray<{ readonly environmentId: EnvironmentId }> },
@@ -46,8 +48,10 @@ type LinkNamesResult = AsyncResult.AsyncResult<
 interface LinkSession {
   /** Only a read that settled at or after this restores trust; an older answer is another session's. */
   readonly startedAt: number;
-  /** Null until the environment answers in this session, and again once a read fails. */
+  /** Null until the environment answers in this session, and again once a read fails or ages out. */
   linked: ReadonlySet<EnvironmentId> | null;
+  /** When the read behind `linked` settled. */
+  verifiedAt: number;
 }
 
 type LeadSupervisionConfig = Pick<ServerConfig, "environment" | "managedPolicy">;
@@ -106,6 +110,18 @@ function rereadLinkNames(
   }, 0);
 }
 
+/** `threadKey` joins its parts with a NUL and escapes nothing, so an id holding one cannot be keyed. */
+const fitsScopedKey = (id: string): boolean => !id.includes("\u0000");
+
+/** Whether each of two environments said, in this session, that it links to the other. */
+export function linkEachOther(
+  links: LeadMirrorLinks | undefined,
+  left: EnvironmentId,
+  right: EnvironmentId,
+): boolean {
+  return links?.get(left)?.has(right) === true && links.get(right)?.has(left) === true;
+}
+
 function isPreferredBindingForLead(candidate: LeadBinding, current: LeadBinding): boolean {
   if (candidate.generation !== current.generation) {
     return candidate.generation > current.generation;
@@ -117,17 +133,21 @@ function isPreferredBindingForLead(candidate: LeadBinding, current: LeadBinding)
 }
 
 /**
- * Validates that every binding and edge emitted by `environmentId` is owned by that environment,
- * preventing one connected server from injecting supervision records for another environment.
- * A binding it homes may target a thread elsewhere (a mirror of a lead on a linked environment);
- * that says what this environment supervises, never that the target thread is a lead.
+ * Keeps only the bindings and edges `environmentId` owns, so no server injects records for
+ * another. A binding it homes may target a thread elsewhere (a mirror of a lead on a linked
+ * environment): that says what it supervises, never that the target thread is a lead. An id
+ * that cannot be keyed is dropped here, before any lookup can read it as another thread.
  */
 export function filterAuthoritativeLeadSnapshot(
   environmentId: EnvironmentId,
   snapshot: LeadSupervisionSnapshot,
 ): LeadSupervisionSnapshot {
   const bindings = snapshot.bindings.filter(
-    (binding) => binding.lead.homeEnvironmentId === environmentId,
+    ({ lead, target }) =>
+      lead.homeEnvironmentId === environmentId &&
+      fitsScopedKey(target.environmentId) &&
+      fitsScopedKey(target.projectId) &&
+      fitsScopedKey(target.threadId),
   );
   const edges = snapshot.edges.filter((edge) => {
     if (edge.parent !== null && edge.parent.homeEnvironmentId !== environmentId) return false;
@@ -136,7 +156,7 @@ export function filterAuthoritativeLeadSnapshot(
     }
     return edge.child.kind === "lead"
       ? edge.child.lead.homeEnvironmentId === environmentId
-      : edge.child.environmentId === environmentId;
+      : edge.child.environmentId === environmentId && fitsScopedKey(edge.child.threadId);
   });
   return bindings.length === snapshot.bindings.length && edges.length === snapshot.edges.length
     ? snapshot
@@ -240,8 +260,7 @@ export function verifiedLeadMirrors(
     if (
       binding.state !== "active" ||
       home === target.environmentId ||
-      links.get(target.environmentId)?.has(home) !== true ||
-      links.get(home)?.has(target.environmentId) !== true
+      !linkEachOther(links, target.environmentId, home)
     ) {
       continue;
     }
@@ -395,32 +414,45 @@ export function createLeadSupervisionAtoms(input: {
     get.addFinalizer(() => sessions.clear());
     return sessions;
   }).pipe(Atom.withLabel("lead-supervision:mirror-link-sessions"));
-  // Nobody pushes a link revoked or expired elsewhere, so the link names `mirrorLinksAtom` last
-  // asked for are read again while it has a reader. The timer is an atom of its own: the links
-  // rebuild with every snapshot, and a timer they owned would keep being put off.
-  let askedLinkNames: ReadonlySet<Atom.Atom<unknown>> = new Set();
-  const linkRecheckAtom = Atom.make((get) => {
-    const { registry } = get;
-    // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
-    const timer = setInterval(() => {
-      for (const atom of askedLinkNames) registry.refresh(atom);
-    }, MIRROR_LINK_RECHECK_MS);
-    get.addFinalizer(() => clearInterval(timer));
-  }).pipe(Atom.withLabel("lead-supervision:mirror-link-recheck"));
+  // Nobody pushes a link made, revoked or expired elsewhere, so an environment's link names are
+  // read again every 30 seconds while something here rests on them; a read still under way is
+  // left to finish. Each tick also wakes the readers, so a mirror can drop an answer grown too
+  // old. The timer is an atom of its own, so its readers rebuilding does not keep putting it off.
+  const linkRecheckAtomFamily = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): number => {
+      const namesAtom = input.links?.namesAtom({ environmentId, input: {} });
+      if (namesAtom === undefined) return 0;
+      const { registry } = get;
+      let ticks = 0;
+      // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
+      const timer = setInterval(() => {
+        if (!registry.get(namesAtom).waiting) registry.refresh(namesAtom);
+        ticks += 1;
+        get.setSelf(ticks);
+      }, LINK_NAMES_RECHECK_MS);
+      get.addFinalizer(() => clearInterval(timer));
+      return ticks;
+    }).pipe(Atom.withLabel(`lead-supervision:link-names-recheck:${environmentId}`)),
+  );
   const mirrorLinksAtom = Atom.make((get): LeadMirrorLinks => {
     const { links } = input;
     if (links === undefined) return NO_LEAD_MIRROR_LINKS;
     const sessions = get(linkSessionsAtom);
     const enabled = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
-    // An environment can answer only while it is enabled, offers links and is connected right now.
+    // An environment can answer only while it is enabled, offers links, is connected right now
+    // and its supervision stream last sent a snapshot: once that stream fails, the records kept
+    // from it are for showing as stale, never for acting on through a mirror.
     const answering = new Map<EnvironmentId, boolean>();
     const answers = (environmentId: EnvironmentId): boolean => {
       let answer = answering.get(environmentId);
       if (answer === undefined) {
+        const config = get(input.configValueAtom(environmentId));
         answer =
           enabled.has(environmentId) &&
-          offersLinkedEnvironments(get(input.configValueAtom(environmentId))) &&
-          get(links.connectionPhaseAtom(environmentId)) === "connected";
+          offersLinkedEnvironments(config) &&
+          hasLeadSupervisionCapability(config) &&
+          get(links.connectionPhaseAtom(environmentId)) === "connected" &&
+          AsyncResult.isSuccess(get(input.subscriptionAtom({ environmentId, input: {} })));
         answering.set(environmentId, answer);
       }
       return answer;
@@ -439,7 +471,7 @@ export function createLeadSupervisionAtoms(input: {
         }
       }
     }
-    // An end that left the snapshot, was switched off or lost its connection starts over.
+    // An end that left the snapshot, was switched off or lost its connection or stream starts over.
     for (const environmentId of sessions.keys()) {
       if (!asked.has(environmentId)) sessions.delete(environmentId);
     }
@@ -448,9 +480,10 @@ export function createLeadSupervisionAtoms(input: {
     // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
     const now = Date.now();
     for (const [environmentId, namesAtom] of asked) {
+      get(linkRecheckAtomFamily(environmentId));
       const names = get(namesAtom);
       const known = sessions.get(environmentId);
-      const session: LinkSession = known ?? { startedAt: now, linked: null };
+      const session: LinkSession = known ?? { startedAt: now, linked: null, verifiedAt: now };
       if (known === undefined) {
         sessions.set(environmentId, session);
         // An answer already on hand was read before this session, and another reader can have
@@ -468,13 +501,15 @@ export function createLeadSupervisionAtoms(input: {
       } else if (!names.waiting && names.timestamp >= session.startedAt) {
         const linked = new Set(names.value.links.map((link) => link.environmentId));
         if (!sameEnvironmentIds(session.linked, linked)) session.linked = linked;
+        session.verifiedAt = names.timestamp;
       }
       // Otherwise a read is under way: what this session already verified stands until it
-      // settles, and a session that verified nothing has nothing to stand on.
+      // settles, but no longer than the age limit, so a read that hangs cannot hold a link up.
+      if (session.linked !== null && now - session.verifiedAt > MIRROR_LINK_MAX_AGE_MS) {
+        session.linked = null;
+      }
       if (session.linked !== null) next.set(environmentId, session.linked);
     }
-    askedLinkNames = new Set(asked.values());
-    if (asked.size > 0) get(linkRecheckAtom);
     if (next.size === 0) return NO_LEAD_MIRROR_LINKS;
     // An unchanged answer keeps its identity, so a re-read that changed nothing redraws nothing.
     const previous = Option.getOrUndefined(get.self<LeadMirrorLinks>());
@@ -498,12 +533,13 @@ export function createLeadSupervisionAtoms(input: {
         return false;
       }
       const namesAtom = links.namesAtom({ environmentId: via, input: {} });
+      // A link made or revoked elsewhere reaches a mounted reader at the next recheck.
+      get(linkRecheckAtomFamily(via));
       const names = get(namesAtom);
       const linked =
         AsyncResult.isSuccess(names) &&
         names.value.links.some((link) => link.environmentId === environmentId);
-      // Links made elsewhere are not pushed, so a reader that first meets an environment the
-      // names lack asks once more.
+      // A reader that first meets an environment the names lack does not wait for that recheck.
       if (!linked && !names.waiting && Option.isNone(get.self())) {
         let active = true;
         get.addFinalizer(() => {

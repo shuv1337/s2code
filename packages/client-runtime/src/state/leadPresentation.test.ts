@@ -251,6 +251,34 @@ describe("leadSupervision capability gating", () => {
     expect(filtered.edges).toHaveLength(1);
     expect(filtered.edges[0]?.child).toMatchObject({ environmentId: ENV_A, threadId: WORKER_1 });
 
+    // A scoped key joins its parts with a NUL, so an id holding one could be read back as another
+    // machine's thread. Such a target or worker never gets past the boundary.
+    const withTarget = (target: Partial<LeadBinding["target"]>): LeadBinding => ({
+      ...mirrorBinding,
+      target: { ...mirrorBinding.target, ...target },
+    });
+    expect(
+      filterAuthoritativeLeadSnapshot(ENV_A, {
+        bindings: [
+          validBinding,
+          withTarget({ environmentId: EnvironmentId.make(`${ENV_B}\u0000${WORKER_1}`) }),
+          withTarget({ projectId: ProjectId.make(`${PROJ_B}\u0000x`) }),
+          withTarget({ threadId: ThreadId.make(`x\u0000${WORKER_2}`) }),
+        ],
+        edges: [
+          {
+            ...filtered.edges[0]!,
+            child: {
+              kind: "worker",
+              environmentId: ENV_A,
+              projectId: PROJ_A,
+              threadId: ThreadId.make(`${WORKER_1}\u0000x`),
+            },
+          },
+        ],
+      }),
+    ).toEqual({ bindings: [validBinding], edges: [] });
+
     // Higher-generation retired binding supersedes lower-generation active binding.
     const supersededSnapshot: LeadSupervisionSnapshot = {
       bindings: [
@@ -2191,6 +2219,72 @@ describe("cross-host mirror leads", () => {
     ).toEqual([[ENV_B, BOT_WORKER]]);
   });
 
+  it("shows nothing from a machine a linked machine links to unless the viewed lead's machine links to it too", () => {
+    const ENV_C = EnvironmentId.make("env-far");
+    const FAR_WORKER = ThreadId.make("thread-far-worker");
+    // A third machine mirrors shuvbot's SHark lead and gives it a worker.
+    const farSharkMirror = makeBinding({
+      homeEnvironmentId: ENV_C,
+      leadId: "lead-shark",
+      role: "lead",
+      targetEnvironmentId: ENV_B,
+      targetProjectId: PROJ_B,
+      targetThreadId: SHARK_THREAD,
+    });
+    const chained: LeadSupervisionSnapshot = {
+      bindings: [devPm, botPmMirror, botShark, farSharkMirror],
+      edges: [
+        edge({ kind: "lead", lead: botShark.lead }, botPmMirror.lead),
+        edge(
+          { kind: "worker", environmentId: ENV_C, projectId: PROJ_B, threadId: FAR_WORKER },
+          farSharkMirror.lead,
+        ),
+      ],
+    };
+    const chainedShells = [...shells.slice(0, 2), waitingOnApproval(ENV_C, FAR_WORKER)];
+    const linksOf = (
+      ...directed: ReadonlyArray<readonly [EnvironmentId, EnvironmentId]>
+    ): LeadMirrorLinks => {
+      const links = new Map<EnvironmentId, Set<EnvironmentId>>();
+      for (const [from, to] of directed) links.set(from, (links.get(from) ?? new Set()).add(to));
+      return links;
+    };
+    const seenFrom = (
+      ref: { environmentId: EnvironmentId; threadId: ThreadId },
+      mirrorLinks: LeadMirrorLinks,
+    ) => ({
+      rows: deriveLeadWorkersProjection({
+        currentRef: ref,
+        snapshot: chained,
+        shellsByKey: new Map(
+          chainedShells.map((shell) => [
+            threadKey({ environmentId: shell.environmentId, threadId: shell.id }),
+            shell,
+          ]),
+        ),
+        mirrorLinks,
+      }).rows.map((row) => row.ref?.threadId),
+      cards: pendingCardsFor({ ref, snapshot: chained, shells: chainedShells, mirrorLinks }),
+    });
+    const devAndBot = [[ENV_A, ENV_B] as const, [ENV_B, ENV_A] as const];
+    const botAndFar = [[ENV_B, ENV_C] as const, [ENV_C, ENV_B] as const];
+
+    // shuvdev links shuvbot and shuvbot links the third machine: the PM on shuvdev sees SHark
+    // and nothing of the third machine, with no link to it or with a link only one way.
+    const sharkOnly = { rows: [SHARK_THREAD], cards: [] };
+    expect(seenFrom(pmRef, linksOf(...devAndBot, ...botAndFar))).toEqual(sharkOnly);
+    expect(seenFrom(pmRef, linksOf(...devAndBot, ...botAndFar, [ENV_A, ENV_C]))).toEqual(sharkOnly);
+    expect(seenFrom(pmRef, linksOf(...devAndBot, ...botAndFar, [ENV_C, ENV_A]))).toEqual(sharkOnly);
+    const withFarWorker = { rows: [SHARK_THREAD, FAR_WORKER], cards: [[ENV_C, FAR_WORKER]] };
+    expect(
+      seenFrom(pmRef, linksOf(...devAndBot, ...botAndFar, [ENV_A, ENV_C], [ENV_C, ENV_A])),
+    ).toEqual(withFarWorker);
+    // SHark's own machine does link the third machine, so SHark sees its mirror's worker.
+    expect(
+      seenFrom({ environmentId: ENV_B, threadId: SHARK_THREAD }, linksOf(...botAndFar)),
+    ).toEqual({ rows: [FAR_WORKER], cards: [[ENV_C, FAR_WORKER]] });
+  });
+
   it("keeps the viewed lead's own request out of its workers' requests when mirrors point at each other", () => {
     // shuvdev mirrors shuvbot's SHark lead back, and files its own PM under that mirror.
     const devSharkMirror = makeBinding({
@@ -2611,11 +2705,10 @@ describe("cross-host mirror leads", () => {
       environmentId === ENV_A ? devPhase : botPhase;
     // What rows and labels show. It stays connected while the app returns from the background.
     const shownPhase = Atom.make<EnvironmentConnectionPhase>("connected");
-    const devSnapshot = Atom.make(
-      AsyncResult.success<LeadSupervisionSnapshot>({ bindings: [devPm], edges: [] }),
-    );
+    type Stream = AsyncResult.AsyncResult<LeadSupervisionSnapshot, string>;
+    const devSnapshot = Atom.make<Stream>(AsyncResult.success({ bindings: [devPm], edges: [] }));
     const mirrored: LeadSupervisionSnapshot = { bindings: [botPmMirror, botShark], edges: [] };
-    const botSnapshot = Atom.make(AsyncResult.success(mirrored));
+    const botSnapshot = Atom.make<Stream>(AsyncResult.success(mirrored));
     const asked = new Set<EnvironmentId>();
     const atoms = createLeadSupervisionAtoms({
       catalogValueAtom: catalog,
@@ -2639,6 +2732,7 @@ describe("cross-host mirror leads", () => {
       asked,
       catalog,
       catalogOf,
+      devSnapshot,
       botSnapshot,
       mirrored,
       shownPhase,
@@ -2699,7 +2793,7 @@ describe("cross-host mirror leads", () => {
     expect(withoutLinks.asked.size).toBe(0);
   });
 
-  it("restores a mirror after a remount, a returning target or a re-enabled machine only on a read settled since", () => {
+  it("restores a mirror after a remount, a returning target, a re-enabled machine or a recovered stream only on a read settled since", () => {
     const h = linkHarness();
     const verify = () => {
       h.answer(ENV_A, [ENV_B]);
@@ -2756,6 +2850,21 @@ describe("cross-host mirror leads", () => {
     vi.advanceTimersByTime(1_000);
     h.registry.set(h.catalog, h.catalogOf([ENV_A, ENV_B]));
     expectFreshReadRequired();
+
+    // The supervision stream of the mirror's home fails. Its last records stay, to show as
+    // stale, and stop counting through the mirror at once, while the stream retries too.
+    h.registry.set(h.botSnapshot, AsyncResult.fail("stream lost"));
+    expect(h.registry.get(h.atoms.mergedSnapshotAtom).bindings).toContain(botPmMirror);
+    expect(h.registry.get(h.atoms.freshnessByEnvironmentAtom).get(ENV_B)).toBe("stale");
+    expect(h.mirrors()).toEqual([]);
+    h.registry.set(h.botSnapshot, AsyncResult.fail("stream lost", { waiting: true }));
+    expect(h.mirrors()).toEqual([]);
+    vi.advanceTimersByTime(1_000);
+    h.registry.set(h.botSnapshot, AsyncResult.success(h.mirrored));
+    expectFreshReadRequired();
+    // The stream of the lead's own machine failing withdraws it the same way.
+    h.registry.set(h.devSnapshot, AsyncResult.fail("stream lost"));
+    expect(h.mirrors()).toEqual([]);
     close();
   });
 
@@ -2836,6 +2945,34 @@ describe("cross-host mirror leads", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("leaves a slow read to finish, and drops the answer it was checking once none has replaced it for over a minute", () => {
+    const h = linkHarness();
+    const close = h.registry.mount(h.atoms.mirrorLinksAtom);
+    h.answer(ENV_A, [ENV_B]);
+    h.answer(ENV_B, [ENV_A]);
+
+    // shuvdev's re-read hangs while shuvbot's keep answering.
+    vi.advanceTimersByTime(30_000);
+    expect([h.rereads(ENV_A), h.rereads(ENV_B)]).toEqual([1, 1]);
+    h.answer(ENV_A, [ENV_B], { waiting: true });
+    h.answer(ENV_B, [ENV_A]);
+    // The read under way is not started over, and what it was checking still stands.
+    vi.advanceTimersByTime(30_000);
+    expect([h.rereads(ENV_A), h.rereads(ENV_B)]).toEqual([1, 2]);
+    h.answer(ENV_B, [ENV_A]);
+    expect(h.mirrors()).toEqual([botPmMirror]);
+    // Ninety seconds after shuvdev last answered, its word is too old to hold the mirror up.
+    vi.advanceTimersByTime(30_000);
+    expect([h.rereads(ENV_A), h.rereads(ENV_B)]).toEqual([1, 3]);
+    expect(h.mirrors()).toEqual([]);
+    h.answer(ENV_B, [ENV_A]);
+    expect(h.mirrors()).toEqual([]);
+    // The slow read settles with the link still there.
+    h.answer(ENV_A, [ENV_B]);
+    expect(h.mirrors()).toEqual([botPmMirror]);
+    close();
+  });
+
   it("makes a supervisor on a linked-only machine openable once the viewed machine's links name it", () => {
     // This client saved shuvbot only. The PM above shuvbot's worker is on shuvdev.
     const h = linkHarness({ saved: [ENV_B] });
@@ -2873,11 +3010,33 @@ describe("cross-host mirror leads", () => {
     expect(h.rereads(ENV_B)).toBe(0);
     // A link to shuvdev appears: the PM opens, read-only through shuvbot.
     h.answer(ENV_B, [ENV_A]);
-    expect(opens()).toEqual([
+    const pmOpens = [
       [PM_THREAD, pmRef],
       [SHARK_THREAD, sharkRef],
+    ];
+    expect(opens()).toEqual(pmOpens);
+
+    // Nobody pushes a link change, so the names are read again while the crumbs are shown, a
+    // read under way is left alone, and a link revoked elsewhere stops opening the PM.
+    vi.advanceTimersByTime(30_000);
+    expect(h.rereads(ENV_B)).toBe(1);
+    h.answer(ENV_B, [ENV_A], { waiting: true });
+    vi.advanceTimersByTime(30_000);
+    expect(h.rereads(ENV_B)).toBe(1);
+    h.answer(ENV_B, []);
+    expect(opens()).toEqual([
+      [PM_THREAD, null],
+      [SHARK_THREAD, sharkRef],
     ]);
+    // A link made elsewhere while the PM is only named opens it at the next read.
+    vi.advanceTimersByTime(30_000);
+    expect(h.rereads(ENV_B)).toBe(2);
+    h.answer(ENV_B, [ENV_A]);
+    expect(opens()).toEqual(pmOpens);
     close();
+    vi.advanceTimersByTime(60_000);
+    expect(h.rereads(ENV_B)).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
 
     // Names loaded earlier that lack the machine are read once more on meeting it, and only once.
     const stale = linkHarness({ saved: [ENV_B] });
