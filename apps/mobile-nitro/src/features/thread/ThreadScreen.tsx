@@ -113,6 +113,10 @@ import {
 } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useDeviceSupportEnabled, useThreadDevicePreviewCount } from "../../state/device.ts";
+import {
+  leadSupervisionControls,
+  leadSupervisionSurface,
+} from "../../state/leadSupervisionControls.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { usePromptSuggestion } from "./usePromptSuggestion.ts";
 import { useCanMoveThreads } from "../../state/peerLinks.ts";
@@ -804,6 +808,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       : {}),
   });
   const canShareWithGuest = useCanShareWithGuest(environmentId);
+  const leadSupervisionAvailability = useAtomValue(
+    leadSupervisionControls.availabilityAtom(environmentId),
+  );
   const { totalCount: linkedPullRequests, hasOverflow: hasLinkedPullRequestOverflow } =
     gitMenu.linkedPullRequests;
   const hasSubagents = useThreadHasSubagents(threadRef);
@@ -969,6 +976,17 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           },
         ]
       : []),
+    ...(leadSupervisionAvailability === "hidden"
+      ? []
+      : [
+          {
+            id: "thread-lead-supervision",
+            title: m(msg("Lead supervision…")),
+            icon: "point.3.connected.trianglepath.dotted",
+            disabled: leadSupervisionAvailability === "disabled",
+            onPress: () => void leadSupervisionControls.open(threadRef, leadSupervisionSurface(m)),
+          },
+        ]),
   ];
   const serverBrowserEnabled = useServerBrowserEnabled(environmentId);
   const browserTabCount = useThreadServerBrowserTabCount({

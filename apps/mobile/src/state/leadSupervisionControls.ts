@@ -12,7 +12,7 @@ import { readThreadShell } from "./entities";
 import { orchestrationEnvironment } from "./orchestration";
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
-import { leadSupervision } from "./threads";
+import { environmentThreadShells, leadSupervision } from "./threads";
 
 export const leadSupervisionControls = createLeadSupervisionControls({
   registry: appAtomRegistry,
@@ -24,23 +24,25 @@ export const leadSupervisionControls = createLeadSupervisionControls({
   dispatchCommand: serverEnvironment.dispatchLeadSupervision,
   orchestrationCommand: orchestrationEnvironment.v2.dispatchCommand,
   threadShell: readThreadShell,
+  hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   uuid: uuidv4,
   creationSource: "mobile",
 });
 
 /**
  * Supervision entries open from any screen, so picks and results are dialogs: no toast slot
- * spans them all. A dialog cannot be taken down, so an expired Undo answers when it is pressed.
+ * spans them all. A dialog cannot be taken down, so an Undo that ran out of time or was
+ * withdrawn says so when it is pressed.
  */
 export function leadSupervisionSurface(m: MessageResolver): LeadSupervisionSurface {
   return {
     resolve: m,
-    // Cancelling settles nothing: the pick is never made.
     choose: (title, options) =>
       new Promise((resolve) => {
         void Dialog.choose(
           title,
           options.map((text, index) => ({ text, onPress: () => resolve(index) })),
+          () => resolve(-1),
         );
       }),
     notify: (notice) => {

@@ -12,7 +12,7 @@ import { readThreadShell } from "./entities";
 import { orchestrationEnvironment } from "./orchestration";
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
-import { leadSupervision } from "./threads";
+import { environmentThreadShells, leadSupervision } from "./threads";
 
 export const leadSupervisionControls = createLeadSupervisionControls({
   registry: appAtomRegistry,
@@ -23,6 +23,7 @@ export const leadSupervisionControls = createLeadSupervisionControls({
   dispatchCommand: serverEnvironment.dispatchLeadSupervision,
   orchestrationCommand: orchestrationEnvironment.v2.dispatchCommand,
   threadShell: readThreadShell,
+  hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   uuid: randomUUID,
   creationSource: "web",
 });

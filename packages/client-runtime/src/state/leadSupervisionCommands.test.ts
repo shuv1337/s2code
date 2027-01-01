@@ -9,6 +9,7 @@ import {
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   LeadId,
+  SYSTEM_ORCHESTRATOR_LEAD_ID,
   type LeadBinding,
   type LeadRef,
   type LeadSupervisionSnapshot,
@@ -17,6 +18,7 @@ import {
   type SupervisionCommandResult,
   type SupervisionEdge,
 } from "@t3tools/contracts/leadSupervision";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
@@ -24,15 +26,18 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { threadKey } from "./entities.ts";
 import { supervisionAttemptAtom } from "./leadSupervision.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
 import {
   createLeadSupervisionCommands,
   createLeadSupervisionControls,
-  deriveLeadSuperviseMenu,
+  deriveLeadSubagentMenus,
   deriveLeadSupervisionMenu,
   deriveLeadSupervisionUndoPlan,
   deriveLeadWorkerRowAction,
   findLeadSupervisionMenuItem,
+  LEAD_SUPERVISION_UNDO_MS,
   leadSupervisionCommandDraft,
   performLeadSupervisionMenuItem,
   type LeadSupervisionAccess,
@@ -112,6 +117,10 @@ function harness(initial: Partial<LeadSupervisionSnapshot> = {}) {
     created: [] as Array<ScopedThreadRef>,
     discarded: [] as Array<ScopedThreadRef>,
     watchers: new Set<() => void>(),
+    timers: new Set<{ readonly ms: number; readonly run: () => void }>(),
+    hidden: new Set<string>(),
+    /** Runs as each command reaches the server. */
+    onSend: () => {},
     ids: 0,
   };
   const threads = (at: ScopedThreadRef): LeadSupervisionThread => ({
@@ -133,8 +142,14 @@ function harness(initial: Partial<LeadSupervisionSnapshot> = {}) {
       state.watchers.add(onChange);
       return () => void state.watchers.delete(onChange);
     },
+    after: (ms, run) => {
+      const timer = { ms, run };
+      state.timers.add(timer);
+      return () => void state.timers.delete(timer);
+    },
     dispatch: async (_environmentId, command) => {
       state.sent.push(command);
+      state.onSend();
       return state.replies.shift() ?? { ok: false, reason: "unavailable", detail: null };
     },
     createThread: async (source) => {
@@ -151,6 +166,9 @@ function harness(initial: Partial<LeadSupervisionSnapshot> = {}) {
       state.replies.push({ ok: true, receipt: receipt(fields) }),
     refuse: (reason: Extract<LeadSupervisionDispatchResult, { ok: false }>["reason"]) =>
       state.replies.push({ ok: false, reason, detail: null }),
+    /** The connection dropped before the server's answer arrived. */
+    loseAnswer: () =>
+      state.replies.push({ ok: false, reason: "unavailable", detail: null, outcomeUnknown: true }),
     /** Something the engine watches changed. */
     change: (change: () => void) => {
       change();
@@ -162,6 +180,7 @@ function harness(initial: Partial<LeadSupervisionSnapshot> = {}) {
         snapshot: state.snapshot,
         access: state.access,
         threads,
+        hiddenThreadKeys: state.hidden,
       }),
   };
 }
@@ -184,11 +203,16 @@ const rotate: LeadSupervisionRequest = {
 const rotated = { binding: binding("lead:s2", "next-thread", 3), previousBinding: S2 };
 
 describe("receipt-derived Undo plans", () => {
-  const plan = (request: LeadSupervisionRequest, fields: Partial<SupervisionCommandResult>) =>
+  const plan = (
+    request: LeadSupervisionRequest,
+    fields: Partial<SupervisionCommandResult>,
+    snapshot?: LeadSupervisionSnapshot,
+  ) =>
     deriveLeadSupervisionUndoPlan(
       ENV,
       leadSupervisionCommandDraft(request, () => LeadId.make("lead:new")),
       receipt(fields),
+      snapshot,
     );
 
   it("undoes a bind by retiring the generation the server reported", () => {
@@ -320,6 +344,29 @@ describe("receipt-derived Undo plans", () => {
     ]);
   });
 
+  it("leaves a child lead that was retired earlier out of a retire's Undo", () => {
+    const gone = binding("lead:gone", "gone-thread", 1, { state: "retired" });
+    const kept = binding("lead:kept", "kept-thread");
+    const steps = plan(
+      retire,
+      {
+        binding: { ...S2, state: "retired", retiredAt: NOW },
+        previousBinding: S2,
+        detachedChildren: [
+          edge({ kind: "lead", lead: gone.lead }, null, 3),
+          edge({ kind: "lead", lead: kept.lead }, null, 5),
+          edge(worker("w1"), null, 7),
+        ],
+      },
+      { bindings: [gone, kept], edges: [] },
+    )?.steps;
+    // The server would refuse the retired lead, and the worker after it would stay detached.
+    expect(steps?.slice(1).map((step) => "child" in step && step.child)).toEqual([
+      { kind: "lead", lead: kept.lead },
+      worker("w1"),
+    ]);
+  });
+
   it("builds no plan from a replayed receipt or one for another subject", () => {
     expect(plan(rotate, { ...rotated, replayed: true })).toBeNull();
     expect(plan(rotate, { binding: binding("lead:other", "next-thread", 3) })).toBeNull();
@@ -363,6 +410,20 @@ describe("running a request", () => {
     expect(h.state.sent).toEqual([]);
   });
 
+  it("holds the threads a lead supervises to the caller's ceiling too", async () => {
+    const h = harness({ bindings: [S2], edges: [edge(worker("w1"), S2.lead, 1)] });
+    // The lead and the thread it would move to are within the caller's mode; its worker is not.
+    h.state.access = { ...FULL_ACCESS, maxRuntimeMode: "auto" };
+    h.state.modes.set("s2-thread", { runtimeMode: "auto" });
+    h.state.modes.set("next-thread", { runtimeMode: "auto" });
+    expect(await h.commands.run(retire)).toEqual({ status: "blocked", block: "caller-ceiling" });
+    expect(await h.commands.run(rotate)).toEqual({ status: "blocked", block: "caller-ceiling" });
+    h.state.modes.set("w1", { runtimeMode: "auto" });
+    h.refuse("cycle");
+    expect(await h.commands.run(retire)).toMatchObject({ status: "failed" });
+    expect(h.state.sent).toHaveLength(1);
+  });
+
   it("reads the server's records again after a stale refusal, and sends nothing more", async () => {
     const h = harness({ bindings: [S2] });
     h.refuse("stale_binding");
@@ -395,6 +456,18 @@ describe("running a request", () => {
     h.state.discarded.length = 0;
     expect(await h.commands.undo(offerOf(done))).toMatchObject({ status: "done" });
     expect(h.state.discarded).toEqual([ref("fresh-thread")]);
+  });
+
+  it("keeps the thread made for a rotation when the server's answer is lost", async () => {
+    const h = harness({ bindings: [S2] });
+    h.loseAnswer();
+    expect(await h.commands.run({ ...rotate, target: null })).toMatchObject({
+      status: "failed",
+      outcomeUnknown: true,
+    });
+    // The lead may be bound to it by now, and removing it would retire the lead.
+    expect(h.state.discarded).toEqual([]);
+    expect(h.state.refreshed).toBe(1);
   });
 });
 
@@ -481,6 +554,57 @@ describe("Undo", () => {
     expect(h.state.sent).toEqual([]);
   });
 
+  it("runs out after a fixed time, also when nothing else changed", async () => {
+    const { h, offer, expired } = await armed();
+    const [timer] = h.state.timers;
+    expect(timer?.ms).toBe(LEAD_SUPERVISION_UNDO_MS);
+    timer!.run();
+    expect(expired).toHaveBeenCalledTimes(1);
+    expect(await h.commands.undo(offer)).toEqual({ status: "blocked", block: "expired" });
+    expect(h.state.sent).toEqual([]);
+
+    // An Undo that ends another way leaves no timer behind.
+    const used = await armed();
+    used.h.commands.dismiss(used.offer);
+    expect(used.h.state.timers.size).toBe(0);
+  });
+
+  it("will not retire a new lead that has been given workers since", async () => {
+    const bound = binding("lead:id-1", "thread-1");
+    const bind: LeadSupervisionRequest = {
+      action: "bind",
+      environmentId: ENV,
+      role: "lead",
+      target: target("thread-1"),
+      restore: null,
+    };
+    const start = async () => {
+      const h = harness();
+      h.reply({ binding: bound, previousBinding: null });
+      const expired = vi.fn();
+      const offer = offerOf(await h.commands.run(bind, expired));
+      h.state.sent.length = 0;
+      return { h, offer, expired };
+    };
+    // Another client attached a worker: the generation is the same, the retire would detach it.
+    const adopted = { bindings: [bound], edges: [edge(worker("w1"), bound.lead, 1)] };
+
+    const watched = await start();
+    watched.h.change(() => void (watched.h.state.snapshot = { bindings: [bound], edges: [] }));
+    expect(watched.h.commands.isArmed(watched.offer)).toBe(true);
+    watched.h.change(() => void (watched.h.state.snapshot = adopted));
+    expect(watched.expired).toHaveBeenCalledTimes(1);
+
+    // Nothing announced the worker; Undo reads the snapshot itself before it sends.
+    const unwatched = await start();
+    unwatched.h.state.snapshot = adopted;
+    expect(await unwatched.h.commands.undo(unwatched.offer)).toEqual({
+      status: "blocked",
+      block: "stale",
+    });
+    expect(unwatched.h.state.sent).toEqual([]);
+  });
+
   it("holds while the snapshot catches up to the receipt", async () => {
     const { h, offer, expired } = await armed();
     h.change(() => void (h.state.snapshot = { bindings: [rotated.binding], edges: [] }));
@@ -564,6 +688,22 @@ describe("Undo", () => {
     ]);
     expect(h.state.refreshed).toBe(1);
   });
+
+  it("stops a retire's Undo partway when the session changes between its steps", async () => {
+    const h = harness({ bindings: [S2] });
+    h.reply({
+      binding: { ...S2, state: "retired", retiredAt: NOW },
+      previousBinding: S2,
+      detachedChildren: [edge(worker("w1"), null, 7)],
+    });
+    const done = await h.commands.run(retire);
+    h.state.sent.length = 0;
+    h.reply({ binding: binding("lead:s2", "s2-thread", 3) });
+    // The snapshot stream starts over while the bind is on its way.
+    h.state.onSend = () => void (h.state.session = {});
+    expect(await h.commands.undo(offerOf(done))).toMatchObject({ status: "failed", partial: true });
+    expect(h.state.sent.map((command) => command.type)).toEqual(["lead.bind"]);
+  });
 });
 
 describe("the supervision menu", () => {
@@ -591,6 +731,40 @@ describe("the supervision menu", () => {
       parent: PM.lead,
     });
     expect(findLeadSupervisionMenuItem(h.menu("w1"), move[0]!.id)).toEqual(move[0]);
+  });
+
+  it("neither moves nor retires the system orchestrator", () => {
+    const system = binding(SYSTEM_ORCHESTRATOR_LEAD_ID, "system-thread");
+    const h = harness({
+      bindings: [system, PM],
+      edges: [edge({ kind: "lead", lead: system.lead }, PM.lead, 1)],
+    });
+    // Project dispatch would be left without a lead: nothing binds it again.
+    expect(ids(h, "system-thread")).toEqual(["lead:detach"]);
+    expect(ids(h, "pm-thread")).toContain("lead:retire");
+  });
+
+  it("offers only leads that run here and that the user can see", () => {
+    const elsewhere = EnvironmentId.make("env-b");
+    // A lead of this environment whose thread runs on another machine.
+    const mirrored = binding("lead:mirrored", "far-thread", 1, {
+      target: {
+        environmentId: elsewhere,
+        threadId: ThreadId.make("far-thread"),
+        projectId: PROJECT,
+      },
+    });
+    const h = harness({ bindings: [S2, mirrored] });
+    const picks = (id: string) =>
+      h
+        .menu("plain")
+        .find((item) => item.id === id)
+        ?.children?.map((item) => item.label);
+    expect(picks("lead:adopt")).toEqual(["s2-thread"]);
+    expect(picks("lead:takeover")).toEqual(["s2-thread"]);
+    // A tag filter hides the lead's thread.
+    h.state.hidden.add(threadKey(ref("s2-thread")));
+    expect(ids(h, "plain")).toEqual(["lead:bind:lead", "lead:bind:pm"]);
   });
 
   it("is empty without the capability, and disabled without permission or a connection", () => {
@@ -633,23 +807,66 @@ describe("the supervision menu", () => {
     expect(
       action({ ...row, ref: ref("w1"), parentLead: S2.lead, ownership: "adopted" })?.request,
     ).toMatchObject({ from: { parent: S2.lead, revision: 4 }, parent: null });
-    // Lists without a control per subagent ask which one instead.
-    const ask = deriveLeadSuperviseMenu({
-      lead: S2,
-      subagents: [
-        { ref: ref("sub"), title: "Sub" },
-        { ref: ref("w1"), title: "Already supervised" },
-      ],
-      snapshot: h.state.snapshot,
-      access: h.state.access,
-      threads: h.threads,
-    });
-    expect(ask?.children?.map((entry) => entry.label)).toEqual(["Sub"]);
-    expect(ask?.children?.[0]?.request).toMatchObject({ child: worker("sub"), parent: S2.lead });
     // A worker of a lead further down is that lead's to detach.
     expect(
       action({ ...row, ref: ref("w1"), parentLead: PM.lead, ownership: "adopted" }),
     ).toBeNull();
+  });
+
+  it("reads a subagent's own binding and edge, which its row does not carry", () => {
+    const sub = binding("lead:sub", "sub-lead");
+    const manager = binding("lead:manager", "sub-pm", 1, { role: "pm" });
+    const h = harness({
+      bindings: [PM, S2, sub, manager],
+      edges: [
+        edge({ kind: "lead", lead: S2.lead }, PM.lead, 1),
+        edge(worker("sub-worker"), S2.lead, 6),
+        edge(worker("sub-other"), PM.lead, 2),
+      ],
+    });
+    const input = { snapshot: h.state.snapshot, access: h.state.access, threads: h.threads };
+    const native = (threadId: string, lead = S2) =>
+      deriveLeadWorkerRowAction({
+        ...input,
+        lead,
+        row: { ref: ref(threadId), parentLead: null, leadBinding: null, ownership: "native" },
+      });
+    // Supervised by the viewed lead: it can be let go again.
+    expect(native("sub-worker")).toMatchObject({
+      id: "lead:row:detach",
+      request: {
+        child: worker("sub-worker"),
+        from: { parent: S2.lead, revision: 6 },
+        parent: null,
+      },
+    });
+    // Supervised by another lead: not this lead's to move.
+    expect(native("sub-other")).toBeNull();
+    // A subagent that became a lead is adopted as a lead, never as a worker.
+    expect(native("sub-lead")).toMatchObject({
+      id: "lead:row:adopt",
+      request: { child: { kind: "lead", lead: sub.lead }, parent: S2.lead },
+    });
+    // No project manager under a lead, and no lead under one it supervises.
+    expect(native("sub-pm")).toBeNull();
+    expect(native("pm-thread")).toBeNull();
+    expect(native("s2-thread", PM)).toMatchObject({ id: "lead:row:detach" });
+
+    // Lists without a control per subagent ask which one instead.
+    const menus = deriveLeadSubagentMenus({
+      ...input,
+      lead: S2,
+      subagents: ["sub-worker", "sub-other", "sub-lead", "plain"].map((threadId) => ({
+        ref: ref(threadId),
+        title: threadId,
+      })),
+    });
+    expect(
+      menus.map((menu) => [menu.id, menu.children?.map((entry) => entry.label)] as const),
+    ).toEqual([
+      ["lead:row:adopt", ["sub-lead", "plain"]],
+      ["lead:row:detach", ["sub-worker"]],
+    ]);
   });
 });
 
@@ -738,6 +955,8 @@ describe("controls wired to atoms", () => {
       supported: true,
       live: true,
     });
+    const shells = new Map<string, EnvironmentThreadShell>();
+    const orchestrated: Array<OrchestrationV2Command> = [];
     const configValue = Atom.make((get) => ({
       environment: { capabilities: { leadSupervision: get(config).leadSupervision } },
       managedPolicy: { limits: { maxRuntimeMode: get(config).maxRuntimeMode } },
@@ -753,12 +972,16 @@ describe("controls wired to atoms", () => {
         run: () => Effect.succeed(receipt(rotated)),
         permissionAtom: () => permitted,
       },
-      orchestrationCommand: { label: "orchestrate", run: () => Effect.void },
-      threadShell: () => null,
+      orchestrationCommand: {
+        label: "orchestrate",
+        run: (_registry, { input }) => Effect.sync(() => void orchestrated.push(input)),
+      },
+      threadShell: (at) => shells.get(at.threadId) ?? null,
+      hiddenThreadKeysAtom: Atom.make<ReadonlySet<string>>(new Set<string>()),
       uuid: () => "id",
       creationSource: "web",
     });
-    return { registry, phase, permitted, config, controls };
+    return { registry, phase, permitted, config, controls, shells, orchestrated };
   }
 
   it("gates on the capability, the permission and the real connection", () => {
@@ -795,5 +1018,32 @@ describe("controls wired to atoms", () => {
     expect(w.controls.isArmed(offer)).toBe(true);
     lose(w);
     expect(w.controls.isArmed(offer)).toBe(false);
+  });
+
+  it("gives the thread made for a rotation the tools its lead's thread had", async () => {
+    const w = wired();
+    const toolOverrides = { mcpServers: { github: false } };
+    w.shells.set("s2-thread", {
+      title: "Lead",
+      projectId: PROJECT,
+      runtimeMode: "auto",
+      interactionMode: "default",
+      archivedAt: null,
+      deletedAt: null,
+      handoff: null,
+      lineage: {},
+      source: {
+        projectId: PROJECT,
+        title: "Lead",
+        modelSelection: { provider: "codex", model: "gpt-5" },
+        runtimeMode: "auto",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        toolOverrides,
+      },
+    } as never);
+    await w.controls.run({ ...rotate, target: null });
+    expect(w.orchestrated[0]).toMatchObject({ type: "thread.create", toolOverrides });
   });
 });

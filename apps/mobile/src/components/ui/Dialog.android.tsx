@@ -84,7 +84,11 @@ export function alert(...[title, message, buttons, options]: Parameters<typeof A
   submitRequest({ kind: "alert", request: { title, message, buttons, options } });
 }
 
-export function choose(title: string, choices: readonly AlertButton[]): void {
+export function choose(
+  title: string,
+  choices: readonly AlertButton[],
+  onCancel?: () => void,
+): void {
   submitRequest({
     kind: "alert",
     request: {
@@ -92,7 +96,8 @@ export function choose(title: string, choices: readonly AlertButton[]): void {
       message: undefined,
       choiceList: true,
       buttons: [...choices],
-      options: { cancelable: true },
+      // Back, an outside tap and a replacing dialog all report here.
+      options: { cancelable: true, onDismiss: onCancel },
     },
   });
 }
@@ -126,7 +131,10 @@ export function Host() {
   if (presented?.kind === "alert") {
     const { buttons, options } = presented.request;
     const actions: AlertButton[] = presented.request.choiceList
-      ? [...(buttons ?? []), { text: m(msg("Cancel")), style: "cancel" }]
+      ? [
+          ...(buttons ?? []),
+          { text: m(msg("Cancel")), style: "cancel", onPress: options?.onDismiss },
+        ]
       : buttons?.length
         ? buttons.slice(0, 3)
         : [{}];

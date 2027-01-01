@@ -1,7 +1,7 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
-  deriveLeadSuperviseMenu,
+  deriveLeadSubagentMenus,
   deriveLeadWorkerRowAction,
   type LeadSupervisionMenuItem,
 } from "@t3tools/client-runtime/state/lead-supervision-commands";
@@ -754,8 +754,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   };
   const runSupervision = (action: LeadSupervisionMenuItem) =>
     void leadSupervisionControls.perform(action, leadSupervisionSurface(m));
-  // The tree's rows hold no control of their own, so one button asks which subagent.
-  const supervise = deriveLeadSuperviseMenu({
+  // The tree's rows hold no control of their own, so a button asks which subagent.
+  const subagentMenus = deriveLeadSubagentMenus({
     ...supervision,
     subagents: overview.rows.flatMap((row) =>
       row.childThreadId === null
@@ -894,14 +894,17 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
             onRowAction={runSupervision}
           />
         ) : null}
-        {supervise === null ? null : (
-          <View key="supervise" layout={{ paddingBottom: 14 }}>
-            <Button
-              compact
-              label={supervise.label}
-              disabled={supervise.disabled}
-              onPress={() => runSupervision(supervise)}
-            />
+        {subagentMenus.length === 0 ? null : (
+          <View key="supervise" layout={{ gap: 8, paddingBottom: 14 }}>
+            {subagentMenus.map((menu) => (
+              <Button
+                key={menu.id}
+                compact
+                label={menu.label}
+                disabled={menu.disabled}
+                onPress={() => runSupervision(menu)}
+              />
+            ))}
           </View>
         )}
         {sections.length === 0 && !leadWorkers.hasSupervisedEdges ? (

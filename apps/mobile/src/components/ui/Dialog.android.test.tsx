@@ -93,3 +93,26 @@ it("answers Back like the Cancel button, unless the dialog must stay", () => {
   expect(container.textContent).toContain("Enter this code");
   expect(cancel).toHaveBeenCalledTimes(1);
 });
+
+it("tells a choice list's owner when it closes without a pick", () => {
+  const { container } = mountHost();
+  const cancelled = vi.fn();
+  const picked = vi.fn();
+  const press = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent === label)?.click(),
+    );
+
+  act(() => Dialog.choose("Which lead?", [{ text: "First", onPress: picked }], cancelled));
+  act(() => native.back());
+  expect(cancelled).toHaveBeenCalledTimes(1);
+
+  act(() => Dialog.choose("Which lead?", [{ text: "First", onPress: picked }], cancelled));
+  press("Cancel");
+  expect(cancelled).toHaveBeenCalledTimes(2);
+
+  act(() => Dialog.choose("Which lead?", [{ text: "First", onPress: picked }], cancelled));
+  press("First");
+  expect(picked).toHaveBeenCalledTimes(1);
+  expect(cancelled).toHaveBeenCalledTimes(2);
+});

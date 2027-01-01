@@ -30,6 +30,7 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { threadKey } from "./entities.ts";
 import {
   findActiveBindingByLeadRef,
   findActiveLeadBindingForThread,
@@ -38,7 +39,12 @@ import {
   type EnvironmentLeadSupervisionState,
 } from "./leadSupervision.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
-import { runAtomCommand, squashAtomCommandFailure, type AtomCommand } from "./runtime.ts";
+import {
+  isAtomCommandOutcomeUnknown,
+  runAtomCommand,
+  squashAtomCommandFailure,
+  type AtomCommand,
+} from "./runtime.ts";
 
 /**
  * Lead supervision controls for every client: what a thread's menu offers, the command each
@@ -222,6 +228,9 @@ function edgeOf(
   return found;
 }
 
+const directChildEdges = (snapshot: LeadSupervisionSnapshot, lead: LeadRef) =>
+  snapshot.edges.filter((edge) => sameLeadRef(edge.parent, lead));
+
 /**
  * The ceilings the server holds a command to, checked here first: no thread it touches runs
  * above the caller's managed mode, and no supervised thread runs above its lead's. A thread this
@@ -240,6 +249,9 @@ function leadSupervisionCeilingBlock(input: {
     lead == null ? null : modes(findActiveBindingByLeadRef(snapshot, lead)?.target);
   const subjectModes = (subject: SupervisedSubject) =>
     subject.kind === "worker" ? modes(subject) : leadModes(subject.lead);
+  // Rotating or retiring a lead touches every thread it supervises directly.
+  const childModes = (lead: LeadRef) =>
+    directChildEdges(snapshot, lead).map((edge) => subjectModes(edge.child));
   const aboveCaller = (...touched: ReadonlyArray<LeadSupervisionThread | null>) =>
     touched.some(
       (thread) => thread !== null && isRuntimeModeAbove(thread.runtimeMode, input.maxRuntimeMode),
@@ -253,11 +265,10 @@ function leadSupervisionCeilingBlock(input: {
   switch (command.type) {
     case "lead.bind": {
       const next = modes(command.target);
-      if (aboveCaller(next, leadModes(command.lead))) return "caller-ceiling";
+      const children = childModes(command.lead);
+      if (aboveCaller(next, leadModes(command.lead), ...children)) return "caller-ceiling";
       const parent = leadModes(edgeOf(snapshot, { kind: "lead", lead: command.lead })?.parent);
-      const children = snapshot.edges.filter((edge) => sameLeadRef(edge.parent, command.lead));
-      return aboveParent(next, parent) ||
-        children.some((edge) => aboveParent(subjectModes(edge.child), next))
+      return aboveParent(next, parent) || children.some((child) => aboveParent(child, next))
         ? "parent-ceiling"
         : null;
     }
@@ -268,7 +279,9 @@ function leadSupervisionCeilingBlock(input: {
       return aboveParent(child, parent) ? "parent-ceiling" : null;
     }
     case "lead.retire":
-      return aboveCaller(leadModes(command.lead)) ? "caller-ceiling" : null;
+      return aboveCaller(leadModes(command.lead), ...childModes(command.lead))
+        ? "caller-ceiling"
+        : null;
   }
 }
 
@@ -290,13 +303,14 @@ export interface LeadSupervisionUndoPlan {
 /**
  * Builds the reverse of a command from its receipt alone, never from what the client assumed:
  * bind is undone by retire, a rotation by rotating back, a reparent by the reverse reparent,
- * and retire by binding again and re-attaching each child it detached. A replayed receipt
- * describes an earlier commit, so it yields no plan.
+ * and retire by binding again and re-attaching each child it detached that `snapshot` does not
+ * show as a retired lead. A replayed receipt describes an earlier commit, so it yields no plan.
  */
 export function deriveLeadSupervisionUndoPlan(
   environmentId: EnvironmentId,
   command: SupervisionCommandDraft,
   receipt: SupervisionCommandResult,
+  snapshot?: LeadSupervisionSnapshot,
 ): LeadSupervisionUndoPlan | null {
   if (receipt.replayed) return null;
   switch (command.type) {
@@ -335,7 +349,15 @@ export function deriveLeadSupervisionUndoPlan(
       };
     }
     case "lead.retire": {
-      const { binding, previousBinding, detachedChildren = [] } = receipt;
+      const { binding, previousBinding } = receipt;
+      // A lead retired earlier keeps its edge, and the server refuses to attach it again. Left
+      // in, it would stop the Undo before the workers after it.
+      const detachedChildren = (receipt.detachedChildren ?? []).filter(
+        (edge) =>
+          edge.child.kind === "worker" ||
+          snapshot === undefined ||
+          findActiveBindingByLeadRef(snapshot, edge.child.lead) !== null,
+      );
       if (
         binding === undefined ||
         binding.state !== "retired" ||
@@ -400,7 +422,7 @@ export function deriveLeadSupervisionUndoPlan(
 }
 
 /**
- * Whether the snapshot shows a record newer than the one a plan was built on. Generations and
+ * Whether the snapshot shows a record the plan was not built on. Generations and
  * revisions only grow, and a binding only goes from active to retired, so a snapshot at or
  * behind the receipt supersedes nothing: the stream has yet to catch up.
  */
@@ -408,6 +430,15 @@ function leadSupervisionPlanSuperseded(
   plan: LeadSupervisionUndoPlan,
   snapshot: LeadSupervisionSnapshot,
 ): boolean {
+  // A bind is undone by retiring, which detaches every child. The lead had none when it was
+  // bound, so any it has now was attached by someone else.
+  if (
+    plan.steps.some(
+      (step) => step.type === "lead.retire" && directChildEdges(snapshot, step.lead).length > 0,
+    )
+  ) {
+    return true;
+  }
   const latest = latestBindingsByLeadKey(snapshot);
   return plan.expects.some((expected) => {
     if (expected.kind === "edge") {
@@ -434,6 +465,8 @@ export type LeadSupervisionDispatchResult =
       readonly reason: LeadSupervisionErrorReason | "forbidden" | "unavailable";
       /** The server's own words, which stay in English. */
       readonly detail: string | null;
+      /** No answer came back, so the server may have committed the command. */
+      readonly outcomeUnknown?: boolean;
     };
 
 /** What the engine reads and does. Every read is made when it is needed, never kept. */
@@ -457,7 +490,12 @@ export interface LeadSupervisionPorts {
   readonly createThread: (source: ScopedThreadRef) => Promise<ThreadId | null>;
   /** Removes a thread this engine made, only while nothing has used it. */
   readonly discardThread: (ref: ScopedThreadRef) => void;
+  /** Runs `run` once after `ms` unless the returned stop is called first. Defaults to a timer. */
+  readonly after?: (ms: number, run: () => void) => () => void;
 }
+
+/** How long an Undo stays on offer, also behind a notice nobody closes. */
+export const LEAD_SUPERVISION_UNDO_MS = 30_000;
 
 /** One chance to reverse a change. It is spent, dismissed or expired exactly once. */
 export interface LeadSupervisionUndoOffer {
@@ -477,6 +515,8 @@ export type LeadSupervisionOutcome =
       readonly detail: string | null;
       /** An Undo that reversed some of its steps before the server refused one. */
       readonly partial: boolean;
+      /** The server may have made the change all the same. */
+      readonly outcomeUnknown: boolean;
     };
 
 interface ArmedUndo {
@@ -490,11 +530,19 @@ interface ArmedUndo {
 
 /**
  * Runs supervision requests and holds at most one Undo. The Undo is dropped, for good, when it
- * is used or dismissed, when another request starts, when the connection, the session, the
- * capability or the permission is lost, and when the snapshot shows a newer record.
+ * is used or dismissed, when another request starts, when its time runs out, when the
+ * connection, the session, the capability or the permission is lost, and when the snapshot
+ * shows a record it was not built on.
  */
 export function createLeadSupervisionCommands(ports: LeadSupervisionPorts) {
   let armed: ArmedUndo | null = null;
+  const after =
+    ports.after ??
+    ((ms, run) => {
+      // oxlint-disable-next-line effecttsgo/global-timers -- Controls call this outside an Effect runtime.
+      const timer = setTimeout(run, ms);
+      return () => clearTimeout(timer);
+    });
 
   const disarm = (): ArmedUndo | null => {
     const held = armed;
@@ -528,9 +576,11 @@ export function createLeadSupervisionCommands(ports: LeadSupervisionPorts) {
       ...command,
       commandId: CommandId.make(ports.uuid()),
     } as SupervisionCommand);
-    // The server's records are ahead of this client's. It reads them again and stops there:
-    // the user decides what to do about the newer state.
-    if (!result.ok && isStaleReason(result.reason)) ports.refresh(environmentId);
+    // The server's records are ahead of this client's, or may be. It reads them again and
+    // stops there: the user decides what to do about the newer state.
+    if (!result.ok && (isStaleReason(result.reason) || result.outcomeUnknown === true)) {
+      ports.refresh(environmentId);
+    }
     return result;
   };
 
@@ -542,6 +592,7 @@ export function createLeadSupervisionCommands(ports: LeadSupervisionPorts) {
     reason: result.reason,
     detail: result.detail,
     partial,
+    outcomeUnknown: result.outcomeUnknown === true,
   });
 
   return {
@@ -564,19 +615,25 @@ export function createLeadSupervisionCommands(ports: LeadSupervisionPorts) {
       if (request.action === "rotate" && request.target === null) {
         const source = request.binding.target;
         const threadId = await ports.createThread(threadRefOf(source));
-        if (threadId === null) {
-          return { status: "failed", reason: "unavailable", detail: null, partial: false };
-        }
+        if (threadId === null) return failed({ ok: false, reason: "unavailable", detail: null });
         createdThread = { environmentId: source.environmentId, threadId };
         command = leadSupervisionCommandDraft(request, newLeadId, { ...source, threadId });
       }
 
       const result = await send(environmentId, command);
       if (!result.ok) {
-        if (createdThread !== null) ports.discardThread(createdThread);
+        // With no answer the lead may be bound to the new thread already: it stays.
+        if (createdThread !== null && result.outcomeUnknown !== true) {
+          ports.discardThread(createdThread);
+        }
         return failed(result);
       }
-      const plan = deriveLeadSupervisionUndoPlan(environmentId, command, result.receipt);
+      const plan = deriveLeadSupervisionUndoPlan(
+        environmentId,
+        command,
+        result.receipt,
+        ports.snapshot(environmentId),
+      );
       if (plan === null) return { status: "done", undo: null, createdThread };
 
       // A later request replaces this Undo; one that finished while this ran is replaced here.
@@ -585,12 +642,19 @@ export function createLeadSupervisionCommands(ports: LeadSupervisionPorts) {
       const check = () => {
         if (armed?.offer === offer && holds(armed) !== null) expire();
       };
+      const stopWatch = ports.watch(environmentId, check);
+      const stopTimer = after(LEAD_SUPERVISION_UNDO_MS, () => {
+        if (armed?.offer === offer) expire();
+      });
       armed = {
         offer,
         plan,
         session: ports.session(environmentId),
         discard: createdThread,
-        stopWatching: ports.watch(environmentId, check),
+        stopWatching: () => {
+          stopWatch();
+          stopTimer();
+        },
         onExpire: onUndoExpired,
       };
       check();
@@ -611,12 +675,15 @@ export function createLeadSupervisionCommands(ports: LeadSupervisionPorts) {
         return { status: "blocked", block };
       }
       for (const [index, step] of steps.entries()) {
+        // Nothing watches while the steps run, so each reads access and the session for itself.
         const stepBlock =
-          leadSupervisionAccessBlock(ports.access(environmentId)) ?? ceiling(environmentId, step);
+          leadSupervisionAccessBlock(ports.access(environmentId)) ??
+          (ports.session(environmentId) === held.session ? null : "expired") ??
+          ceiling(environmentId, step);
         if (stepBlock !== null) {
           return index === 0
             ? { status: "blocked", block: stepBlock }
-            : { status: "failed", reason: "unavailable", detail: null, partial: true };
+            : failed({ ok: false, reason: "unavailable", detail: null }, true);
         }
         const result = await send(environmentId, step);
         if (!result.ok) return failed(result, index > 0);
@@ -674,6 +741,7 @@ interface MenuContext {
   readonly snapshot: LeadSupervisionSnapshot;
   readonly access: LeadSupervisionAccess;
   readonly threads: LeadSupervisionThreads;
+  readonly hiddenThreadKeys?: ReadonlySet<string> | undefined;
   readonly resolve: M;
 }
 
@@ -713,11 +781,18 @@ function leadPicker(
     : [{ id, label, disabled: leads.every((lead) => lead.disabled), children: leads }];
 }
 
+/**
+ * The leads a picker may name: bound to a thread on this machine, which rules out the mirror of
+ * a lead that runs elsewhere, and not one a tag filter hides from the user.
+ */
 function activeLeads(context: MenuContext): ReadonlyArray<LeadBinding & { title: string }> {
   return [...latestBindingsByLeadKey(context.snapshot).values()]
     .filter(
       (binding) =>
-        binding.state === "active" && binding.lead.homeEnvironmentId === context.environmentId,
+        binding.state === "active" &&
+        binding.lead.homeEnvironmentId === context.environmentId &&
+        binding.target.environmentId === context.environmentId &&
+        context.hiddenThreadKeys?.has(threadKey(threadRefOf(binding.target))) !== true,
     )
     .map((binding) => ({
       ...binding,
@@ -757,6 +832,8 @@ export function deriveLeadSupervisionMenu(input: {
   readonly snapshot: LeadSupervisionSnapshot;
   readonly access: LeadSupervisionAccess;
   readonly threads: LeadSupervisionThreads;
+  /** Threads a tag filter hides; none of them is offered as a lead to pick. */
+  readonly hiddenThreadKeys?: ReadonlySet<string> | undefined;
   readonly resolve?: M | undefined;
 }): ReadonlyArray<LeadSupervisionMenuItem> {
   const resolve = input.resolve ?? mSource;
@@ -807,17 +884,16 @@ export function deriveLeadSupervisionMenu(input: {
         ];
 
   if (binding !== null) {
+    // Project dispatch binds the system orchestrator itself and never binds it again once it
+    // is retired, so it is neither moved nor retired by hand.
+    if (binding.lead.leadId === SYSTEM_ORCHESTRATOR_LEAD_ID) return [...parents, ...detach];
     return [
-      ...(binding.lead.leadId === SYSTEM_ORCHESTRATOR_LEAD_ID
-        ? []
-        : [
-            menuItem(context, "lead:rotate-fresh", resolve(msg("Move lead to new thread")), {
-              action: "rotate",
-              environmentId,
-              binding,
-              target: null,
-            }),
-          ]),
+      menuItem(context, "lead:rotate-fresh", resolve(msg("Move lead to new thread")), {
+        action: "rotate",
+        environmentId,
+        binding,
+        target: null,
+      }),
       ...parents,
       ...detach,
       menuItem(
@@ -859,7 +935,6 @@ export function deriveLeadSupervisionMenu(input: {
         .filter(
           (lead) =>
             lead.lead.leadId !== SYSTEM_ORCHESTRATOR_LEAD_ID &&
-            lead.target.environmentId === environmentId &&
             lead.target.projectId === self.projectId,
         )
         .map((lead) =>
@@ -889,8 +964,9 @@ export function findLeadSupervisionMenuItem(
 }
 
 /**
- * What a lead's list of workers offers on one row: supervising a subagent it started itself,
- * or detaching a thread it supervises directly. Null for rows it has no say over.
+ * What a lead's list of workers offers on one row: detaching a thread it supervises directly,
+ * or supervising a subagent it started itself. Null for rows it has no say over. A subagent's
+ * row knows nothing of supervision, so its binding and edge are read from the snapshot.
  */
 export function deriveLeadWorkerRowAction(input: {
   readonly lead: LeadBinding | null;
@@ -910,61 +986,76 @@ export function deriveLeadWorkerRowAction(input: {
   if (lead === null || !input.access.supported || row.ref === null) return null;
   const environmentId = lead.lead.homeEnvironmentId;
   const thread = input.threads(row.ref);
+  const binding = row.leadBinding ?? findActiveLeadBindingForThread(snapshot, row.ref);
   if (
     thread === null ||
     lead.target.environmentId !== environmentId ||
-    row.ref.environmentId !== environmentId
+    row.ref.environmentId !== environmentId ||
+    (binding !== null && binding.lead.homeEnvironmentId !== environmentId)
   ) {
     return null;
   }
+  const native = row.ownership === "native";
   const context: MenuContext = { ...input, environmentId, resolve };
   const child: SupervisedSubject =
-    row.leadBinding === null
+    binding === null
       ? { kind: "worker", ...row.ref, projectId: thread.projectId }
-      : { kind: "lead", lead: row.leadBinding.lead };
+      : { kind: "lead", lead: binding.lead };
   const edge = edgeOf(snapshot, child);
   const from = { parent: edge?.parent ?? null, revision: edge?.revision ?? 0 };
-  if (row.ownership === "native") {
-    if (from.parent !== null || !thread.eligible) return null;
+  if (sameLeadRef(from.parent, lead.lead)) {
+    if (!native && !sameLeadRef(row.parentLead, lead.lead)) return null;
     return menuItem(
       context,
-      "lead:row:adopt",
-      resolve(msg({ context: "verb, a lead starts supervising this thread" })`Supervise`),
-      { action: "reparent", environmentId, child, from, parent: lead.lead },
+      "lead:row:detach",
+      resolve(msg({ context: "verb, a lead stops supervising this thread" })`Detach`),
+      { action: "reparent", environmentId, child, from, parent: null },
     );
   }
-  if (!sameLeadRef(from.parent, lead.lead) || !sameLeadRef(row.parentLead, lead.lead)) return null;
+  if (!native || from.parent !== null || !thread.eligible) return null;
+  // A subagent that is a lead itself follows the rules of the thread menu: no lead above the
+  // one it answers to, and no project manager under a lead.
+  if (
+    binding !== null &&
+    (leadSubtreeKeys(snapshot, binding.lead).has(leadRefKey(lead.lead)) ||
+      (binding.role === "pm" && lead.role === "lead"))
+  ) {
+    return null;
+  }
   return menuItem(
     context,
-    "lead:row:detach",
-    resolve(msg({ context: "verb, a lead stops supervising this thread" })`Detach`),
-    { action: "reparent", environmentId, child, from, parent: null },
+    "lead:row:adopt",
+    resolve(msg({ context: "verb, a lead starts supervising this thread" })`Supervise`),
+    { action: "reparent", environmentId, child, from, parent: lead.lead },
   );
 }
 
 /**
- * For worker lists whose subagent rows hold no control of their own: one entry that asks which
- * of the lead's subagents to start supervising. Null when there is none to offer.
+ * For worker lists whose subagent rows hold no control of their own: an entry that asks which
+ * of the lead's subagents to start supervising, and one that asks which to detach. Each is
+ * left out when it has none to offer.
  */
-export function deriveLeadSuperviseMenu(
+export function deriveLeadSubagentMenus(
   input: Omit<Parameters<typeof deriveLeadWorkerRowAction>[0], "row"> & {
     readonly subagents: ReadonlyArray<{ readonly ref: ScopedThreadRef; readonly title: string }>;
   },
-): LeadSupervisionMenuItem | null {
-  const children = input.subagents.flatMap(({ ref, title }) => {
+): ReadonlyArray<LeadSupervisionMenuItem> {
+  const resolve = input.resolve ?? mSource;
+  const actions = input.subagents.flatMap(({ ref, title }) => {
     const row = { ref, parentLead: null, leadBinding: null, ownership: "native" };
     const action = deriveLeadWorkerRowAction({ ...input, row });
     return action === null ? [] : [{ ...action, id: `${action.id}:${ref.threadId}`, label: title }];
   });
-  if (children.length === 0) return null;
-  const blocked = children.find((entry) => entry.disabled);
-  return {
-    id: "lead:row:adopt",
-    label: (input.resolve ?? mSource)(msg("Supervise a subagent…")),
-    disabled: children.every((entry) => entry.disabled),
-    ...(blocked?.detail === undefined ? {} : { detail: blocked.detail }),
-    children,
-  };
+  const asking = (id: string, label: string) =>
+    leadPicker(
+      id,
+      label,
+      actions.filter((action) => action.id.startsWith(`${id}:`)),
+    );
+  return [
+    ...asking("lead:row:adopt", resolve(msg("Supervise a subagent…"))),
+    ...asking("lead:row:detach", resolve(msg("Detach a subagent…"))),
+  ];
 }
 
 function leadSupervisionDoneLabel(request: LeadSupervisionRequest, resolve: M = mSource) {
@@ -999,6 +1090,14 @@ function leadSupervisionFailureLabel(
           title: resolve(msg("Could not change lead supervision")),
           description: leadSupervisionBlockLabel(outcome.block, resolve),
         };
+  }
+  if (outcome.outcomeUnknown) {
+    return {
+      title: resolve(msg("The server did not answer")),
+      description: resolve(
+        msg("The lead supervision change may have been made. Check before trying again."),
+      ),
+    };
   }
   // Part of the reversal stands, so none of the reasons below, which say nothing changed, fit.
   if (outcome.partial) {
@@ -1135,6 +1234,7 @@ interface LeadSupervisionControlsInput {
     unknown
   >;
   readonly threadShell: (ref: ScopedThreadRef) => EnvironmentThreadShell | null;
+  readonly hiddenThreadKeysAtom: Atom.Atom<ReadonlySet<string>>;
   readonly uuid: () => string;
   readonly creationSource: "web" | "mobile";
 }
@@ -1196,9 +1296,11 @@ export function createLeadSupervisionControls(input: LeadSupervisionControlsInpu
         { environmentId, input: command },
         { reportFailure: false },
       );
-      return result._tag === "Success"
-        ? { ok: true, receipt: result.value }
-        : dispatchFailure(squashAtomCommandFailure(result));
+      if (result._tag === "Success") return { ok: true, receipt: result.value };
+      return {
+        ...dispatchFailure(squashAtomCommandFailure(result)),
+        outcomeUnknown: isAtomCommandOutcomeUnknown(result),
+      };
     },
     createThread: async (source) => {
       const shell = input.threadShell(source)?.source;
@@ -1217,6 +1319,8 @@ export function createLeadSupervisionControls(input: LeadSupervisionControlsInpu
         interactionMode: shell.interactionMode,
         branch: shell.branch,
         worktreePath: shell.worktreePath,
+        // Left out, the new thread would take the project's tools back, also ones turned off.
+        ...(shell.toolOverrides === undefined ? {} : { toolOverrides: shell.toolOverrides }),
       });
       return result._tag === "Success" ? threadId : null;
     },
@@ -1244,6 +1348,7 @@ export function createLeadSupervisionControls(input: LeadSupervisionControlsInpu
       snapshot: registry.get(input.environmentStateAtom(thread.environmentId)).snapshot,
       access: registry.get(accessAtom(thread.environmentId)),
       threads,
+      hiddenThreadKeys: registry.get(input.hiddenThreadKeysAtom),
       resolve,
     });
   const perform = (item: LeadSupervisionMenuItem, surface: LeadSupervisionSurface) =>

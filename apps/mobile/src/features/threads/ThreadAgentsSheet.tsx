@@ -54,7 +54,7 @@ import {
   type LeadWorkerRow,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import {
-  deriveLeadSuperviseMenu,
+  deriveLeadSubagentMenus,
   deriveLeadWorkerRowAction,
   type LeadSupervisionMenuItem,
 } from "@t3tools/client-runtime/state/lead-supervision-commands";
@@ -620,8 +620,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   };
   const runSupervision = (action: LeadSupervisionMenuItem) =>
     void leadSupervisionControls.perform(action, leadSupervisionSurface(messages));
-  // The tree's rows hold no control of their own, so one button asks which subagent.
-  const supervise = deriveLeadSuperviseMenu({
+  // The tree's rows hold no control of their own, so a button asks which subagent.
+  const subagentMenus = deriveLeadSubagentMenus({
     ...supervision,
     subagents: overview.rows.flatMap((row) =>
       row.childThreadId === null
@@ -635,7 +635,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     ),
   });
   const supervisedHeader =
-    leadWorkers.hasSupervisedEdges || supervise !== null ? (
+    leadWorkers.hasSupervisedEdges || subagentMenus.length > 0 ? (
       <>
         {leadWorkers.hasSupervisedEdges ? (
           <LeadWorkersGroupsList
@@ -649,16 +649,18 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
             onRowAction={runSupervision}
           />
         ) : null}
-        {supervise === null ? null : (
-          <View className="mb-3 items-start">
-            <Button
-              label={supervise.label}
-              tone="secondary"
-              size="compact"
-              disabled={supervise.disabled}
-              accessibilityHint={supervise.detail}
-              onPress={() => runSupervision(supervise)}
-            />
+        {subagentMenus.length === 0 ? null : (
+          <View className="mb-3 flex-row flex-wrap items-start gap-2">
+            {subagentMenus.map((menu) => (
+              <Button
+                key={menu.id}
+                label={menu.label}
+                tone="secondary"
+                size="compact"
+                disabled={menu.disabled}
+                onPress={() => runSupervision(menu)}
+              />
+            ))}
           </View>
         )}
       </>

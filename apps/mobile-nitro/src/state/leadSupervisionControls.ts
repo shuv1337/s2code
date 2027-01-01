@@ -23,6 +23,7 @@ export const leadSupervisionControls = createLeadSupervisionControls({
   dispatchCommand: serverEnvironment.dispatchLeadSupervision,
   orchestrationCommand: orchestrationEnvironment.v2.dispatchCommand,
   threadShell: (ref) => appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref)),
+  hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   uuid: randomUUID,
   creationSource: "mobile",
 });
