@@ -5800,10 +5800,42 @@ it.effect(
         };
         const roSnapshot = yield* a.call("t3_lead_supervision", {}, readOnlyScope);
         expect(roSnapshot.isError, JSON.stringify(roSnapshot.content)).toBe(false);
+        const roStatus = yield* a.call("t3_lead_supervision", { status: true }, readOnlyScope);
+        expect(roStatus.isError, JSON.stringify(roStatus.content)).toBe(false);
+        expect(roStatus.structuredContent).toMatchObject({
+          status: {
+            environmentId: laptop.environmentId,
+            bindings: [],
+            edges: [],
+            deliveryCounts: { total: 0, byState: [] },
+          },
+        });
         const leadRef = {
           homeEnvironmentId: laptop.environmentId,
           leadId: LeadId.make("lead:managed-cross-host"),
         };
+        const bothActions = yield* a.call(
+          "t3_lead_supervision",
+          {
+            status: true,
+            command: {
+              type: "lead.bind",
+              commandId: CommandId.make("command:both-actions-denied"),
+              lead: leadRef,
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: {
+                environmentId: laptop.environmentId,
+                projectId: ProjectId.make("project:laptop"),
+                threadId: parentThreadId,
+              },
+            },
+          },
+          readOnlyScope,
+        );
+        expect(bothActions.isError).toBe(true);
+        expect(JSON.stringify(bothActions.content)).toContain("invalid_request");
         const roMutate = yield* a.call(
           "t3_lead_supervision",
           {
@@ -5860,6 +5892,46 @@ it.effect(
         );
         expect(narrowBindDenied.isError).toBe(true);
         expect(JSON.stringify(narrowBindDenied.content)).toContain("capability_denied");
+
+        // A local CLI controller is capped by the environment ceiling even when approved full-access.
+        const cappedCliScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:local-cli-capped",
+          thread: undefined,
+          client: {
+            sessionId: "local-cli-capped-session",
+            label: "Local CLI",
+            access: "full-access",
+            localCli: true,
+          },
+          runtimeModeCeiling: "approval-required",
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const cappedBindDenied = yield* a.call(
+          "t3_lead_supervision",
+          {
+            command: {
+              type: "lead.bind",
+              commandId: CommandId.make("command:capped-cli-bind-denied"),
+              lead: {
+                homeEnvironmentId: laptop.environmentId,
+                leadId: LeadId.make("lead:capped-cli"),
+              },
+              role: "lead",
+              expectedGeneration: null,
+              expectedThread: null,
+              target: {
+                environmentId: laptop.environmentId,
+                projectId: ProjectId.make("project:laptop"),
+                threadId: parentThreadId,
+              },
+            },
+          },
+          cappedCliScope,
+        );
+        expect(cappedBindDenied.isError).toBe(true);
+        expect(JSON.stringify(cappedBindDenied.content)).toContain("capability_denied");
 
         // Direct authorized full-access controller binds parentThreadId as a logical lead.
         const controllerScope: McpInvocationContext.McpInvocationScope = {
