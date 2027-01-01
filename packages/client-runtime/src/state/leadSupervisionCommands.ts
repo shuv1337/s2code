@@ -486,13 +486,12 @@ export interface LeadSupervisionPorts {
   /** Calls back whenever access, the session or the snapshot may have changed. */
   readonly watch: (environmentId: EnvironmentId, onChange: () => void) => () => void;
   readonly uuid: () => string;
-  /** Makes a thread with `source`'s project and settings; null when it could not. */
-  readonly createThread: (source: ScopedThreadRef) => Promise<ThreadId | null>;
   /**
-   * Removes a thread this engine made and the server refused to bind. Never one a lead was
-   * bound to: side chats and subagents opened there do not count as use, and would go with it.
+   * Makes a thread with `source`'s project and settings; null when it could not. The engine
+   * never removes it again, whatever becomes of the rotation: by then another client may have
+   * bound a lead to it or opened a side chat there, and either would go with the thread.
    */
-  readonly discardThread: (ref: ScopedThreadRef) => void;
+  readonly createThread: (source: ScopedThreadRef) => Promise<ThreadId | null>;
   /** Runs `run` once after `ms` unless the returned stop is called first. Defaults to a timer. */
   readonly after?: (ms: number, run: () => void) => () => void;
 }
@@ -623,13 +622,7 @@ export function createLeadSupervisionCommands(ports: LeadSupervisionPorts) {
       }
 
       const result = await send(environmentId, command);
-      if (!result.ok) {
-        // With no answer the lead may be bound to the new thread already: it stays.
-        if (createdThread !== null && result.outcomeUnknown !== true) {
-          ports.discardThread(createdThread);
-        }
-        return failed(result);
-      }
+      if (!result.ok) return failed(result);
       const plan = deriveLeadSupervisionUndoPlan(
         environmentId,
         command,
@@ -1332,13 +1325,6 @@ export function createLeadSupervisionControls(input: LeadSupervisionControlsInpu
       });
       return result._tag === "Success" ? threadId : null;
     },
-    discardThread: (ref) =>
-      void orchestrate(ref.environmentId, {
-        type: "thread.delete",
-        commandId: CommandId.make(input.uuid()),
-        threadId: ref.threadId,
-        onlyIfUnused: true,
-      }),
   });
 
   /** Whether a client shows its supervision entry at all, and whether it can be used. */

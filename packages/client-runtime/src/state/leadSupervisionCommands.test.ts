@@ -115,7 +115,6 @@ function harness(initial: Partial<LeadSupervisionSnapshot> = {}) {
     sent: [] as Array<SupervisionCommand>,
     refreshed: 0,
     created: [] as Array<ScopedThreadRef>,
-    discarded: [] as Array<ScopedThreadRef>,
     watchers: new Set<() => void>(),
     timers: new Set<{ readonly ms: number; readonly run: () => void }>(),
     hidden: new Set<string>(),
@@ -156,7 +155,6 @@ function harness(initial: Partial<LeadSupervisionSnapshot> = {}) {
       state.created.push(source);
       return ThreadId.make("fresh-thread");
     },
-    discardThread: (at) => void state.discarded.push(at),
   });
   return {
     state,
@@ -435,13 +433,12 @@ describe("running a request", () => {
     expect(h.state.refreshed).toBe(1);
   });
 
-  it("rotates onto a thread made for it, and removes that thread when the server refuses", async () => {
+  it("rotates onto a thread made for it, and back again on Undo", async () => {
     const h = harness({ bindings: [S2] });
     const fresh: LeadSupervisionRequest = { ...rotate, target: null };
     h.refuse("target_unavailable");
     expect(await h.commands.run(fresh)).toMatchObject({ status: "failed" });
     expect(h.state.created).toEqual([ref("s2-thread")]);
-    expect(h.state.discarded).toEqual([ref("fresh-thread")]);
 
     h.reply({ binding: binding("lead:s2", "fresh-thread", 3), previousBinding: S2 });
     const done = await h.commands.run(fresh);
@@ -451,26 +448,21 @@ describe("running a request", () => {
       target: target("fresh-thread"),
     });
     expect(done).toMatchObject({ status: "done", createdThread: ref("fresh-thread") });
-    // Undo rotates back and leaves the thread: a side chat opened on it would go with it.
     h.reply({ binding: binding("lead:s2", "s2-thread", 4) });
-    h.state.discarded.length = 0;
     expect(await h.commands.undo(offerOf(done))).toMatchObject({ status: "done" });
     expect(h.state.sent.at(-1)).toMatchObject({
       expectedThread: ref("fresh-thread"),
       target: S2.target,
     });
-    expect(h.state.discarded).toEqual([]);
   });
 
-  it("keeps the thread made for a rotation when the server's answer is lost", async () => {
+  it("reads the records again when the server's answer to a rotation is lost", async () => {
     const h = harness({ bindings: [S2] });
     h.loseAnswer();
     expect(await h.commands.run({ ...rotate, target: null })).toMatchObject({
       status: "failed",
       outcomeUnknown: true,
     });
-    // The lead may be bound to it by now, and removing it would retire the lead.
-    expect(h.state.discarded).toEqual([]);
     expect(h.state.refreshed).toBe(1);
   });
 });
@@ -973,6 +965,7 @@ describe("controls wired to atoms", () => {
     });
     const shells = new Map<string, EnvironmentThreadShell>();
     const orchestrated: Array<OrchestrationV2Command> = [];
+    const server = { refuses: false };
     const configValue = Atom.make((get) => ({
       environment: { capabilities: { leadSupervision: get(config).leadSupervision } },
       managedPolicy: { limits: { maxRuntimeMode: get(config).maxRuntimeMode } },
@@ -985,7 +978,10 @@ describe("controls wired to atoms", () => {
       subscriptionAtom: () => Atom.make(null),
       dispatchCommand: {
         label: "dispatch",
-        run: () => Effect.succeed(receipt(rotated)),
+        run: () =>
+          server.refuses
+            ? Effect.fail({ _tag: "LeadSupervisionError", reason: "target_unavailable" })
+            : Effect.succeed(receipt(rotated)),
         permissionAtom: () => permitted,
       },
       orchestrationCommand: {
@@ -997,7 +993,7 @@ describe("controls wired to atoms", () => {
       uuid: () => "id",
       creationSource: "web",
     });
-    return { registry, phase, permitted, config, controls, shells, orchestrated };
+    return { registry, phase, permitted, config, controls, shells, orchestrated, server };
   }
 
   it("gates on the capability, the permission and the real connection", () => {
@@ -1056,7 +1052,7 @@ describe("controls wired to atoms", () => {
     );
   });
 
-  it("gives the thread made for a rotation the tools its lead's thread had", async () => {
+  it("gives the thread made for a rotation its lead's tools, and never deletes it", async () => {
     const w = wired();
     const toolOverrides = { mcpServers: { github: false } };
     w.shells.set("s2-thread", {
@@ -1079,7 +1075,15 @@ describe("controls wired to atoms", () => {
         toolOverrides,
       },
     } as never);
-    await w.controls.run({ ...rotate, target: null });
-    expect(w.orchestrated[0]).toMatchObject({ type: "thread.create", toolOverrides });
+    // Refused, undone or done: another client may have a lead or a side chat on it by then.
+    w.server.refuses = true;
+    expect(await w.controls.run({ ...rotate, target: null })).toMatchObject({ status: "failed" });
+    w.server.refuses = false;
+    await w.controls.undo(offerOf(await w.controls.run({ ...rotate, target: null })));
+    expect(w.orchestrated.map((command) => command.type)).toEqual([
+      "thread.create",
+      "thread.create",
+    ]);
+    expect(w.orchestrated[0]).toMatchObject({ toolOverrides });
   });
 });
