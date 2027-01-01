@@ -35,10 +35,14 @@ import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import { secretRequestDisplay, type SecretRequestItem } from "../secretRequest.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
+import { isProjectOrchestratorThread, projectOrchestratorTitle } from "./projectOrchestration.ts";
 import {
-  findActiveBindingByLeadRef,
   findActiveLeadBindingForThread,
+  findSupervisorEdgeForThread,
   latestBindingsByLeadKey,
+  linkEachOther,
+  verifiedLeadMirrors,
+  type LeadMirrorLinks,
   type LeadSupervisionFreshness,
 } from "./leadSupervision.ts";
 import type { EnvironmentThreadShell, ThreadStructureVisibleTurnItem } from "./models.ts";
@@ -103,6 +107,45 @@ export function leadWorkerFreshnessLabel(
     case "unavailable":
       return resolve(msg("Offline"));
   }
+}
+
+/** A worker's health, with how fresh that reading is when it is not current. */
+export function leadWorkerStatusLabel(
+  row: Pick<LeadWorkerRow, "health" | "freshness">,
+  resolve: M = mSource,
+): string {
+  const health = leadWorkerHealthLabel(row.health, resolve);
+  const freshness = leadWorkerFreshnessLabel(row.freshness, resolve);
+  return freshness === null ? health : `${health} · ${freshness}`;
+}
+
+export function leadWorkerPendingLabel(count: number, resolve: M = mSource): string | null {
+  if (count <= 0) return null;
+  return resolve(
+    msg`${plural(
+      { count },
+      {
+        one: part`${{ count }} request`,
+        other: part`${{ count }} requests`,
+      },
+    )}`,
+  );
+}
+
+/** What a compact worker row says under its title, in the order every client shows it. */
+export function leadWorkerRowDetails(
+  row: Pick<LeadWorkerRow, "health" | "freshness" | "pendingCount" | "modelLabel">,
+  labels: { readonly host: string | null; readonly project: string | null },
+  resolve: M = mSource,
+): ReadonlyArray<string> {
+  return [
+    leadWorkerHealthLabel(row.health, resolve),
+    leadWorkerPendingLabel(row.pendingCount, resolve),
+    labels.host,
+    labels.project,
+    row.modelLabel,
+    leadWorkerFreshnessLabel(row.freshness, resolve),
+  ].filter((detail): detail is string => detail !== null && detail !== "");
 }
 
 export interface LeadWorkerRow {
@@ -331,6 +374,8 @@ export interface DeriveLeadWorkersProjectionInput {
   readonly freshnessByEnvironment?: ReadonlyMap<EnvironmentId, LeadWorkerFreshness> | undefined;
   readonly pendingCountByThreadKey?: ReadonlyMap<string, number> | undefined;
   readonly hiddenThreadKeys?: ReadonlySet<string> | undefined;
+  /** Which environments vouch for which mirrors. Without it no mirror's workers are listed. */
+  readonly mirrorLinks?: LeadMirrorLinks | undefined;
   readonly resolve?: M | undefined;
 }
 
@@ -343,22 +388,16 @@ export function deriveLeadWorkersProjection(
 ): LeadWorkersProjection {
   const resolve = input.resolve ?? mSource;
   const leadBinding = findActiveLeadBindingForThread(input.snapshot, input.currentRef);
-
-  const activeBindingByLeadKey = new Map<string, LeadBinding>();
-  for (const [key, binding] of latestBindingsByLeadKey(input.snapshot)) {
-    if (binding.state === "active") {
-      activeBindingByLeadKey.set(key, binding);
-    }
-  }
-
-  const edgesByParentLeadKey = new Map<string, SupervisionEdge[]>();
-  for (const edge of input.snapshot.edges) {
-    if (edge.parent === null) continue;
-    const parentKey = leadRefKey(edge.parent);
-    const list = edgesByParentLeadKey.get(parentKey);
-    if (list) list.push(edge);
-    else edgesByParentLeadKey.set(parentKey, [edge]);
-  }
+  const walk =
+    leadBinding === null
+      ? null
+      : createSupervisedWalk({
+          snapshot: input.snapshot,
+          root: leadBinding,
+          mirrorLinks: input.mirrorLinks,
+          hiddenThreadKeys: input.hiddenThreadKeys,
+          holdEdgesAwaitingRevalidation: false,
+        });
 
   const nativeRows = input.nativeRows ?? [];
   const nativeRowByScopedKey = new Map<string, ThreadSubagentOverviewRow>();
@@ -373,121 +412,55 @@ export function deriveLeadWorkersProjection(
   }
 
   const excludeNative = input.includeNativeRows === false;
-  const consumedThreadKeys = new Set<string>([threadKey(input.currentRef)]);
+  // Shared with the walk, so a native row never repeats a thread a supervised row already took.
+  const consumedThreadKeys = walk?.seenThreadKeys ?? new Set<string>([threadKey(input.currentRef)]);
   const supervisedNodeByThreadKey = new Map<string, MutableWorkerTreeNode>();
-  const visitedLeadKeys = new Set<string>();
   let hasSupervisedEdges = false;
 
-  const buildSupervisedChildren = (parentLead: LeadRef, depth: number): MutableWorkerTreeNode[] => {
-    const parentKey = leadRefKey(parentLead);
-    if (visitedLeadKeys.has(parentKey)) return [];
-    visitedLeadKeys.add(parentKey);
-
-    const edges = edgesByParentLeadKey.get(parentKey) ?? [];
+  const buildSupervisedChildren = (
+    supervisedWalk: SupervisedWalk,
+    parent: SupervisedChild | null,
+    depth: number,
+  ): MutableWorkerTreeNode[] => {
     const nodes: MutableWorkerTreeNode[] = [];
-    for (const edge of edges) {
-      if (edge.child.kind === "lead") {
-        const childLead = edge.child.lead;
-        const childLeadKey = leadRefKey(childLead);
-        if (visitedLeadKeys.has(childLeadKey)) continue;
-        const childBinding = activeBindingByLeadKey.get(childLeadKey) ?? null;
-        const ref: ScopedThreadRef | null =
-          childBinding === null
-            ? null
-            : {
-                environmentId: childBinding.target.environmentId,
-                threadId: childBinding.target.threadId,
-              };
-        const scopedKey = ref === null ? null : threadKey(ref);
-        if (scopedKey !== null && input.hiddenThreadKeys?.has(scopedKey) === true) {
-          continue;
+    for (const child of supervisedWalk.childrenOf(parent)) {
+      const { edge, ref } = child;
+      const scopedKey = ref === null ? null : threadKey(ref);
+      if (excludeNative && scopedKey !== null && nativeRowByScopedKey.has(scopedKey)) {
+        // The native row stands for the thread; what the lead supervises moves up a level.
+        if (child.lead !== null) {
+          nodes.push(...buildSupervisedChildren(supervisedWalk, child, depth));
         }
-        if (scopedKey !== null) {
-          if (consumedThreadKeys.has(scopedKey)) continue;
-          consumedThreadKeys.add(scopedKey);
-        }
-        if (excludeNative && scopedKey !== null && nativeRowByScopedKey.has(scopedKey)) {
-          nodes.push(...buildSupervisedChildren(childLead, depth));
-          continue;
-        }
-        hasSupervisedEdges = true;
-        const shell = scopedKey === null ? null : (input.shellsByKey.get(scopedKey) ?? null);
-        const nativeRow = scopedKey === null ? null : (nativeRowByScopedKey.get(scopedKey) ?? null);
-        const freshness = resolveFreshnessForEnvironment(
-          ref?.environmentId ?? childLead.homeEnvironmentId,
-          input.freshnessByEnvironment,
-          shell,
-        );
-        const pendingCount = resolvePendingCount(scopedKey, shell, input.pendingCountByThreadKey);
-        const health = classifyLeadWorkerHealth({ shell, nativeRow, pendingCount, freshness });
-        const children = buildSupervisedChildren(childLead, depth + 1);
-        const sortTimeMs = Math.max(
-          parseTimestampMs(shell?.updatedAt),
-          parseTimestampMs(edge.changedAt),
-          nativeRow?.sortTimeMs ?? 0,
-        );
-        const node: MutableWorkerTreeNode = {
-          row: {
-            key: `lead:${childLeadKey}`,
-            ref,
-            projectId: shell?.projectId ?? childBinding?.target.projectId ?? null,
-            title: shell?.title ?? nativeRow?.subagent?.title ?? childLead.leadId,
-            parentLead,
-            leadBinding: childBinding,
-            ownership: edge.ownership,
-            depth,
-            health,
-            treeHealth: health,
-            freshness,
-            pendingCount,
-            shell,
-            nativeRow,
-            remoteChild: nativeRow?.subagent?.remoteChild ?? null,
-            modelLabel: rowModelLabel(shell, nativeRow),
-            sortTimeMs,
-          },
-          children,
-        };
-        if (scopedKey !== null) {
-          supervisedNodeByThreadKey.set(scopedKey, node);
-        }
-        nodes.push(node);
         continue;
       }
-
-      const ref: ScopedThreadRef = {
-        environmentId: edge.child.environmentId,
-        threadId: edge.child.threadId,
-      };
-      const scopedKey = threadKey(ref);
-      if (input.hiddenThreadKeys?.has(scopedKey) === true) continue;
-      if (consumedThreadKeys.has(scopedKey)) continue;
-      consumedThreadKeys.add(scopedKey);
-      if (excludeNative && nativeRowByScopedKey.has(scopedKey)) continue;
       hasSupervisedEdges = true;
-
-      const shell = input.shellsByKey.get(scopedKey) ?? null;
-      const nativeRow = nativeRowByScopedKey.get(scopedKey) ?? null;
+      const shell = scopedKey === null ? null : (input.shellsByKey.get(scopedKey) ?? null);
+      const nativeRow = scopedKey === null ? null : (nativeRowByScopedKey.get(scopedKey) ?? null);
       const freshness = resolveFreshnessForEnvironment(
-        ref.environmentId,
+        ref?.environmentId ?? child.lead?.ref.homeEnvironmentId ?? null,
         input.freshnessByEnvironment,
         shell,
       );
       const pendingCount = resolvePendingCount(scopedKey, shell, input.pendingCountByThreadKey);
       const health = classifyLeadWorkerHealth({ shell, nativeRow, pendingCount, freshness });
-      const sortTimeMs = Math.max(
-        parseTimestampMs(shell?.updatedAt),
-        parseTimestampMs(edge.changedAt),
-        nativeRow?.sortTimeMs ?? 0,
-      );
       const node: MutableWorkerTreeNode = {
         row: {
-          key: `worker:${scopedKey}`,
+          key:
+            edge.child.kind === "worker"
+              ? `worker:${scopedKey}`
+              : `lead:${leadRefKey(edge.child.lead)}`,
           ref,
-          projectId: shell?.projectId ?? edge.child.projectId,
-          title: shell?.title ?? nativeRow?.subagent?.title ?? ref.threadId,
-          parentLead,
-          leadBinding: null,
+          projectId:
+            shell?.projectId ??
+            (edge.child.kind === "worker"
+              ? edge.child.projectId
+              : (child.lead?.binding?.target.projectId ?? null)),
+          title:
+            shell?.title ??
+            nativeRow?.subagent?.title ??
+            (edge.child.kind === "worker" ? edge.child.threadId : edge.child.lead.leadId),
+          parentLead: child.parentLead,
+          leadBinding: child.lead?.binding ?? null,
           ownership: edge.ownership,
           depth,
           health,
@@ -498,18 +471,23 @@ export function deriveLeadWorkersProjection(
           nativeRow,
           remoteChild: nativeRow?.subagent?.remoteChild ?? null,
           modelLabel: rowModelLabel(shell, nativeRow),
-          sortTimeMs,
+          sortTimeMs: Math.max(
+            parseTimestampMs(shell?.updatedAt),
+            parseTimestampMs(edge.changedAt),
+            nativeRow?.sortTimeMs ?? 0,
+          ),
         },
-        children: [],
+        children:
+          child.lead === null ? [] : buildSupervisedChildren(supervisedWalk, child, depth + 1),
       };
-      supervisedNodeByThreadKey.set(scopedKey, node);
+      if (scopedKey !== null) supervisedNodeByThreadKey.set(scopedKey, node);
       nodes.push(node);
     }
     return nodes;
   };
 
   const topLevelNodes: MutableWorkerTreeNode[] =
-    leadBinding === null ? [] : buildSupervisedChildren(leadBinding.lead, 0);
+    walk === null ? [] : buildSupervisedChildren(walk, null, 0);
 
   // Add remaining native subagent rows not already deduplicated into supervised edges.
   // Track each stack entry's original native depth so skipped supervised nodes still act as
@@ -635,59 +613,146 @@ export function deriveLeadWorkersProjection(
 }
 
 /**
- * Collects every descendant scoped thread ref reachable under `leadRef` in the supervision graph,
- * walking nested `PM -> Lead -> Lead -> Worker` chains without cycles.
+ * A binding to a thread on another environment is a mirror. It parents what its home supervises
+ * and is never a supervised lead itself: its home's word would put any thread under the lead.
+ */
+function isMirrorBinding(binding: LeadBinding | null | undefined): boolean {
+  return binding != null && binding.lead.homeEnvironmentId !== binding.target.environmentId;
+}
+
+/** One thread or lead a walked lead supervises. */
+interface SupervisedChild {
+  readonly edge: SupervisionEdge;
+  /** The lead the edge hangs under: the walked lead, or a verified mirror of it. */
+  readonly parentLead: LeadRef;
+  /** Set for a child lead. Its binding is null while no thread is bound. */
+  readonly lead: { readonly ref: LeadRef; readonly binding: LeadBinding | null } | null;
+  /** Null only for a child lead with no thread bound. */
+  readonly ref: ScopedThreadRef | null;
+  /** Reached through a mirror, so it rests on another environment's word and on its links. */
+  readonly underMirror: boolean;
+}
+
+interface SupervisedWalk {
+  /** The root's own thread and every thread handed out so far. */
+  readonly seenThreadKeys: Set<string>;
+  /** What `parent` supervises, or the root lead for null. Ask once per lead, depth first. */
+  readonly childrenOf: (parent: SupervisedChild | null) => Generator<SupervisedChild>;
+}
+
+/**
+ * The one walk down a lead's supervision graph, shared by the worker list and the pending cards
+ * so neither shows what the other leaves out. A lead brings what its verified mirrors supervise;
+ * a child lead counts only when its own environment bound its thread; a hidden thread goes with
+ * all under it. The root's thread is seen from the start and no lead or thread comes twice.
+ */
+function createSupervisedWalk(input: {
+  readonly snapshot: LeadSupervisionSnapshot;
+  readonly root: LeadBinding;
+  readonly mirrorLinks: LeadMirrorLinks | undefined;
+  readonly hiddenThreadKeys: ReadonlySet<string> | undefined;
+  /**
+   * Leaves out an edge under a mirror that awaits revalidation, for what the user can act on:
+   * the server holds that edge's deliveries until its link is confirmed again.
+   */
+  readonly holdEdgesAwaitingRevalidation: boolean;
+}): SupervisedWalk {
+  const mirrorsOf = verifiedLeadMirrors(input.snapshot, input.mirrorLinks);
+  const activeBindingByLeadKey = new Map<string, LeadBinding>();
+  for (const [key, binding] of latestBindingsByLeadKey(input.snapshot)) {
+    if (binding.state === "active") activeBindingByLeadKey.set(key, binding);
+  }
+  const edgesByParentLeadKey = new Map<string, SupervisionEdge[]>();
+  for (const edge of input.snapshot.edges) {
+    if (edge.parent === null) continue;
+    const key = leadRefKey(edge.parent);
+    const list = edgesByParentLeadKey.get(key);
+    if (list) list.push(edge);
+    else edgesByParentLeadKey.set(key, [edge]);
+  }
+  // Trust does not chain. A mirror deeper down counts only from a home the root's own
+  // environment also links both ways, however many verified links lead there.
+  const rootEnvironmentId = input.root.target.environmentId;
+  const rootLinks = (environmentId: EnvironmentId): boolean =>
+    environmentId === rootEnvironmentId ||
+    linkEachOther(input.mirrorLinks, rootEnvironmentId, environmentId);
+  const visitedLeadKeys = new Set<string>();
+  const seenThreadKeys = new Set<string>([threadKey(input.root.target)]);
+  // Takes the thread for this walk, unless it is hidden or already taken.
+  const takeThread = (ref: ScopedThreadRef): boolean => {
+    const key = threadKey(ref);
+    if (input.hiddenThreadKeys?.has(key) === true || seenThreadKeys.has(key)) return false;
+    seenThreadKeys.add(key);
+    return true;
+  };
+
+  function* edgesUnder(parentLead: LeadRef, underMirror: boolean): Generator<SupervisedChild> {
+    const parentKey = leadRefKey(parentLead);
+    if (visitedLeadKeys.has(parentKey)) return;
+    visitedLeadKeys.add(parentKey);
+    for (const edge of edgesByParentLeadKey.get(parentKey) ?? []) {
+      if (input.holdEdgesAwaitingRevalidation && underMirror && edge.revalidationPending === true) {
+        continue;
+      }
+      if (edge.child.kind === "worker") {
+        const ref = { environmentId: edge.child.environmentId, threadId: edge.child.threadId };
+        if (takeThread(ref)) yield { edge, parentLead, lead: null, ref, underMirror };
+        continue;
+      }
+      const childKey = leadRefKey(edge.child.lead);
+      if (visitedLeadKeys.has(childKey)) continue;
+      const binding = activeBindingByLeadKey.get(childKey) ?? null;
+      if (isMirrorBinding(binding)) continue;
+      const ref =
+        binding === null
+          ? null
+          : { environmentId: binding.target.environmentId, threadId: binding.target.threadId };
+      if (ref !== null && !takeThread(ref)) continue;
+      yield { edge, parentLead, lead: { ref: edge.child.lead, binding }, ref, underMirror };
+    }
+  }
+
+  return {
+    seenThreadKeys,
+    *childrenOf(parent) {
+      const lead = parent === null ? input.root.lead : parent.lead?.ref;
+      if (lead === undefined) return;
+      const binding = parent === null ? input.root : (parent.lead?.binding ?? null);
+      const underMirror = parent?.underMirror === true;
+      yield* edgesUnder(lead, underMirror);
+      if (binding === null) return;
+      for (const mirror of mirrorsOf(binding)) {
+        if (rootLinks(mirror.lead.homeEnvironmentId)) yield* edgesUnder(mirror.lead, true);
+      }
+    },
+  };
+}
+
+/**
+ * Every thread under `root` whose requests the user can answer from the lead, from the same walk
+ * the worker list takes.
  */
 function collectSupervisedDescendantThreadRefs(
   snapshot: LeadSupervisionSnapshot,
-  leadRef: LeadRef,
+  root: LeadBinding,
+  mirrorLinks: LeadMirrorLinks | undefined,
+  hiddenThreadKeys: ReadonlySet<string> | undefined,
 ): ReadonlyArray<ScopedThreadRef> {
-  const edgesByParent = new Map<string, SupervisionEdge[]>();
-  for (const edge of snapshot.edges) {
-    if (edge.parent === null) continue;
-    const key = leadRefKey(edge.parent);
-    const list = edgesByParent.get(key);
-    if (list) list.push(edge);
-    else edgesByParent.set(key, [edge]);
-  }
-  const visitedLeads = new Set<string>();
-  const seenThreads = new Set<string>();
+  const walk = createSupervisedWalk({
+    snapshot,
+    root,
+    mirrorLinks,
+    hiddenThreadKeys,
+    holdEdgesAwaitingRevalidation: true,
+  });
   const refs: ScopedThreadRef[] = [];
-
-  const walk = (parent: LeadRef): void => {
-    const key = leadRefKey(parent);
-    if (visitedLeads.has(key)) return;
-    visitedLeads.add(key);
-    for (const edge of edgesByParent.get(key) ?? []) {
-      if (edge.child.kind === "lead") {
-        const binding = findActiveBindingByLeadRef(snapshot, edge.child.lead);
-        if (binding !== null) {
-          const ref: ScopedThreadRef = {
-            environmentId: binding.target.environmentId,
-            threadId: binding.target.threadId,
-          };
-          const tk = threadKey(ref);
-          if (!seenThreads.has(tk)) {
-            seenThreads.add(tk);
-            refs.push(ref);
-          }
-        }
-        walk(edge.child.lead);
-        continue;
-      }
-      const ref: ScopedThreadRef = {
-        environmentId: edge.child.environmentId,
-        threadId: edge.child.threadId,
-      };
-      const tk = threadKey(ref);
-      if (!seenThreads.has(tk)) {
-        seenThreads.add(tk);
-        refs.push(ref);
-      }
+  const collect = (parent: SupervisedChild | null): void => {
+    for (const child of walk.childrenOf(parent)) {
+      if (child.ref !== null) refs.push(child.ref);
+      if (child.lead !== null) collect(child);
     }
   };
-
-  walk(leadRef);
+  collect(null);
   return refs;
 }
 
@@ -920,6 +985,161 @@ export function deriveLeadRowSubtitle(
   return deriveLeadStatus(projection, resolve)?.label ?? null;
 }
 
+export const leadBreadcrumbsLabel = msg({
+  context: "label before the chain of threads that supervise this one",
+})`Supervised by`;
+
+/** One thread above this one in the supervision chain. */
+export interface LeadBreadcrumb {
+  readonly key: string;
+  readonly lead: LeadRef;
+  /** Null while the lead has no thread bound. */
+  readonly ref: ScopedThreadRef | null;
+  /**
+   * Whether this client has a way to open `ref`: the thread's environment is the viewed one,
+   * one it has saved, or one the viewed environment links to. Otherwise the crumb only names
+   * the supervisor.
+   */
+  readonly reachable: boolean;
+  /** Null for an Orchestrator that kept its default name, which each client translates. */
+  readonly title: string | null;
+  /** Null when this client has no connection of its own to the thread's environment and reaches it only through a link, whose health it cannot see. */
+  readonly freshness: LeadWorkerFreshness | null;
+}
+
+/** The thread a crumb opens, or null for one that only names its supervisor. */
+export function leadBreadcrumbOpenRef(
+  crumb: Pick<LeadBreadcrumb, "ref" | "reachable">,
+): ScopedThreadRef | null {
+  return crumb.reachable ? crumb.ref : null;
+}
+
+export function leadBreadcrumbTitle(crumb: LeadBreadcrumb, resolve: M = mSource): string {
+  return crumb.title ?? resolve(projectOrchestratorTitle);
+}
+
+export function leadBreadcrumbFreshnessLabel(
+  crumb: Pick<LeadBreadcrumb, "freshness">,
+  resolve: M = mSource,
+): string | null {
+  return crumb.freshness === null ? null : leadWorkerFreshnessLabel(crumb.freshness, resolve);
+}
+
+const EMPTY_LEAD_BREADCRUMBS: ReadonlyArray<LeadBreadcrumb> = [];
+
+export interface DeriveLeadBreadcrumbsInput {
+  readonly currentRef: ScopedThreadRef;
+  readonly snapshot: LeadSupervisionSnapshot;
+  readonly shellForRef: (ref: ScopedThreadRef) => EnvironmentThreadShell | null;
+  readonly freshnessForEnvironment?:
+    | ((environmentId: EnvironmentId) => LeadWorkerFreshness | undefined)
+    | undefined;
+  readonly isThreadHidden?: ((ref: ScopedThreadRef) => boolean) | undefined;
+  /** Read only when the walk reaches a mirror. */
+  readonly mirrorLinks?: (() => LeadMirrorLinks | undefined) | undefined;
+  /**
+   * Whether this client can open a thread on another environment from the viewed one. Without
+   * it only crumbs on the viewed thread's own environment open.
+   */
+  readonly isEnvironmentReachable?: ((environmentId: EnvironmentId) => boolean) | undefined;
+}
+
+/**
+ * The threads that supervise `currentRef`, outermost first (`PM -> Lead`), ending at its direct
+ * parent. Above a mirror the walk takes nothing from the mirror's home, which cannot say what
+ * supervises another environment's thread: it goes on only through the lead that thread's own
+ * environment bound, and only while that environment and the mirror's home link to each other.
+ */
+export function deriveLeadBreadcrumbs(
+  input: DeriveLeadBreadcrumbsInput,
+): ReadonlyArray<LeadBreadcrumb> {
+  const startEdge = findSupervisorEdgeForThread(input.snapshot, input.currentRef);
+  if (startEdge === null) return EMPTY_LEAD_BREADCRUMBS;
+
+  const edgeByChildLeadKey = new Map<string, SupervisionEdge>();
+  for (const edge of input.snapshot.edges) {
+    if (edge.child.kind !== "lead") continue;
+    const key = leadRefKey(edge.child.lead);
+    const existing = edgeByChildLeadKey.get(key);
+    if (existing === undefined || edge.revision > existing.revision) {
+      edgeByChildLeadKey.set(key, edge);
+    }
+  }
+  const latestBindings = latestBindingsByLeadKey(input.snapshot);
+
+  const seenThreadKeys = new Set<string>([threadKey(input.currentRef)]);
+  const visitedLeadKeys = new Set<string>();
+  const chain: LeadBreadcrumb[] = [];
+  let mirrorsOf: ReturnType<typeof verifiedLeadMirrors> | null = null;
+  let parent = startEdge.parent;
+  while (parent !== null) {
+    const key = leadRefKey(parent);
+    if (visitedLeadKeys.has(key)) break;
+    visitedLeadKeys.add(key);
+
+    const latest = latestBindings.get(key);
+    const binding = latest?.state === "active" ? latest : null;
+    const ref: ScopedThreadRef | null =
+      binding === null
+        ? null
+        : { environmentId: binding.target.environmentId, threadId: binding.target.threadId };
+    if (
+      ref === null ||
+      (!seenThreadKeys.has(threadKey(ref)) && input.isThreadHidden?.(ref) !== true)
+    ) {
+      const shell = ref === null ? null : input.shellForRef(ref);
+      const keepsDefaultOrchestratorName =
+        ref !== null &&
+        isProjectOrchestratorThread({ environmentId: ref.environmentId, id: ref.threadId }) &&
+        (shell === null || shell.title === "Orchestrator");
+      chain.push({
+        key,
+        lead: parent,
+        ref,
+        reachable:
+          ref !== null &&
+          (ref.environmentId === input.currentRef.environmentId ||
+            input.isEnvironmentReachable?.(ref.environmentId) === true),
+        title: keepsDefaultOrchestratorName ? null : (shell?.title ?? parent.leadId),
+        freshness:
+          input.freshnessForEnvironment?.(ref?.environmentId ?? parent.homeEnvironmentId) ??
+          (shell === null ? null : resolveFreshnessForEnvironment(null, undefined, shell)),
+      });
+    }
+    if (ref !== null) seenThreadKeys.add(threadKey(ref));
+
+    if (!isMirrorBinding(latest)) {
+      parent = edgeByChildLeadKey.get(key)?.parent ?? null;
+      continue;
+    }
+    // A mirror, retired or not: whatever parent its home gives it is not followed.
+    parent = null;
+    const ownLead = ref === null ? null : findActiveLeadBindingForThread(input.snapshot, ref);
+    if (ownLead === null) continue;
+    mirrorsOf ??= verifiedLeadMirrors(input.snapshot, input.mirrorLinks?.());
+    const ownKey = leadRefKey(ownLead.lead);
+    if (
+      !visitedLeadKeys.has(ownKey) &&
+      mirrorsOf(ownLead).some((mirror) => leadRefKey(mirror.lead) === key)
+    ) {
+      visitedLeadKeys.add(ownKey);
+      parent = edgeByChildLeadKey.get(ownKey)?.parent ?? null;
+    }
+  }
+  return chain.length === 0 ? EMPTY_LEAD_BREADCRUMBS : chain.reverse();
+}
+
+function sameLeadBreadcrumb(left: LeadBreadcrumb, right: LeadBreadcrumb): boolean {
+  return (
+    left.key === right.key &&
+    left.title === right.title &&
+    left.freshness === right.freshness &&
+    left.reachable === right.reachable &&
+    left.ref?.environmentId === right.ref?.environmentId &&
+    left.ref?.threadId === right.ref?.threadId
+  );
+}
+
 export type ScopedPendingCardKind = "question" | "approval" | "secret" | "sign-in";
 
 export interface ScopedPendingCardTarget {
@@ -967,6 +1187,17 @@ export function scopedPendingCardKey(
   requestId: RuntimeRequestId | TurnItemId,
 ): string {
   return JSON.stringify([environmentId, threadId, kind, requestId]);
+}
+
+/**
+ * The environment that owns a card's request when it is not the one showing the card, so every
+ * client names the machine an answer goes to. Null for a request on the viewed thread's own machine.
+ */
+export function pendingCardHostEnvironmentId(
+  card: Pick<ScopedLeadPendingCard, "target">,
+  viewedEnvironmentId: EnvironmentId | null,
+): EnvironmentId | null {
+  return card.target.environmentId === viewedEnvironmentId ? null : card.target.environmentId;
 }
 
 const CARD_KIND_PRIORITY: Readonly<Record<ScopedPendingCardKind, number>> = {
@@ -1266,6 +1497,15 @@ export function createLeadPendingRequestAtoms(input: {
   >;
   readonly quietThreadShellsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
   readonly hiddenThreadKeysAtom?: Atom.Atom<ReadonlySet<string>> | undefined;
+  /** Which environments vouch for which mirrors. Without it no mirror's workers or requests show. */
+  readonly mirrorLinksAtom?: Atom.Atom<LeadMirrorLinks> | undefined;
+  /** Whether a thread on `environmentId` opens from one on `via`. Without it only `via`'s own do. */
+  readonly threadReachableAtom?:
+    | ((target: {
+        readonly via: EnvironmentId;
+        readonly environmentId: EnvironmentId;
+      }) => Atom.Atom<boolean>)
+    | undefined;
   readonly mcpSignedInAtom?:
     | ((
         environmentId: EnvironmentId,
@@ -1329,9 +1569,15 @@ export function createLeadPendingRequestAtoms(input: {
         candidateShells.set(childKey, child);
       }
 
-      for (const ref of collectSupervisedDescendantThreadRefs(snapshot, activeBinding.lead)) {
+      const mirrorLinks =
+        input.mirrorLinksAtom === undefined ? undefined : get(input.mirrorLinksAtom);
+      for (const ref of collectSupervisedDescendantThreadRefs(
+        snapshot,
+        activeBinding,
+        mirrorLinks,
+        hiddenKeys,
+      )) {
         const refKey = threadKey(ref);
-        if (hiddenKeys.has(refKey)) continue;
         supervisedKeys.add(refKey);
         if (candidateShells.has(refKey)) continue;
         const shell = get(input.quietThreadShellAtom(ref));
@@ -1429,6 +1675,12 @@ export function createLeadPendingRequestAtoms(input: {
         freshnessByEnvironment,
         pendingCountByThreadKey,
         hiddenThreadKeys,
+        // Only a lead reads the links: reading them starts the link-name reads behind them.
+        mirrorLinks:
+          input.mirrorLinksAtom === undefined ||
+          findActiveLeadBindingForThread(snapshot, ref) === null
+            ? undefined
+            : get(input.mirrorLinksAtom),
       });
     }).pipe(Atom.withLabel(`lead-presentation:workers:${key}`));
   });
@@ -1445,7 +1697,41 @@ export function createLeadPendingRequestAtoms(input: {
   };
   const emptyWorkersAtom = Atom.make<LeadWorkersProjection>(emptyWorkersProjection);
 
+  const breadcrumbsFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    let previous = EMPTY_LEAD_BREADCRUMBS;
+    return Atom.make((get): ReadonlyArray<LeadBreadcrumb> => {
+      // Shells, freshness and hidden tags are read only for a thread that has a parent lead.
+      const next = deriveLeadBreadcrumbs({
+        currentRef: ref,
+        snapshot: get(input.mergedSnapshotAtom),
+        shellForRef: (target) => get(input.quietThreadShellAtom(target)),
+        freshnessForEnvironment: (environmentId) =>
+          get(input.freshnessByEnvironmentAtom).get(environmentId),
+        isThreadHidden: (target) =>
+          input.hiddenThreadKeysAtom !== undefined &&
+          get(input.hiddenThreadKeysAtom).has(threadKey(target)),
+        mirrorLinks: () =>
+          input.mirrorLinksAtom === undefined ? undefined : get(input.mirrorLinksAtom),
+        isEnvironmentReachable: (environmentId) =>
+          input.threadReachableAtom !== undefined &&
+          get(input.threadReachableAtom({ via: ref.environmentId, environmentId })),
+      });
+      if (
+        next.length === previous.length &&
+        next.every((crumb, index) => sameLeadBreadcrumb(previous[index]!, crumb))
+      ) {
+        return previous;
+      }
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`lead-presentation:breadcrumbs:${key}`));
+  });
+  const emptyBreadcrumbsAtom = Atom.make(EMPTY_LEAD_BREADCRUMBS);
+
   return {
+    breadcrumbsAtom: (ref: ScopedThreadRef | null) =>
+      ref === null ? emptyBreadcrumbsAtom : breadcrumbsFamily(threadKey(ref)),
     pendingCardsAtom: (ref: ScopedThreadRef | null) =>
       ref === null ? emptyCardsAtom : pendingCardsFamily(threadKey(ref)),
     workersAtom: (ref: ScopedThreadRef | null) =>

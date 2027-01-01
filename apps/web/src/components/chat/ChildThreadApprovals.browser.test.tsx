@@ -27,6 +27,11 @@ vi.mock("../../state/session", async (original) => ({
   ...(await original<typeof import("../../state/session")>()),
   useEnvironmentScope: () => true,
 }));
+vi.mock("../../state/environments", async (original) => ({
+  ...(await original<typeof import("../../state/environments")>()),
+  useEnvironmentLabel: (environmentId: string | null) =>
+    environmentId === null ? null : `Machine ${environmentId}`,
+}));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: { readonly kind?: string }) => {
     if (cmd?.kind === "user-input") return state.respondUserInput;
@@ -81,6 +86,8 @@ it("shows a failed decision and clears the error when the user retries", async (
   await using screen = await render(
     <ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />,
   );
+  // A request on the viewed thread's own machine names no machine.
+  await expect.element(screen.getByText("Machine child-env")).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Child environment offline");
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
@@ -138,6 +145,9 @@ it("routes supervised worker question answers strictly to the owning worker and 
   await using screen = await render(
     <ChildThreadApprovals threadRef={leadRef} onOpenThread={() => {}} />,
   );
+
+  // A request from another machine names the machine the answer goes to.
+  await expect.element(screen.getByText("Machine worker-env")).toBeVisible();
 
   await screen.getByRole("button", { name: "Yes", exact: true }).click();
   await screen.getByRole("button", { name: "Submit answer", exact: true }).click();

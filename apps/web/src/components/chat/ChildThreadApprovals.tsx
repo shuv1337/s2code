@@ -62,5 +62,11 @@ export function ChildThreadApprovals({
     });
   }
 
-  return <LeadPendingRequestsCard cards={cards} onOpenThread={onOpenThread} />;
+  return (
+    <LeadPendingRequestsCard
+      cards={cards}
+      environmentId={threadRef?.environmentId ?? null}
+      onOpenThread={onOpenThread}
+    />
+  );
 }

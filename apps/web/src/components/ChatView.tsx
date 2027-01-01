@@ -8,6 +8,7 @@ import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
 import { useThreadTitle } from "../state/threadTitles";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { LeadBreadcrumbs } from "./chat/LeadBreadcrumbs";
 import { LeadStatusLine } from "./chat/LeadStatusLine";
 import {
   draftRuntimeModeLimitsInstance,
@@ -4584,6 +4585,10 @@ export default function ChatView(props: ChatViewProps) {
                         "in-data-[mobile-composer-route-transition=true]:[view-transition-name:t3-mobile-composer]",
                     )}
                   >
+                    <LeadBreadcrumbs
+                      threadRef={routeThreadDetailRef}
+                      onOpenThread={onOpenRelatedThreadStable}
+                    />
                     <LeadStatusLine
                       threadRef={routeThreadDetailRef}
                       threadKey={activeThreadKey}

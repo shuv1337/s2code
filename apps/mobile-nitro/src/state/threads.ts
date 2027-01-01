@@ -55,7 +55,7 @@ import { randomUUID } from "../platform/native.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { serverEnvironment } from "./server.ts";
+import { peerLinkEnvironment, serverEnvironment } from "./server.ts";
 
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 
@@ -295,6 +295,11 @@ export const leadSupervision = createLeadSupervisionAtoms({
   configValueAtom: serverEnvironment.configValueAtom,
   connectionPhaseAtom: shownConnectionPhaseAtom,
   subscriptionAtom: serverEnvironment.leadSupervision,
+  links: {
+    // The real phase: the shown one reads connected while the app returns.
+    connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
+    namesAtom: (target) => peerLinkEnvironment.names(target),
+  },
 });
 
 const leadPresentation = createLeadPendingRequestAtoms({
@@ -304,6 +309,8 @@ const leadPresentation = createLeadPendingRequestAtoms({
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
   quietVisibleTurnItemsAtom: environmentThreadDetails.quietVisibleTurnItemsAtom,
   freshnessByEnvironmentAtom: leadSupervision.freshnessByEnvironmentAtom,
+  mirrorLinksAtom: leadSupervision.mirrorLinksAtom,
+  threadReachableAtom: leadSupervision.threadReachableAtom,
   quietThreadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   mcpSignedInAtom: threadEnvironment.mcpSignedInAtom,
@@ -312,6 +319,7 @@ const leadPresentation = createLeadPendingRequestAtoms({
 
 export const leadPendingCardsAtom = leadPresentation.pendingCardsAtom;
 export const leadWorkersAtom = leadPresentation.workersAtom;
+export const leadBreadcrumbsAtom = leadPresentation.breadcrumbsAtom;
 export const leadFullActivityStore = createLeadFullActivityStore("nitro-lead-show-full-activity");
 
 const NO_PROJECT = Atom.make<EnvironmentProject | null>(null);

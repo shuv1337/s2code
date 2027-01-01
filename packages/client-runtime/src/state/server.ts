@@ -86,9 +86,12 @@ import {
   runStream,
   runStreamInSession,
   subscribe,
+  EnvironmentRpcSubscriptionObserver,
+  subscribeDynamicWithInput,
   subscribeDynamicWithSession,
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
+import { sentBySupervisionAttempt, supervisionAttemptAtom } from "./leadSupervision.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { mSource, msg, select, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -1604,9 +1607,34 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     /** Capability-gated logical lead supervision graph; callers gate on `capabilities.leadSupervision`. */
-    leadSupervision: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    leadSupervision: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:lead-supervision",
-      tag: WS_METHODS.serverSubscribeLeadSupervision,
+      // A new session or a retry resubscribes without failing this stream, so each attempt is
+      // marked from its start to its end and named on what it sends: a mirror rests on no other.
+      subscribe: (
+        _input: EnvironmentRpcInput<typeof WS_METHODS.serverSubscribeLeadSupervision>,
+        environmentId,
+      ) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const registry = yield* AtomRegistry.AtomRegistry;
+            const observer = yield* EnvironmentRpcSubscriptionObserver;
+            const on = supervisionAttemptAtom(environmentId);
+            const observe: typeof observer.observe = (attempt) =>
+              Effect.map(observer.observe(attempt), (done) => {
+                registry.set(on, attempt.input);
+                const end = () =>
+                  registry.update(on, (now) => (now === attempt.input ? null : now));
+                return Effect.andThen(done, Effect.sync(end));
+              });
+            return subscribeDynamicWithInput(WS_METHODS.serverSubscribeLeadSupervision, () =>
+              Effect.sync(() => ({})),
+            ).pipe(
+              Stream.map(([input, sent]) => sentBySupervisionAttempt(input, sent)),
+              Stream.provideService(EnvironmentRpcSubscriptionObserver, { observe }),
+            );
+          }),
+        ),
       idleTtlMs: 0,
     }),
     dispatchLeadSupervision: createEnvironmentRpcCommand(runtime, {

@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   deriveLeadStatus,
-  leadWorkerHealthLabel,
+  leadWorkerStatusLabel,
 } from "@t3tools/client-runtime/state/lead-presentation";
 import {
   isOrchestratorStatusDismissed,
@@ -208,11 +208,7 @@ export function OrchestratorStatusScreen() {
       {workers.hasSupervisedEdges ? (
         <GroupedSection title={m(orchestratorWorkersTitle)}>
           {workers.rows.map((row) => (
-            <CopyBlock
-              key={row.key}
-              headline={row.title}
-              detail={leadWorkerHealthLabel(row.health, m)}
-            />
+            <CopyBlock key={row.key} headline={row.title} detail={leadWorkerStatusLabel(row, m)} />
           ))}
         </GroupedSection>
       ) : null}

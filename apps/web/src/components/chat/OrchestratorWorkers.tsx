@@ -1,6 +1,7 @@
 import {
   leadWorkerFreshnessLabel,
   leadWorkerHealthLabel,
+  leadWorkerPendingLabel,
   type LeadWorkerGroupBucket,
   type LeadWorkerHealth,
   type LeadWorkerRow,
@@ -8,7 +9,7 @@ import {
 } from "@t3tools/client-runtime/state/lead-presentation";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { part, plural, T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, GitForkIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
@@ -75,6 +76,7 @@ function WorkerRowItem(props: {
       : null;
   const freshnessLabel = leadWorkerFreshnessLabel(row.freshness, m);
   const healthLabel = leadWorkerHealthLabel(row.health, m);
+  const pendingLabel = leadWorkerPendingLabel(row.pendingCount, m);
   const indentRem = Math.min(row.depth, 4) * 0.875;
 
   return (
@@ -102,17 +104,7 @@ function WorkerRowItem(props: {
               {row.title}
             </span>
             <span className="shrink-0 text-2xs text-muted-foreground">{healthLabel}</span>
-            {row.pendingCount > 0 ? (
-              <Badge variant="outline">
-                {gt`${plural(
-                  { count: row.pendingCount },
-                  {
-                    one: part`${{ count: row.pendingCount }} request`,
-                    other: part`${{ count: row.pendingCount }} requests`,
-                  },
-                )}`}
-              </Badge>
-            ) : null}
+            {pendingLabel !== null ? <Badge variant="outline">{pendingLabel}</Badge> : null}
             {freshnessLabel !== null ? <Badge variant="outline">{freshnessLabel}</Badge> : null}
           </div>
           {hostLabel !== null || projectLabel !== null || row.modelLabel !== null ? (

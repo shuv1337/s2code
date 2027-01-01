@@ -911,6 +911,7 @@ function EnabledThreadSubagentsPanel({
   const allProjects = useProjects();
   const { environments } = useEnvironments();
   const leadSnapshot = useAtomValue(leadSupervision.mergedSnapshotAtom);
+  const mirrorLinks = useAtomValue(leadSupervision.mirrorLinksAtom);
   const freshnessByEnvironment = useAtomValue(leadSupervision.freshnessByEnvironmentAtom);
   const allShells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const leadPendingCards = useAtomValue(leadPendingCardsAtom(threadRef));
@@ -968,6 +969,7 @@ function EnabledThreadSubagentsPanel({
     freshnessByEnvironment,
     pendingCountByThreadKey,
     hiddenThreadKeys: hiddenKeys,
+    mirrorLinks,
     resolve: m,
   };
   const leadWorkers = deriveLeadWorkersProjection(leadWorkersInput);

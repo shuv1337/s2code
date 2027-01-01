@@ -34,7 +34,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { serverEnvironment } from "./server";
+import { peerLinkEnvironment, serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 import { environmentPresentations } from "./presentation";
 
@@ -107,6 +107,10 @@ export const leadSupervision = createLeadSupervisionAtoms({
   configValueAtom: serverEnvironment.configValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   subscriptionAtom: serverEnvironment.leadSupervision,
+  links: {
+    connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
+    namesAtom: (target) => peerLinkEnvironment.names(target),
+  },
 });
 
 const leadPresentation = createLeadPendingRequestAtoms({
@@ -116,6 +120,8 @@ const leadPresentation = createLeadPendingRequestAtoms({
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
   quietVisibleTurnItemsAtom: environmentThreadDetails.quietVisibleTurnItemsAtom,
   freshnessByEnvironmentAtom: leadSupervision.freshnessByEnvironmentAtom,
+  mirrorLinksAtom: leadSupervision.mirrorLinksAtom,
+  threadReachableAtom: leadSupervision.threadReachableAtom,
   quietThreadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   mcpSignedInAtom: threadEnvironment.mcpSignedInAtom,
@@ -124,6 +130,7 @@ const leadPresentation = createLeadPendingRequestAtoms({
 
 export const leadPendingCardsAtom = leadPresentation.pendingCardsAtom;
 export const leadWorkersAtom = leadPresentation.workersAtom;
+export const leadBreadcrumbsAtom = leadPresentation.breadcrumbsAtom;
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(
   Atom.withLabel("web-environment-thread:empty"),
