@@ -1,5 +1,6 @@
 import {
   createLeadSupervisionControls,
+  LEAD_SUPERVISION_UNDO_MS,
   type LeadSupervisionMenuItem,
 } from "@t3tools/client-runtime/state/lead-supervision-commands";
 import { msg } from "gt-react";
@@ -41,7 +42,10 @@ export function runLeadSupervisionMenuItem(item: LeadSupervisionMenuItem, m: Mes
         ...(notice.description === undefined ? {} : { description: notice.description }),
         ...(notice.undo === undefined
           ? {}
-          : { actionProps: { children: m(msg("Undo")), onClick: notice.undo } }),
+          : {
+              timeout: LEAD_SUPERVISION_UNDO_MS,
+              actionProps: { children: m(msg("Undo")), onClick: notice.undo },
+            }),
         ...(notice.onClose === undefined ? {} : { onClose: notice.onClose }),
       });
       return () => toastManager.close(id);

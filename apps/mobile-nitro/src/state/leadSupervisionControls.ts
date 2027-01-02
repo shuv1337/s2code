@@ -1,5 +1,6 @@
 import {
   createLeadSupervisionControls,
+  LEAD_SUPERVISION_UNDO_MS,
   type LeadSupervisionSurface,
 } from "@t3tools/client-runtime/state/lead-supervision-commands";
 import { msg } from "gt-i18n";
@@ -58,10 +59,13 @@ export function leadSupervisionSurface(m: MessageResolver): LeadSupervisionSurfa
         },
         onDismiss: close,
       });
-      const expiry = setTimeout(() => {
-        hide();
-        close();
-      }, NOTICE_MS);
+      const expiry = setTimeout(
+        () => {
+          hide();
+          close();
+        },
+        notice.undo === undefined ? NOTICE_MS : LEAD_SUPERVISION_UNDO_MS,
+      );
       return () => {
         clearTimeout(expiry);
         hide();
