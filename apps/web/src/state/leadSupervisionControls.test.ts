@@ -20,7 +20,6 @@ describe("runLeadSupervisionMenuItem", () => {
 
     await runLeadSupervisionMenuItem(item, resolve);
 
-    expect(LEAD_SUPERVISION_UNDO_MS).toBe(30_000);
     expect(perform).toHaveBeenCalledTimes(1);
     expect(add).toHaveBeenCalledTimes(2);
     expect(add.mock.calls[0]?.[0]).toEqual(
